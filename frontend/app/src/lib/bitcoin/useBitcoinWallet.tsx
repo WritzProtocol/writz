@@ -7,6 +7,7 @@ import { usePollarSession } from "@/lib/wallet/pollarSession";
 import { reportStep } from "@/lib/onboarding/funnel";
 import { browserStorage } from "@/lib/onboarding/storage";
 import { xverseRequest } from "./xverse";
+import { clearXverseSession, loadXverseSession, saveXverseSession } from "./xverseSession";
 import {
   assertEmbeddedAllowed,
   embeddedSignetAllowed,
@@ -88,6 +89,17 @@ export function BitcoinWalletProvider({ children }: { children: React.ReactNode 
   /** "xverse" once the user connects Xverse; the test key is the default when one exists. */
   const [preferXverse, setPreferXverse] = useState(false);
 
+  // Restored after mount, not in the initial state, so the server render and the first client render match.
+  useEffect(() => {
+    const saved = loadXverseSession(browserStorage(), config.bitcoin.network);
+    if (!saved) return;
+    void Promise.resolve().then(() => {
+      setBtcAddress(saved.address);
+      setBtcPubkey(saved.pubkey);
+      setPreferXverse(true);
+    });
+  }, []);
+
   // ── Embedded Signet test key, one per Pollar account ──
   const pollar = usePollarSession();
   const stellarAddress = pollar.address;
@@ -149,6 +161,7 @@ export function BitcoinWalletProvider({ children }: { children: React.ReactNode 
       setBtcAddress(payment.address);
       setBtcPubkey(payment.publicKey);
       setPreferXverse(true);
+      saveXverseSession(browserStorage(), config.bitcoin.network, { address: payment.address, pubkey: payment.publicKey });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to connect Bitcoin wallet");
     } finally {
@@ -162,6 +175,7 @@ export function BitcoinWalletProvider({ children }: { children: React.ReactNode 
     setBtcPubkey(null);
     setPreferXverse(false);
     setError(null);
+    clearXverseSession(browserStorage(), config.bitcoin.network);
   }, []);
 
   const sendBtc = useCallback(
@@ -235,8 +249,12 @@ export function BitcoinWalletProvider({ children }: { children: React.ReactNode 
         const imported = importKey(storage, accountId, text);
         setEmbeddedState({ accountId, key: imported });
         setPreferXverse(false);
+        clearXverseSession(storage, config.bitcoin.network);
       },
-      use: () => setPreferXverse(false),
+      use: () => {
+        setPreferXverse(false);
+        clearXverseSession(browserStorage(), config.bitcoin.network);
+      },
     };
   }, [key, accountId, embeddedActive]);
 
