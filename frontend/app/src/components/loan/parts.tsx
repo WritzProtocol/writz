@@ -528,6 +528,16 @@ function usePreview(onPreview: ((bp: bigint | null) => void) | undefined, bp: bi
 
 const usdcAmount = (s: bigint) => <span className="mono">{formatUsdc(s)}</span>;
 
+const CENT_STROOPS = 100_000n;
+
+/** A gap under a cent reads "less than 0.01 USDC"; a larger one is rounded up so it never reads short. */
+const shortfallText = (gap: bigint) =>
+  gap < CENT_STROOPS ? (
+    <>less than {usdcAmount(CENT_STROOPS)} USDC</>
+  ) : (
+    <>{usdcAmount(((gap + CENT_STROOPS - 1n) / CENT_STROOPS) * CENT_STROOPS)} USDC</>
+  );
+
 // ── Borrow ───────────────────────────────────────────────────────────────
 
 /** The BTC price at which this debt would be liquidated, from `liquidationPriceFor`. */
@@ -816,7 +826,7 @@ export function RepayPanel({
           }
         >
           <p>
-            Your debt grew with interest, so your wallet is {usdcAmount(debt - (wallet ?? 0n))} USDC short of repaying it all. Swap a little test
+            Your debt grew with interest, so your wallet is {shortfallText(debt - (wallet ?? 0n))} short of repaying it all. Swap a little test
             XLM for it, then repay all.
           </p>
           {m.topUp.error ? <ErrorBox error={m.topUp.error} label="Swap not done" tone="warning" /> : null}
