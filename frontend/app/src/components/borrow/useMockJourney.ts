@@ -169,6 +169,7 @@ export function useMockJourney(world: MockWorld): JourneyModel {
       otherTx: Boolean(world.globals.otherTabTx),
       foundOnLoad: Boolean(pending) && !world.flow,
       secondBlocked: Boolean(d.secondBlocked),
+      wrongBitcoinWallet: Boolean(d.wrongBitcoinWallet),
       recheck: noop,
       register: noop,
       finish: noop,

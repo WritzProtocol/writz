@@ -102,6 +102,8 @@ export interface DepositModel {
   otherTx: boolean;
   foundOnLoad: boolean;
   secondBlocked: boolean;
+  /** The connected Bitcoin wallet is not the one this deposit is locked to, so registering cannot be signed yet. */
+  wrongBitcoinWallet: boolean;
   recheck(): void;
   register(): void;
   finish(): void;

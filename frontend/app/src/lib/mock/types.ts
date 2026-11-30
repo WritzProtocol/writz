@@ -91,6 +91,8 @@ export interface MockDeposit {
   newDeviceTxid?: { txid: string; paysLock: boolean };
   /** A second deposit was attempted while one is pending. */
   secondBlocked?: boolean;
+  /** The connected Bitcoin wallet is not the one the deposit is locked to. */
+  wrongBitcoinWallet?: boolean;
   done?: boolean;
 }
 

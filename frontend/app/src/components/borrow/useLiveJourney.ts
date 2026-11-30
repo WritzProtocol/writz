@@ -491,6 +491,7 @@ export function useLiveJourney(): JourneyModel {
       otherTx,
       foundOnLoad,
       secondBlocked: foundOnLoad && ui.amountConfirmed,
+      wrongBitcoinWallet: Boolean(pending) && b.btcPubkey !== pending?.btcPubkey,
       recheck: () => {
         refreshStatus(local);
         if (!isInFlight(flow)) setRunKey((k) => k + 1);

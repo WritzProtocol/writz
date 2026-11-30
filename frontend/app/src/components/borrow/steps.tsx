@@ -798,7 +798,25 @@ export function RegisterStep({ m }: { m: JourneyModel }) {
       )}
       {d.drivenElsewhere && <Notice tone="info">This deposit is running in another tab.</Notice>}
 
-      {v.kind === "ready" && (
+      {v.kind === "ready" && d.wrongBitcoinWallet && (
+        <Notice
+          tone="info"
+          label="BTC locked"
+          actions={
+            m.bitcoin.connecting ? (
+              <Status>Confirm in Xverse</Status>
+            ) : (
+              <button type="button" className={ui.btn("gold")} onClick={m.bitcoin.connect}>
+                Connect Xverse
+              </button>
+            )
+          }
+        >
+          Your BTC is locked. Connect the Xverse account that sent this deposit to register it on Stellar.
+        </Notice>
+      )}
+
+      {v.kind === "ready" && !d.wrongBitcoinWallet && (
         <>
           <Notice tone="positive" label="BTC locked">
             {m.bitcoin.embedded

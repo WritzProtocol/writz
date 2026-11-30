@@ -319,6 +319,9 @@ const DEPOSIT: Scenario[] = [
   define("B37", "Second deposit while one pending", (now) =>
     borrowNew({ positions: [deposits.confirming(1, now)], deposit: { secondBlocked: true } }),
   ),
+  define("B38", "Ready to register, another Bitcoin wallet connected", (now) =>
+    borrowNew({ positions: [deposits.ready(1, now)], deposit: { wrongBitcoinWallet: true } }),
+  ),
 ];
 
 const LOAN: Scenario[] = [
