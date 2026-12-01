@@ -102,6 +102,50 @@ describe("checkReleasePsbt", () => {
   });
 });
 
+describe("checkReleasePsbt utxo", () => {
+  /** The deposit transaction itself, paying `valueSat` to the Writz lock at output 1. */
+  function depositTx(valueSat: number) {
+    const lock = deriveP2WSH(PROTOCOL.publicKey.toString("hex"), USER.publicKey.toString("hex"), TIMELOCK);
+    const tx = new bitcoin.Transaction();
+    tx.version = 2;
+    tx.addInput(Buffer.alloc(32, 1), 0);
+    tx.addOutput(Buffer.from("0014" + "22".repeat(20), "hex"), 1_000);
+    tx.addOutput(lock.scriptPubKey, valueSat);
+    return tx;
+  }
+
+  /** The relayer's release, but spending `tx` and carrying it as a non-witness UTXO. */
+  function withNonWitnessUtxo(tx: bitcoin.Transaction) {
+    const lock = deriveP2WSH(PROTOCOL.publicKey.toString("hex"), USER.publicKey.toString("hex"), TIMELOCK);
+    const out = new bitcoin.Psbt({ network: NET });
+    out.addInput({
+      hash: tx.getId(),
+      index: 1,
+      witnessUtxo: { script: lock.scriptPubKey, value: 5_000_000 },
+      witnessScript: lock.redeemScript,
+      sequence: 0xffff_fffe,
+    });
+    out.addOutput({ address: releaseAddressOf(USER.publicKey.toString("hex"), NET), value: 4_999_700 });
+    out.signInput(0, PROTOCOL);
+    out.updateInput(0, { nonWitnessUtxo: tx.toBuffer() });
+    return { psbt: out, expected: { ...expected, txid: tx.getId() } };
+  }
+
+  test("refuses a release whose witness UTXO understates the deposit, which would hide the real fee", () => {
+    // The witness UTXO claims 5,000,000 sats, so the fee looks like 300; the deposit holds
+    // 6,000,000, so a signer reading the non-witness UTXO would pay 1,000,300.
+    const { psbt, expected: e } = withNonWitnessUtxo(depositTx(6_000_000));
+    expect(() => checkReleasePsbt(psbt, e)).toThrow("ReleaseMismatch: utxo");
+    // bitcoinjs-lib refuses to sign it too.
+    expect(() => psbt.signInput(0, USER)).toThrow("doesn't match the non-witness UTXO");
+  });
+
+  test("refuses any non-witness UTXO, even one that agrees with the witness UTXO", () => {
+    const { psbt, expected: e } = withNonWitnessUtxo(depositTx(5_000_000));
+    expect(() => checkReleasePsbt(psbt, e)).toThrow("ReleaseMismatch: utxo");
+  });
+});
+
 describe("checkReleasePsbt fee", () => {
   test("refuses a release that leaves most of the deposit as miner fee", () => {
     expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 10_000 }), expected)).toThrow("ReleaseMismatch: fee");
