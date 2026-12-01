@@ -20,6 +20,7 @@
     "@defindex/sdk": "^0.3.0",
     "@stellar/stellar-sdk": "^16.4.1",
     "@writz/bitcoin-script": "file:../bitcoin-script",
+    "bitcoinjs-lib": "^6.1.10",
     "express": "^4.19.2",
     "express-rate-limit": "^8.7.0",
     "viem": "2.56.9",
