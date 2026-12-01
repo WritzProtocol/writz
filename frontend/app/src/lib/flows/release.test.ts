@@ -107,6 +107,14 @@ describe("checkReleasePsbt fee", () => {
     expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 10_000 }), expected)).toThrow("ReleaseMismatch: fee");
   });
 
+  test("refuses any fee when the bound is not a number", () => {
+    for (const maxFeeSat of [NaN, Infinity, -1]) {
+      expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 5_000_000 - 300 }), { ...expected, maxFeeSat })).toThrow(
+        "ReleaseMismatch: fee",
+      );
+    }
+  });
+
   test("allows ten times the app's estimate, never more than the ceiling", () => {
     expect(releaseFeeCap(300)).toBe(3_000);
     expect(releaseFeeCap(5_000)).toBe(RELEASE_FEE_CEILING_SAT);

@@ -115,7 +115,9 @@ export function checkReleasePsbt(
   const amountSat = Number(data.witnessUtxo.value);
   const feeSat = amountSat - Number(out.value);
   if (feeSat < 0) throw new Error("ReleaseMismatch: amount");
-  if (feeSat > expected.maxFeeSat) throw new Error("ReleaseMismatch: fee");
+  // A bound that is not a finite, non-negative number refuses the release instead of skipping the check.
+  const { maxFeeSat } = expected;
+  if (!Number.isFinite(maxFeeSat) || maxFeeSat < 0 || feeSat > maxFeeSat) throw new Error("ReleaseMismatch: fee");
   return { vout: input.index, amountSat, feeSat, recipient };
 }
 
