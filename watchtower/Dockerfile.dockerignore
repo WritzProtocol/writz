@@ -1,0 +1,11 @@
+# Build context for watchtower/Dockerfile (BuildKit reads this file instead of
+# the root .dockerignore). Only the watchtower and the writz-lend bindings go
+# in: the relayer, bitcoin-script and the contracts stay out of the image.
+*
+!watchtower/package.json
+!watchtower/bun.lock
+!watchtower/tsconfig.json
+!watchtower/src
+!packages/writz-lend/package.json
+!packages/writz-lend/bun.lock
+!packages/writz-lend/src

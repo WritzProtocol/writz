@@ -1,0 +1,22 @@
+import type { FindingSource, Severity } from "../checks/types.ts";
+
+/** One notification about a finding: opened, changed, still open, or resolved. */
+export interface Alert {
+  kind: "open" | "changed" | "reminder" | "resolved";
+  /** The check id (W1 to W11) or `watchtower` for the service itself. */
+  source: FindingSource;
+  key: string;
+  severity: Severity;
+  summary: string;
+  /** The values compared, as read. */
+  values: Record<string, unknown>;
+  /** Labels of the sources the values came from. */
+  sources: string[];
+  at: string;
+}
+
+export interface AlertSink {
+  readonly name: string;
+  /** Resolves once delivered; throws when delivery failed, so the alert is retried on the next poll. */
+  send(alert: Alert): Promise<void>;
+}

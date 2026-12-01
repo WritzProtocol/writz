@@ -1,0 +1,61 @@
+import { QuorumReads } from "./bitcoin/reads.ts";
+import type { Config } from "./config.ts";
+import { checkIsolation } from "./isolation.ts";
+import type { Logger } from "./log.ts";
+import { buildSources } from "./sources.ts";
+import { type LendProbe, probeContracts } from "./stellar/contracts.ts";
+import type { StellarReader } from "./stellar/rpc.ts";
+
+export class StartupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StartupError";
+  }
+}
+
+export interface StartupDeps {
+  stellar: StellarReader;
+  lendProbe: LendProbe;
+  log: Logger;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Everything that must hold before the watchtower watches anything. The
+ * checks that need no network run first, so a misconfiguration fails fast
+ * and offline.
+ *
+ * 1. At least three sources, unique labels, no source sharing a host with a
+ *    relayer source or with another watchtower source.
+ * 2. Every source that answers is on the configured Bitcoin network; one that
+ *    answers with another network stops the service. A source that cannot be
+ *    reached stays unverified, never votes, and is verified once it answers.
+ *    A majority of the sources must be verified to start.
+ * 3. The Stellar RPC serves the configured network, and both contract IDs
+ *    answer as the contracts they claim to be.
+ */
+export async function startup(config: Config, deps: StartupDeps): Promise<QuorumReads> {
+  try {
+    checkIsolation(config.sources, config.relayerSources);
+  } catch (err) {
+    throw new StartupError(err instanceof Error ? err.message : String(err));
+  }
+
+  const sources = buildSources(config.sources, config.requestTimeoutMs, deps.fetch);
+  const reads = new QuorumReads(sources, config.network, config.requestTimeoutMs, deps.log);
+  const mismatches = await reads.verifyNetworks();
+  if (mismatches.length > 0) {
+    throw new StartupError(`sources disagree on the Bitcoin network: ${mismatches.map((m) => m.reason).join("; ")}`);
+  }
+  const verified = reads.verifiedCount();
+  if (verified * 2 <= sources.length) {
+    throw new StartupError(`only ${verified} of ${sources.length} sources confirmed the ${config.network} network; a majority is required to start`);
+  }
+
+  try {
+    await probeContracts(deps.stellar, { bitcoinSpv: config.bitcoinSpvId, writzLend: config.writzLendId }, config.stellarNetworkPassphrase, deps.lendProbe);
+  } catch (err) {
+    throw new StartupError(err instanceof Error ? err.message : String(err));
+  }
+  return reads;
+}
