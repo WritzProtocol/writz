@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import * as bitcoin from "bitcoinjs-lib";
-import { deriveP2WSH } from "./address";
+import { deriveDepositP2WSH, deriveP2WSH } from "./address";
 import {
   chooseDepositTimelock,
   findDepositOutput,
@@ -29,6 +29,15 @@ describe("chooseDepositTimelock", () => {
     for (const confirmed of [tip, tip + 10_080]) {
       expect(t - confirmed).toBeGreaterThanOrEqual(1_008);
       expect(t - confirmed).toBeLessThanOrEqual(MAX_TIMELOCK_MARGIN);
+    }
+  });
+});
+
+describe("chooseDepositTimelock with the checked builder", () => {
+  it("always yields a timelock the deposit builder accepts", () => {
+    for (const tip of [200_000, 299_999, 900_123, 2_000_500]) {
+      const t = chooseDepositTimelock(tip);
+      expect(() => deriveDepositP2WSH(PROTOCOL, USER, t, tip)).not.toThrow();
     }
   });
 });

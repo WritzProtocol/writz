@@ -12,6 +12,29 @@ export function getBitcoinNetwork(): bitcoin.networks.Network {
 }
 
 /**
+ * Deposit timelock window: `writz-lend::deposit` accepts a CLTV height only
+ * within MIN..=MAX_TIMELOCK_MARGIN blocks above the block that confirms the
+ * deposit (`spv-types::script::timelock_in_bounds`). Mirrored in
+ * bitcoin-script/src/script.ts.
+ */
+export const MIN_TIMELOCK_MARGIN = 1_008;
+export const MAX_TIMELOCK_MARGIN = 105_000;
+
+/** True when `timelockHeight` is in the contract's window above `confirmedHeight`, bounds inclusive. */
+export function timelockInBounds(timelockHeight: number, confirmedHeight: number): boolean {
+  if (!Number.isInteger(timelockHeight) || !Number.isInteger(confirmedHeight)) return false;
+  return (
+    timelockHeight >= confirmedHeight + MIN_TIMELOCK_MARGIN &&
+    timelockHeight <= confirmedHeight + MAX_TIMELOCK_MARGIN
+  );
+}
+
+/** True for a compressed secp256k1 public key encoding (`02`/`03` prefix). */
+function isCompressedPubkey(key: Buffer): boolean {
+  return key.length === 33 && (key[0] === 0x02 || key[0] === 0x03);
+}
+
+/**
  * Builds the Writz P2WSH redeem script.
  *
  * Canonical implementation lives in bitcoin-script/src/script.ts.
@@ -32,6 +55,16 @@ function buildRedeemScript(
   }
   if (userPubkey.length !== 33) {
     throw new Error("userPubkey must be a 33-byte compressed public key");
+  }
+  // The same checks `writz-lend` applies before it accepts a deposit.
+  if (!isCompressedPubkey(protocolPubkey)) {
+    throw new Error("protocolPubkey must start with 0x02 or 0x03");
+  }
+  if (!isCompressedPubkey(userPubkey)) {
+    throw new Error("userPubkey must start with 0x02 or 0x03");
+  }
+  if (userPubkey.equals(protocolPubkey)) {
+    throw new Error("userPubkey must differ from protocolPubkey");
   }
   if (timelockHeight < 100_000) {
     throw new Error(`timelockHeight must be ≥ 100,000 (got ${timelockHeight})`);
@@ -86,6 +119,26 @@ export function deriveP2WSH(
     scriptPubKey: payment.output,
     redeemScript,
   };
+}
+
+/**
+ * `deriveP2WSH` for a new deposit, refusing a timelock outside the contract's
+ * window measured from `tipHeight + 1`, the earliest confirming block.
+ * The deposit must still confirm by `timelockHeight - 1,008`, and a borrow also
+ * needs the timelock 4,320 blocks above the tip at that time (not checked here).
+ */
+export function deriveDepositP2WSH(
+  protocolPubkeyHex: string,
+  userPubkeyHex: string,
+  timelockHeight: number,
+  tipHeight: number,
+): P2WSHAddress {
+  if (!timelockInBounds(timelockHeight, tipHeight + 1)) {
+    throw new Error(
+      `timelockHeight ${timelockHeight} is outside the deposit window for tip ${tipHeight}`,
+    );
+  }
+  return deriveP2WSH(protocolPubkeyHex, userPubkeyHex, timelockHeight);
 }
 
 /**

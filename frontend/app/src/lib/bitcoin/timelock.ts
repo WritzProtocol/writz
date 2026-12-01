@@ -1,5 +1,5 @@
 import * as bitcoin from "bitcoinjs-lib";
-import { deriveP2WSH } from "./address";
+import { deriveP2WSH, MAX_TIMELOCK_MARGIN } from "./address";
 import { esploraFetch } from "./esplora";
 
 /**
@@ -15,7 +15,7 @@ import { esploraFetch } from "./esplora";
  */
 export const TIMELOCK_TARGET_MARGIN = 52_560; // ~1 year of 10-minute blocks
 export const TIMELOCK_STEP = 1_000;
-export const MAX_TIMELOCK_MARGIN = 105_000; // contract's upper bound
+export { MAX_TIMELOCK_MARGIN }; // contract's upper bound
 
 /** The timelock to lock a new deposit under, given the current tip height. */
 export function chooseDepositTimelock(tipHeight: number): number {
