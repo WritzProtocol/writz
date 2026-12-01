@@ -1,9 +1,13 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import {
   buildRedeemScript,
+  buildDepositRedeemScript,
   decompileRedeemScript,
   computeTimelock,
+  timelockInBounds,
   MIN_TIMELOCK_HEIGHT,
+  MIN_TIMELOCK_MARGIN,
+  MAX_TIMELOCK_OFFSET,
 } from '../src/script.js';
 import { generateKeyPair } from '../src/keys.js';
 
@@ -105,10 +109,91 @@ describe('buildRedeemScript', () => {
       .toThrow('33-byte compressed');
   });
 
+  test('throws for a user pubkey whose prefix is not 0x02 or 0x03', () => {
+    const { protocol, user } = makeKeys();
+    const bad = Buffer.from(user.publicKey);
+    bad[0] = 0x04;
+    expect(() => buildRedeemScript(protocol.publicKey, bad, TIMELOCK))
+      .toThrow('userPubkey must start with 0x02 or 0x03');
+  });
+
+  test('throws for a protocol pubkey whose prefix is not 0x02 or 0x03', () => {
+    const { protocol, user } = makeKeys();
+    const bad = Buffer.from(protocol.publicKey);
+    bad[0] = 0x04;
+    expect(() => buildRedeemScript(bad, user.publicKey, TIMELOCK))
+      .toThrow('protocolPubkey must start with 0x02 or 0x03');
+  });
+
+  test('throws when the user pubkey equals the protocol pubkey', () => {
+    const { protocol } = makeKeys();
+    expect(() => buildRedeemScript(protocol.publicKey, Buffer.from(protocol.publicKey), TIMELOCK))
+      .toThrow('userPubkey must differ from protocolPubkey');
+  });
+
   test(`throws for timelockHeight below ${MIN_TIMELOCK_HEIGHT}`, () => {
     const { protocol, user } = makeKeys();
     expect(() => buildRedeemScript(protocol.publicKey, user.publicKey, 1000))
       .toThrow(`≥ ${MIN_TIMELOCK_HEIGHT}`);
+  });
+});
+
+// ── contract reference vectors ───────────────────────────────────────────────
+
+// The vectors `writz-lend`'s `script_derivation_matches_the_typescript_builder`
+// pins: protocol key G, user key 2G (secp256k1 generator multiples).
+const G = Buffer.from('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', 'hex');
+const G2 = Buffer.from('02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5', 'hex');
+const VECTORS: Array<[number, string]> = [
+  [900_000, '63210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad2102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac6703a0bb0db1752102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac68'],
+  [8_388_608, '63210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad2102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac670400008000b1752102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac68'],
+  [100_000, '63210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ad2102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac6703a08601b1752102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5ac68'],
+];
+
+describe('contract reference vectors', () => {
+  test.each(VECTORS)('timelock %d matches the on-chain derivation byte for byte', (timelock, hex) => {
+    expect(buildRedeemScript(G, G2, timelock).toString('hex')).toBe(hex);
+  });
+});
+
+// ── deposit timelock window ──────────────────────────────────────────────────
+
+describe('timelockInBounds', () => {
+  test('mirrors the contract window, bounds inclusive', () => {
+    expect(MIN_TIMELOCK_MARGIN).toBe(1_008);
+    expect(MAX_TIMELOCK_OFFSET).toBe(105_000);
+    const confirmed = 900_000;
+    expect(timelockInBounds(confirmed + 1_007, confirmed)).toBe(false);
+    expect(timelockInBounds(confirmed + 1_008, confirmed)).toBe(true);
+    expect(timelockInBounds(confirmed + 105_000, confirmed)).toBe(true);
+    expect(timelockInBounds(confirmed + 105_001, confirmed)).toBe(false);
+  });
+
+  test('rejects non-integer heights', () => {
+    expect(timelockInBounds(950_000.5, 900_000)).toBe(false);
+    expect(timelockInBounds(950_000, Number.NaN)).toBe(false);
+  });
+});
+
+describe('buildDepositRedeemScript', () => {
+  const tip = 900_000;
+
+  test('measures the window from tip + 1, the earliest confirming block', () => {
+    const { protocol, user } = makeKeys();
+    expect(() => buildDepositRedeemScript(protocol.publicKey, user.publicKey, tip + 1_008, tip))
+      .toThrow('outside the deposit window');
+    expect(() => buildDepositRedeemScript(protocol.publicKey, user.publicKey, tip + 105_002, tip))
+      .toThrow('outside the deposit window');
+    for (const timelock of [tip + 1_009, tip + 105_001]) {
+      expect(buildDepositRedeemScript(protocol.publicKey, user.publicKey, timelock, tip))
+        .toEqual(buildRedeemScript(protocol.publicKey, user.publicKey, timelock));
+    }
+  });
+
+  test('applies the key checks', () => {
+    const { protocol } = makeKeys();
+    expect(() => buildDepositRedeemScript(protocol.publicKey, protocol.publicKey, tip + 50_000, tip))
+      .toThrow('userPubkey must differ from protocolPubkey');
   });
 });
 
@@ -123,6 +208,20 @@ describe('computeTimelock', () => {
   test('uses provided safety buffer override', () => {
     const result = computeTimelock(800_000, 4_320, 2_016); // 14-day buffer
     expect(result).toBe(800_000 + 4_320 + 2_016);
+  });
+
+  test('throws when the result is less than 1,008 blocks above the deposit block', () => {
+    expect(() => computeTimelock(800_000, 0, 1_007)).toThrow('outside the deposit window');
+    expect(() => computeTimelock(800_000, -10)).toThrow('outside the deposit window');
+  });
+
+  test('throws when the result is more than 105,000 blocks above the deposit block', () => {
+    expect(() => computeTimelock(800_000, 103_993)).toThrow('outside the deposit window');
+  });
+
+  test('accepts both edges of the window', () => {
+    expect(computeTimelock(800_000, 0)).toBe(801_008);
+    expect(computeTimelock(800_000, 103_992)).toBe(905_000);
   });
 
   test('for a 30-day loan, timelock is approximately 37 days out', () => {

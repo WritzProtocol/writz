@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { config } from "@/config";
-import { deriveP2WSH } from "./address";
+import { deriveDepositP2WSH } from "./address";
 import { chooseDepositTimelock, fetchTipHeight } from "./timelock";
 import type { DepositLock } from "@/lib/flows/deposit";
 
@@ -44,7 +44,7 @@ export function useDepositLock(btcPubkey: string | null | undefined): DepositLoc
     }
     const timelockHeight = chooseDepositTimelock(tip.height);
     try {
-      const { address } = deriveP2WSH(protocolPubkey, btcPubkey, timelockHeight);
+      const { address } = deriveDepositP2WSH(protocolPubkey, btcPubkey, timelockHeight, tip.height);
       return { kind: "ready", lock: { p2wsh: address, timelockHeight }, tipHeight: tip.height };
     } catch (error) {
       return { kind: "failed", error, retry: () => setTip(null) };

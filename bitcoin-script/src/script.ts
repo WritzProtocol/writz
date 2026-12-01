@@ -24,8 +24,35 @@ import * as bitcoin from 'bitcoinjs-lib';
 /** Minimum block height timelock accepted by Writz (prevents obviously wrong values). */
 export const MIN_TIMELOCK_HEIGHT = 100_000;
 
-/** Maximum future timelock offset from the current tip (≈ 2 years of blocks). */
+/**
+ * A deposit's timelock must be at least this many blocks (≈ 7 days) above the
+ * block that confirms it (`MIN_TIMELOCK_MARGIN_BLOCKS` in the contract).
+ */
+export const MIN_TIMELOCK_MARGIN = 1_008;
+
+/**
+ * ...and at most this many blocks (≈ 2 years) above it
+ * (`MAX_TIMELOCK_MARGIN_BLOCKS` in the contract).
+ */
 export const MAX_TIMELOCK_OFFSET = 105_000;
+
+/**
+ * True when `timelockHeight` lies within the window `writz-lend::deposit`
+ * accepts above the block that confirmed the deposit, bounds inclusive
+ * (`timelock_in_bounds` in `spv-types`).
+ */
+export function timelockInBounds(timelockHeight: number, confirmedHeight: number): boolean {
+  if (!Number.isInteger(timelockHeight) || !Number.isInteger(confirmedHeight)) return false;
+  return (
+    timelockHeight >= confirmedHeight + MIN_TIMELOCK_MARGIN &&
+    timelockHeight <= confirmedHeight + MAX_TIMELOCK_OFFSET
+  );
+}
+
+/** True for a compressed secp256k1 public key encoding (`02`/`03` prefix). */
+function isCompressedPubkey(key: Buffer): boolean {
+  return key.length === 33 && (key[0] === 0x02 || key[0] === 0x03);
+}
 
 /**
  * Builds the Writz Protocol P2WSH redeem script.
@@ -41,6 +68,10 @@ export function buildRedeemScript(
 ): Buffer {
   if (protocolPubkey.length !== 33) throw new Error('protocolPubkey must be 33-byte compressed');
   if (userPubkey.length !== 33)     throw new Error('userPubkey must be 33-byte compressed');
+  // The same checks `writz-lend` applies before it accepts a deposit.
+  if (!isCompressedPubkey(protocolPubkey)) throw new Error('protocolPubkey must start with 0x02 or 0x03');
+  if (!isCompressedPubkey(userPubkey))     throw new Error('userPubkey must start with 0x02 or 0x03');
+  if (userPubkey.equals(protocolPubkey))   throw new Error('userPubkey must differ from protocolPubkey');
   if (timelockHeight < MIN_TIMELOCK_HEIGHT) {
     throw new Error(`timelockHeight must be ≥ ${MIN_TIMELOCK_HEIGHT}`);
   }
@@ -62,6 +93,28 @@ export function buildRedeemScript(
 }
 
 /**
+ * Builds the redeem script for a new deposit, refusing a timelock outside the
+ * contract's window measured from `tipHeight + 1`, the earliest confirming block.
+ * The deposit must still confirm by `timelockHeight - 1,008`, and a borrow also
+ * needs the timelock 4,320 blocks above the tip at that time (not checked here).
+ *
+ * @param tipHeight - Current Bitcoin tip height.
+ */
+export function buildDepositRedeemScript(
+  protocolPubkey: Buffer,
+  userPubkey: Buffer,
+  timelockHeight: number,
+  tipHeight: number,
+): Buffer {
+  if (!timelockInBounds(timelockHeight, tipHeight + 1)) {
+    throw new Error(
+      `timelockHeight ${timelockHeight} is outside the deposit window for tip ${tipHeight}`,
+    );
+  }
+  return buildRedeemScript(protocolPubkey, userPubkey, timelockHeight);
+}
+
+/**
  * Decompiles and returns the elements of a Writz redeem script for inspection.
  * Useful for debugging and off-chain verification.
  */
@@ -78,11 +131,19 @@ export function decompileRedeemScript(redeemScript: Buffer): (number | Buffer)[]
  * @param loanDurationBlocks - Loan duration in Bitcoin blocks (10 min/block).
  * @param safetyBufferBlocks - Extra blocks after loan expiry before user can self-recover.
  *                             Defaults to 1,008 blocks (≈7 days).
+ * @throws if the result is outside the window the contract accepts.
  */
 export function computeTimelock(
   depositBlockHeight: number,
   loanDurationBlocks: number,
-  safetyBufferBlocks = 1_008,
+  safetyBufferBlocks = MIN_TIMELOCK_MARGIN,
 ): number {
-  return depositBlockHeight + loanDurationBlocks + safetyBufferBlocks;
+  const timelock = depositBlockHeight + loanDurationBlocks + safetyBufferBlocks;
+  if (!timelockInBounds(timelock, depositBlockHeight)) {
+    throw new Error(
+      `timelock ${timelock} is outside the deposit window ` +
+        `(${MIN_TIMELOCK_MARGIN}..=${MAX_TIMELOCK_OFFSET} blocks above ${depositBlockHeight})`,
+    );
+  }
+  return timelock;
 }
