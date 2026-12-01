@@ -142,6 +142,74 @@ describe("GET /metrics/tvl", () => {
   });
 });
 
+describe("GET /metrics/tvl under load", () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test("repeated calls from one address share one DeFindex read", async () => {
+    const { app, mockGetVaultInfo } = load();
+    mockGetVaultInfo.mockResolvedValue(vaultInfo("200000000"));
+
+    for (let k = 0; k < 5; k++) {
+      const res = await request(app).get("/metrics/tvl");
+      expect(res.status).toBe(200);
+      expect(res.body.onChainTvlStroops).toBe("200000000");
+    }
+
+    expect(mockGetVaultInfo).toHaveBeenCalledTimes(1);
+  });
+
+  test("concurrent calls share one DeFindex read", async () => {
+    const { app, mockGetVaultInfo } = load();
+    mockGetVaultInfo.mockResolvedValue(vaultInfo("200000000"));
+
+    const responses = await Promise.all(Array.from({ length: 5 }, () => request(app).get("/metrics/tvl")));
+
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(mockGetVaultInfo).toHaveBeenCalledTimes(1);
+  });
+
+  test("the on-chain figure is read again once the cache entry expires", async () => {
+    let now = 1_800_000_000_000;
+    jest.spyOn(Date, "now").mockImplementation(() => now);
+    const { app, mockGetVaultInfo } = load();
+    mockGetVaultInfo.mockResolvedValueOnce(vaultInfo("200000000")).mockResolvedValueOnce(vaultInfo("250000000"));
+
+    expect((await request(app).get("/metrics/tvl")).body.onChainTvlStroops).toBe("200000000");
+    now += 29_000;
+    expect((await request(app).get("/metrics/tvl")).body.onChainTvlStroops).toBe("200000000");
+    now += 2_000;
+    expect((await request(app).get("/metrics/tvl")).body.onChainTvlStroops).toBe("250000000");
+    expect(mockGetVaultInfo).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed DeFindex read is not cached", async () => {
+    const { app, mockGetVaultInfo } = load();
+    mockGetVaultInfo
+      .mockRejectedValueOnce({ error: "ContractError", message: "contract call failed", networkDetails: { stellarErrorCode: "100" } })
+      .mockResolvedValueOnce(vaultInfo("200000000"));
+
+    expect((await request(app).get("/metrics/tvl")).status).toBe(502);
+    const res = await request(app).get("/metrics/tvl");
+    expect(res.status).toBe(200);
+    expect(res.body.onChainTvlStroops).toBe("200000000");
+    expect(mockGetVaultInfo).toHaveBeenCalledTimes(2);
+  });
+
+  test("one address is limited to 60 requests a minute", async () => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    const { app, mockGetVaultInfo } = load();
+    mockGetVaultInfo.mockResolvedValue(vaultInfo("200000000"));
+
+    for (let k = 0; k < 60; k++) {
+      expect((await request(app).get("/metrics/tvl")).status).toBe(200);
+    }
+    const limited = await request(app).get("/metrics/tvl");
+
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+  });
+});
+
 describe("GET /metrics/retention", () => {
   test("200 with cohorts derived from indexed events, no vault config required", async () => {
     const { app, config, insertVaultEvent } = load();

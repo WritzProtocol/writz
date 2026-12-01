@@ -4,6 +4,7 @@ import {
   buildSPVProof,
   UnconfirmedTxError,
   InsufficientConfirmationsError,
+  ProofSourceMismatchError,
   type SPVProofBundle,
 } from "../bitcoin/spv.js";
 import { cachedTipReader, readLightClientTipHeight } from "../bitcoin/light-client.js";
@@ -222,7 +223,9 @@ export function createProofRouter(
         computeProof(deps, normalized, confirmations),
       );
     } catch (err) {
-      if (isUpstreamUnavailable(err)) {
+      // A proof whose parts describe different blocks is retried like an
+      // unavailable indexer: the next attempt reads a settled chain.
+      if (isUpstreamUnavailable(err) || err instanceof ProofSourceMismatchError) {
         res.setHeader("Retry-After", String(UPSTREAM_RETRY_AFTER_SECONDS));
         res.status(503).json({
           error: "upstream_unavailable",

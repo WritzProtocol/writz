@@ -7,7 +7,12 @@ import express from 'express';
 import request from 'supertest';
 import { createProofRouter, type ProofRouterDeps } from '../src/routes/proof.js';
 import { EsploraError } from '../src/bitcoin/esplora.js';
-import { UnconfirmedTxError, InsufficientConfirmationsError, type SPVProofBundle } from '../src/bitcoin/spv.js';
+import {
+  UnconfirmedTxError,
+  InsufficientConfirmationsError,
+  ProofSourceMismatchError,
+  type SPVProofBundle,
+} from '../src/bitcoin/spv.js';
 import { TtlCache } from '../src/proof-cache.js';
 import { cachedTipReader } from '../src/bitcoin/light-client.js';
 
@@ -256,6 +261,22 @@ describe('upstream failures', () => {
     expect(res.status).toBe(503);
     expect(res.headers['retry-after']).toBe('10');
     expect(res.body).toMatchObject({ error: 'upstream_unavailable', retryAfterSeconds: 10 });
+  });
+
+  test('answers that describe different blocks become a 503 with Retry-After, never cached', async () => {
+    const build = jest
+      .fn()
+      .mockRejectedValueOnce(new ProofSourceMismatchError(TXID, 'the Merkle proof is for another height'))
+      .mockResolvedValueOnce(bundle());
+    const { app } = appWith({ build });
+
+    const res = await request(app).get(`/spv-proof/${TXID}`);
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('10');
+    expect(res.body).toMatchObject({ error: 'upstream_unavailable', retryAfterSeconds: 10 });
+
+    expect((await request(app).get(`/spv-proof/${TXID}`)).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(2);
   });
 
   test('a network error becomes a 503', async () => {

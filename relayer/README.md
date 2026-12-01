@@ -26,7 +26,9 @@ Returns an SPV proof bundle for the given Bitcoin transaction ID.
 | `409` | `light_client_behind` | The block is on Bitcoin, but `bitcoin-spv` does not hold it yet or not deep enough, so `verify_transaction` would fail with `HeaderNotFound` (#22) or `InsufficientConfirmations`. Body: `requested`, `available` (depth the light client can attest), `blockHeight`, `lightClientTipHeight`, `retryAfterSeconds`; also a `Retry-After` header. Retry after the next header-sync pass |
 | `429` | `rate_limited` | Per-IP budget spent (`SPV_PROOF_RATE_LIMIT` per `SPV_PROOF_RATE_WINDOW_MS`). `retryAfterSeconds` and `Retry-After` say when to retry |
 | `502` | `upstream_error` | Unexpected Esplora answer |
-| `503` | `upstream_unavailable` | Esplora rate limited or unavailable after retries (and after the fallback host, when one is set). `retryAfterSeconds` and `Retry-After` say when to retry |
+| `503` | `upstream_unavailable` | Esplora rate limited or unavailable after retries (and after the fallback host, when one is set), or its answers for this proof describe different blocks (a reorg between calls, or two hosts that disagree). `retryAfterSeconds` and `Retry-After` say when to retry |
+
+**Consistency.** Every part of a proof describes one block. The confirming header is fetched by the block hash in the transaction's status and must hash to it, the Merkle proof must be for that block's height, and each confirmation header must build on the one below it. Any mismatch answers `503 upstream_unavailable` and is never cached.
 
 **Caching.** Proofs are cached in memory per `txid` and `confirmations`. A proof whose block is at least 6 deep below the Bitcoin tip is kept for `SPV_PROOF_CACHE_TTL_MS` (default 1 hour); a shallower proof, and the `unconfirmed`, `tx_not_found` and `insufficient_confirmations` answers, for 15 seconds. Upstream failures are never cached. Identical requests that arrive while a proof is being built share that one build. The light-client check runs on every request, cached or not, against the `bitcoin-spv` tip read at most every 5 seconds; it is skipped when `BITCOIN_SPV_ID` is unset or the read fails.
 
@@ -368,6 +370,7 @@ Returns the Writz DeFindex vault's total value locked and its unique depositor c
 | Status | Meaning |
 |---|---|
 | `200` | Metrics returned |
+| `429` | More than 60 requests in a minute from one address; `Retry-After` says when to retry |
 | `500` | `DEFINDEX_VAULT_ID` not configured |
 | `502` | Upstream DeFindex error while reading the on-chain figure |
 
@@ -378,7 +381,7 @@ Returns the Writz DeFindex vault's total value locked and its unique depositor c
 ```
 
 - `tvlStroops` is net deposits minus withdrawals, summed from the vault events the relayer indexes. It needs no network call.
-- `onChainTvlStroops` is the vault's live managed funds, read through `@defindex/sdk`. It includes the yield the strategy has accrued, so it is expected to sit slightly above `tvlStroops`. A gap larger than 20% of `tvlStroops` is logged as a warning rather than failing the request.
+- `onChainTvlStroops` is the vault's managed funds, read through `@defindex/sdk` at most once every 30 seconds and shared by every request in that window, so it can be up to 30 seconds old. A failed read is not kept. It includes the yield the strategy has accrued, so it is expected to sit slightly above `tvlStroops`. A gap larger than 20% of `tvlStroops` is logged as a warning rather than failing the request.
 - `uniqueDepositors` counts distinct accounts that have ever deposited.
 
 Both stroop fields are decimal strings (7 decimals), never JSON numbers.

@@ -1,4 +1,4 @@
-import { isSegwit, stripWitness, parseOutput } from '../src/bitcoin/tx.js';
+import { isSegwit, stripWitness, parseOutput, findOutputIndex } from '../src/bitcoin/tx.js';
 
 // Build transaction buffers programmatically so byte counts are exact.
 
@@ -393,5 +393,81 @@ describe('parseOutput', () => {
       Buffer.from([0x00, 0x00, 0x00, 0x00]),
     ]);
     expect(() => parseOutput(tx.toString('hex'), 0)).toThrow(RangeError);
+  });
+});
+
+// ── findOutputIndex ─────────────────────────────────────────────────────────
+
+const WRITZ_SPK = '0020' + '5a'.repeat(32); // a P2WSH scriptPubKey
+const CONTROL_SPK = '0014' + 'c1'.repeat(20);
+
+/** A SegWit tx paying one output per entry of `scripts`, in order. */
+function makeManyOutputSegwitTx(scripts: string[]): Buffer {
+  const outputs = scripts.map((spk, k) => {
+    const value = Buffer.alloc(8);
+    value.writeBigUInt64LE(BigInt(1000 + k));
+    const script = Buffer.from(spk, 'hex');
+    return Buffer.concat([value, Buffer.from([script.length]), script]);
+  });
+  return Buffer.concat([
+    Buffer.from('02000000', 'hex'),
+    Buffer.from([0x00, 0x01]),             // marker + flag
+    Buffer.from([0x01]),                   // 1 input
+    Buffer.alloc(32, 0x11),
+    Buffer.from([0x00, 0x00, 0x00, 0x00]),
+    Buffer.from([0x00]),                   // empty scriptSig
+    Buffer.from([0xfd, 0xff, 0xff, 0xff]),
+    scripts.length < 0xfd                  // output count, as a varint
+      ? Buffer.from([scripts.length])
+      : Buffer.from([0xfd, scripts.length & 0xff, scripts.length >> 8]),
+    ...outputs,
+    Buffer.from([0x01, 0x00]),             // 1 witness item, length 0
+    Buffer.from([0x00, 0x00, 0x00, 0x00]),
+  ]);
+}
+
+describe('findOutputIndex', () => {
+  test('finds the output at index 64 of a 65-output tx, with a control at 63', () => {
+    const scripts = Array.from({ length: 65 }, (_, k) => '0014' + k.toString(16).padStart(2, '0').repeat(20));
+    scripts[63] = CONTROL_SPK;
+    scripts[64] = WRITZ_SPK;
+    const hex = makeManyOutputSegwitTx(scripts).toString('hex');
+
+    expect(findOutputIndex(hex, CONTROL_SPK)).toBe(63);
+    expect(findOutputIndex(hex, WRITZ_SPK)).toBe(64);
+    expect(parseOutput(hex, 64)).toEqual({ valueSat: 1064, scriptPubKey: WRITZ_SPK });
+  });
+
+  test('finds the last output of a tx with 300 outputs and a 3-byte output count', () => {
+    const scripts = Array.from({ length: 300 }, () => CONTROL_SPK);
+    scripts[299] = WRITZ_SPK;
+    const hex = makeManyOutputSegwitTx(scripts).toString('hex');
+    expect(findOutputIndex(hex, WRITZ_SPK)).toBe(299);
+  });
+
+  test('returns the first match when the scriptPubKey repeats, like the contract', () => {
+    const hex = makeManyOutputSegwitTx([CONTROL_SPK, WRITZ_SPK, WRITZ_SPK]).toString('hex');
+    expect(findOutputIndex(hex, WRITZ_SPK)).toBe(1);
+  });
+
+  test('matches the scriptPubKey case-insensitively', () => {
+    const hex = makeManyOutputSegwitTx([CONTROL_SPK, WRITZ_SPK]).toString('hex');
+    expect(findOutputIndex(hex, WRITZ_SPK.toUpperCase())).toBe(1);
+  });
+
+  test('throws when no output matches', () => {
+    const hex = makeTwoOutputLegacyTx().toString('hex');
+    expect(() => findOutputIndex(hex, WRITZ_SPK)).toThrow(/no output matching/);
+  });
+
+  test('throws on a tx truncated inside its outputs instead of reporting no match', () => {
+    const full = makeManyOutputSegwitTx([CONTROL_SPK, WRITZ_SPK]);
+    const truncated = full.subarray(0, full.length - 20).toString('hex');
+    expect(() => findOutputIndex(truncated, WRITZ_SPK)).toThrow(RangeError);
+  });
+
+  test('throws on a tx truncated inside its inputs', () => {
+    const truncated = makeManyOutputSegwitTx([WRITZ_SPK]).subarray(0, 20).toString('hex');
+    expect(() => findOutputIndex(truncated, WRITZ_SPK)).toThrow(RangeError);
   });
 });

@@ -137,6 +137,45 @@ export function stripWitness(rawHex: string): string {
 }
 
 /**
+ * Walks past the version, the SegWit marker and flag, and every input, and
+ * returns the output count and the offset of the first output. Throws
+ * `RangeError` when the inputs run past the end of the buffer.
+ */
+function locateOutputs(buf: Buffer, context: string): { outputCount: number; offset: number } {
+  let i = 4; // version
+  if (buf[4] === 0x00 && buf[5] === 0x01) i += 2; // SegWit marker + flag
+
+  const { value: inputCount, size: inputCountLen } = readVarInt(buf, i);
+  i += inputCountLen;
+  for (let k = 0; k < inputCount; k++) {
+    sliceExact(buf, i, 36, `${context}: input ${k} prevout`);
+    i += 36;
+    const { value: scriptLen, size: scriptLenSize } = readVarInt(buf, i);
+    sliceExact(buf, i + scriptLenSize, scriptLen + 4, `${context}: input ${k} scriptSig and sequence`);
+    i += scriptLenSize + scriptLen + 4;
+  }
+
+  const { value: outputCount, size: outputCountLen } = readVarInt(buf, i);
+  return { outputCount, offset: i + outputCountLen };
+}
+
+/** Reads the output at `offset`, returning it and the offset of the next one. */
+function readOutput(
+  buf: Buffer,
+  offset: number,
+  k: number,
+  context: string
+): { valueSat: number; scriptPubKey: string; next: number } {
+  const valueBytes = sliceExact(buf, offset, 8, `${context}: output ${k} value`);
+  const valueSat = bigUInt64ToSafeNumber(valueBytes.readBigUInt64LE(0), `${context}: output ${k} value`);
+  const { value: scriptLen, size: scriptLenSize } = readVarInt(buf, offset + 8);
+  const scriptPubKey = sliceExact(
+    buf, offset + 8 + scriptLenSize, scriptLen, `${context}: output ${k} scriptPubKey`
+  ).toString("hex");
+  return { valueSat, scriptPubKey, next: offset + 8 + scriptLenSize + scriptLen };
+}
+
+/**
  * Parses the output at `outputIndex` from a raw transaction, returning
  * the value in satoshis and the scriptPubKey hex.
  *
@@ -147,41 +186,37 @@ export function parseOutput(
   outputIndex: number
 ): { valueSat: number; scriptPubKey: string } {
   const buf = Buffer.from(rawHex, "hex");
-  let i = 0;
-
-  // Skip version
-  i += 4;
-
-  // Skip SegWit marker+flag if present
-  const segwit = buf[4] === 0x00 && buf[5] === 0x01;
-  if (segwit) i += 2;
-
-  // Skip inputs
-  const { value: inputCount, size: inputCountLen } = readVarInt(buf, i);
-  i += inputCountLen;
-  for (let k = 0; k < inputCount; k++) {
-    i += 36;
-    const { value: scriptLen, size: scriptLenSize } = readVarInt(buf, i);
-    i += scriptLenSize + scriptLen + 4;
-  }
-
-  // Parse outputs
-  const { value: outputCount, size: outputCountLen } = readVarInt(buf, i);
-  i += outputCountLen;
+  const { outputCount, offset } = locateOutputs(buf, "parseOutput");
   if (outputIndex >= outputCount) {
     throw new RangeError(`outputIndex ${outputIndex} >= outputCount ${outputCount}`);
   }
 
-  for (let k = 0; k <= outputIndex; k++) {
-    const valueSat = bigUInt64ToSafeNumber(buf.readBigUInt64LE(i), `parseOutput: output ${k} value`);
-    i += 8;
-    const { value: scriptLen, size: scriptLenSize } = readVarInt(buf, i);
-    const scriptPubKey = sliceExact(
-      buf, i + scriptLenSize, scriptLen, `parseOutput: output ${k} scriptPubKey`
-    ).toString("hex");
-    i += scriptLenSize + scriptLen;
-    if (k === outputIndex) return { valueSat, scriptPubKey };
-  }
+  let i = offset;
+  for (let k = 0; k < outputIndex; k++) i = readOutput(buf, i, k, "parseOutput").next;
+  const { valueSat, scriptPubKey } = readOutput(buf, i, outputIndex, "parseOutput");
+  return { valueSat, scriptPubKey };
+}
 
-  throw new Error("unreachable");
+/**
+ * Returns the index of the first output whose scriptPubKey is
+ * `scriptPubKeyHex`, scanning every output the transaction declares.
+ *
+ * `writz-lend` counts the first matching output as the deposit
+ * (`find_p2wsh_output` in contracts/contracts/spv-types/src/btc_parser.rs,
+ * which has no limit on the output count), so the release must spend that
+ * same index, wherever it sits. Throws `RangeError` on a truncated or
+ * malformed transaction, and `Error` when no output matches.
+ */
+export function findOutputIndex(rawHex: string, scriptPubKeyHex: string): number {
+  const buf = Buffer.from(rawHex, "hex");
+  const wanted = scriptPubKeyHex.toLowerCase();
+  const { outputCount, offset } = locateOutputs(buf, "findOutputIndex");
+
+  let i = offset;
+  for (let k = 0; k < outputCount; k++) {
+    const out = readOutput(buf, i, k, "findOutputIndex");
+    if (out.scriptPubKey === wanted) return k;
+    i = out.next;
+  }
+  throw new Error(`no output matching scriptPubKey ${scriptPubKeyHex} found`);
 }
