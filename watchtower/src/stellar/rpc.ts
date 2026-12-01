@@ -14,6 +14,8 @@ export interface StellarReader {
   getEvents(request: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse>;
   /** Ledger that last wrote a persistent contract-data entry, or `null` when the entry does not exist. */
   contractDataLastModified(contractId: string, key: xdr.ScVal): Promise<number | null>;
+  /** Value of a persistent contract-data entry as native values, or `null` when the entry does not exist. */
+  contractData(contractId: string, key: xdr.ScVal): Promise<unknown>;
   /**
    * Close time of a ledger, in milliseconds. Past the RPC's retention window
    * the oldest ledger it still serves is returned instead, with `retained`
@@ -64,14 +66,23 @@ export class RpcStellarReader implements StellarReader {
   }
 
   async contractDataLastModified(contractId: string, key: xdr.ScVal): Promise<number | null> {
+    const entry = await this.persistentEntry(contractId, key);
+    if (entry === undefined) return null;
+    if (entry.lastModifiedLedgerSeq === undefined) throw new Error("getLedgerEntries returned no lastModifiedLedgerSeq");
+    return entry.lastModifiedLedgerSeq;
+  }
+
+  async contractData(contractId: string, key: xdr.ScVal): Promise<unknown> {
+    const entry = await this.persistentEntry(contractId, key);
+    return entry === undefined ? null : scValToNative(entry.val.contractData().val());
+  }
+
+  private async persistentEntry(contractId: string, key: xdr.ScVal): Promise<rpc.Api.LedgerEntryResult | undefined> {
     const ledgerKey = xdr.LedgerKey.contractData(
       new xdr.LedgerKeyContractData({ contract: new Address(contractId).toScAddress(), key, durability: xdr.ContractDataDurability.persistent() }),
     );
     const { entries } = await this.server.getLedgerEntries(ledgerKey);
-    const entry = entries[0];
-    if (entry === undefined) return null;
-    if (entry.lastModifiedLedgerSeq === undefined) throw new Error("getLedgerEntries returned no lastModifiedLedgerSeq");
-    return entry.lastModifiedLedgerSeq;
+    return entries[0];
   }
 
   async ledgerCloseTime(ledger: number): Promise<{ closedAtMs: number; retained: boolean }> {

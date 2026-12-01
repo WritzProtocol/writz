@@ -1,6 +1,6 @@
 /**
- * Plain Horizon reads of one Stellar account: its balance and reserve, and its
- * transactions. Read-only: nothing here signs or submits a transaction.
+ * Plain Horizon reads of one Stellar account (its balance and reserve, and its
+ * transactions) and of ledger close times. Read-only: nothing here signs or submits a transaction.
  *
  * Errors name the request path, never the Horizon URL: a provider URL can
  * carry an API key.
@@ -36,6 +36,8 @@ export interface HorizonReader {
   baseReserveStroops(): Promise<bigint>;
   /** One page of the account's transactions, failed ones included. */
   transactions(accountId: string, page: { order: "asc" | "desc"; cursor?: string; limit: number }): Promise<HorizonTx[]>;
+  /** Close time of a ledger in milliseconds, or `null` when Horizon affirms it does not have that ledger. */
+  ledgerCloseTime(sequence: number): Promise<number | null>;
 }
 
 type Json = Record<string, unknown>;
@@ -131,6 +133,15 @@ export class HttpHorizon implements HorizonReader {
     });
   }
 
+  async ledgerCloseTime(sequence: number): Promise<number | null> {
+    const body = await this.get(`/ledgers/${int(sequence, "ledger sequence")}`, true);
+    if (body === null) return null;
+    if (body.sequence !== sequence) throw new TypeError(`Horizon answered for another ledger than ${sequence}`);
+    const closedAtMs = Date.parse(str(body.closed_at, "closed_at"));
+    if (Number.isNaN(closedAtMs)) throw new TypeError("closed_at is not a time");
+    return closedAtMs;
+  }
+
   private async get(path: string, allowNotFound = false): Promise<Json | null> {
     let res: Response;
     try {
@@ -138,7 +149,7 @@ export class HttpHorizon implements HorizonReader {
     } catch (err) {
       throw new Error(`Horizon ${path.split("?")[0]}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    // Only Horizon's own "not found" problem counts as an absent account, never a proxy's 404 page.
+    // Only Horizon's own "not found" problem counts as absent, never a proxy's 404 page.
     if (allowNotFound && res.status === 404) {
       const problem = (await res.json().catch(() => null)) as Json | null;
       if (problem?.type === "https://stellar.org/horizon-errors/not_found") return null;

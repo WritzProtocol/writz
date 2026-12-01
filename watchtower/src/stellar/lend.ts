@@ -1,0 +1,104 @@
+import { StrKey, xdr } from "@stellar/stellar-sdk";
+import type { StellarReader } from "./rpc.ts";
+import { internalHash } from "./spv.ts";
+
+/**
+ * Typed reads of writz-lend through plain simulation and ledger entries.
+ * Position txids are display-order hex here; `spv.ts` converts them to the
+ * internal byte order the contract keys positions by.
+ */
+
+export type PositionStatus = "Active" | "Closed" | "Liquidated";
+
+export interface LendPosition {
+  /** Lowercase hex. */
+  scriptPubKey: string;
+  btcSatoshis: bigint;
+  timelockHeight: number;
+  /** Debt in USDC stroops as of the position's last update; current debt is `usdcDebt * borrowIndex / debtIndex`. */
+  usdcDebt: bigint;
+  debtIndex: bigint;
+  depositor: string;
+  status: PositionStatus;
+}
+
+export interface LendConfig {
+  minConfirmations: number;
+  /** In USDC stroops. */
+  maxTotalBorrowed: bigint;
+}
+
+/** writz-lend's persistent configuration entry (`DataKey::Config`). The contract has no getter for it. */
+export const LEND_CONFIG_KEY: xdr.ScVal = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Config")]);
+
+function struct(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) throw new TypeError(`${what} is not a struct`);
+  return value as Record<string, unknown>;
+}
+
+function u32(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new TypeError(`${what} is not a u32`);
+  return value;
+}
+
+function nonNegative(value: unknown, what: string): bigint {
+  if (typeof value !== "bigint" || value < 0n) throw new TypeError(`${what} is not a non-negative integer`);
+  return value;
+}
+
+/** `get_position(txid)`, or `null` when writz-lend has no position for that transaction. */
+export async function readPosition(stellar: StellarReader, lendId: string, txid: string): Promise<LendPosition | null> {
+  const raw = await stellar.simulateRead(lendId, "get_position", [xdr.ScVal.scvBytes(Buffer.from(internalHash(txid)))]);
+  if (raw === null || raw === undefined) return null;
+  const p = struct(raw, "position");
+  if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
+  const status = Array.isArray(p.status) ? p.status[0] : undefined;
+  if (status !== "Active" && status !== "Closed" && status !== "Liquidated") throw new TypeError("position status is not a known variant");
+  if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
+    throw new TypeError("position depositor is not an address");
+  }
+  const debtIndex = nonNegative(p.debt_index, "position debt_index");
+  if (debtIndex === 0n) throw new TypeError("position debt_index is zero");
+  return {
+    scriptPubKey: Buffer.from(p.p2wsh_script_pubkey).toString("hex"),
+    btcSatoshis: nonNegative(p.btc_satoshis, "position btc_satoshis"),
+    timelockHeight: u32(p.timelock_height, "position timelock_height"),
+    usdcDebt: nonNegative(p.usdc_debt, "position usdc_debt"),
+    debtIndex,
+    depositor: p.depositor,
+    status,
+  };
+}
+
+/** The fields of writz-lend's configuration the checks need. */
+export async function readLendConfig(stellar: StellarReader, lendId: string): Promise<LendConfig> {
+  const raw = await stellar.contractData(lendId, LEND_CONFIG_KEY);
+  if (raw === null || raw === undefined) throw new Error("writz-lend has no configuration entry");
+  const c = struct(raw, "writz-lend configuration");
+  const minConfirmations = u32(c.min_confirmations, "min_confirmations");
+  if (minConfirmations === 0) throw new TypeError("min_confirmations is zero");
+  return { minConfirmations, maxTotalBorrowed: nonNegative(c.max_total_borrowed, "max_total_borrowed") };
+}
+
+/** `get_borrow_index`, projected to the current ledger, scaled by 1e18. */
+export async function readBorrowIndex(stellar: StellarReader, lendId: string): Promise<bigint> {
+  return nonNegative(await stellar.simulateRead(lendId, "get_borrow_index"), "borrow index");
+}
+
+/** `total_borrowed` of `get_pool_totals`, in USDC stroops. */
+export async function readTotalBorrowed(stellar: StellarReader, lendId: string): Promise<bigint> {
+  return nonNegative(struct(await stellar.simulateRead(lendId, "get_pool_totals"), "pool totals").total_borrowed, "total_borrowed");
+}
+
+/** Current debt of a position, as the contract computes it. */
+export function currentDebt(position: LendPosition, borrowIndex: bigint): bigint {
+  return (position.usdcDebt * borrowIndex) / position.debtIndex;
+}
+
+/** USDC stroops as a decimal amount, for summaries. */
+export function usdc(stroops: bigint): string {
+  const sign = stroops < 0n ? "-" : "";
+  const abs = stroops < 0n ? -stroops : stroops;
+  const frac = (abs % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return `${sign}${abs / 10_000_000n}${frac ? `.${frac}` : ""} USDC`;
+}

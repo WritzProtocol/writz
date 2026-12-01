@@ -62,6 +62,8 @@ export interface CheckContext {
 export interface EventCheckContext extends CheckContext {
   /** writz-lend events that arrived since the stored cursor, oldest first. */
   lendEvents: readonly LendEvent[];
+  /** The first ledger these events were read from RPC: from there on, every event is in `lendEvents` or a later run's. */
+  lendEventsFromLedger: number;
 }
 
 interface CheckBase {
@@ -86,6 +88,12 @@ export interface PolledCheck extends CheckBase {
 export interface EventCheck extends CheckBase {
   readsLendEvents: true;
   everyMs?: never;
+  /**
+   * The check records every event it is given durably before anything can
+   * make its run inconclusive, so the event cursor may move past them after
+   * an inconclusive run. A run that throws still holds the cursor.
+   */
+  storesEvents?: true;
   run(ctx: EventCheckContext): Promise<Finding[]>;
 }
 

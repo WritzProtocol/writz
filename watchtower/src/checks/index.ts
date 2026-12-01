@@ -1,13 +1,17 @@
 import type { Config } from "../config.ts";
+import type { StateStore } from "../state.ts";
 import type { HorizonReader } from "../stellar/horizon.ts";
 import type { Check } from "./types.ts";
 import { checkpointCheck } from "./w1-checkpoint.ts";
 import { tipLagCheck } from "./w2-tip-lag.ts";
 import { canonicalCheck } from "./w3-canonical.ts";
 import { relayerHealthCheck, relayerHealthProbe } from "./w7-header-submitter.ts";
+import { DepositVerifier, depositCheck } from "./w9-deposits.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
+  /** Durable state, for the checks that keep their own records (W9). */
+  store: StateStore;
   fetch?: typeof fetch;
 }
 
@@ -17,6 +21,7 @@ export interface CheckDeps {
  */
 export function buildChecks(config: Config, deps: CheckDeps): Check[] {
   const { healthUrl } = config.relayer;
+  const deposits = new DepositVerifier(deps.store, deps.horizon);
   return [
     checkpointCheck(),
     tipLagCheck(config.chain.tipLag),
@@ -30,5 +35,6 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
       },
       config.bitcoinSpvId,
     ),
+    depositCheck(deposits, deps.store, config.deposits),
   ];
 }

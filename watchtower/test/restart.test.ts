@@ -9,7 +9,7 @@ import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
 import { LendEventFeed } from "../src/stellar/lend-events.ts";
-import { FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+import { endCursor, FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -65,12 +65,13 @@ describe("restart", () => {
     first.store.close();
 
     // Events that arrive while the service is down.
-    stellar.events.push({ id: "e3", ledger: 140 });
+    stellar.latestLedger = 220;
+    stellar.events.push({ id: "e3", ledger: 210 });
     stellar.requests = [];
 
     const second = await boot(file, stellar);
     await second.runner.tick();
-    expect(stellar.requests[0]).toMatchObject({ cursor: "1" });
+    expect(stellar.requests[0]).toMatchObject({ cursor: endCursor(200) });
     expect(second.check.seen).toEqual(["e3"]);
     expect(second.sent).toHaveLength(0);
     second.store.close();

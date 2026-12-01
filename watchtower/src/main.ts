@@ -10,6 +10,7 @@ import { startup } from "./startup.ts";
 import { StateStore } from "./state.ts";
 import { lendProbe } from "./stellar/contracts.ts";
 import { HttpHorizon } from "./stellar/horizon.ts";
+import { archiveLoader } from "./stellar/lend-archive.ts";
 import { LendEventFeed } from "./stellar/lend-events.ts";
 import { RpcStellarReader } from "./stellar/rpc.ts";
 
@@ -26,8 +27,8 @@ async function main(): Promise<void> {
     log,
   });
 
-  const checks = buildChecks(config, { horizon });
   const store = new StateStore(config.statePath);
+  const checks = buildChecks(config, { horizon, store });
   const sink: AlertSink =
     config.alertSink.kind === "webhook" ? new WebhookSink(config.alertSink.url, config.alertSink.format, config.requestTimeoutMs) : new LogSink();
   const runner = new Runner(
@@ -37,7 +38,15 @@ async function main(): Promise<void> {
       blindAfterRuns: config.blindAfterRuns,
       realertAfterMs: config.realertAfterMs,
     },
-    { checks, bitcoin, stellar, feed: new LendEventFeed(stellar, config.writzLendId, config.startLedger), store, sink, log },
+    { checks, bitcoin, stellar, feed: new LendEventFeed(
+      stellar,
+      config.writzLendId,
+      config.startLedger,
+      config.deposits.archive === undefined
+        ? undefined
+        : archiveLoader(config.deposits.archive, { networkPassphrase: config.stellarNetworkPassphrase, contractId: config.writzLendId }, config.requestTimeoutMs),
+    ),
+    store, sink, log },
   );
 
   const startedAt = Date.now();

@@ -41,6 +41,13 @@ export interface RelayerCheckConfig {
   healthFailures: number;
 }
 
+export interface DepositCheckConfig {
+  /** The writz-lend event archive (file path or http(s) URL) replayed before RPC on a first run, when set. */
+  archive: string | undefined;
+  /** W9: deposits verified per poll at most; the rest wait, recorded, for the next poll. */
+  verifyPerPoll: number;
+}
+
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
 
 export interface Config {
@@ -66,6 +73,7 @@ export interface Config {
   alertSink: AlertSinkConfig;
   chain: ChainCheckConfig;
   relayer: RelayerCheckConfig;
+  deposits: DepositCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -186,6 +194,13 @@ export function loadRelayerCheck(env: Env): RelayerCheckConfig {
   };
 }
 
+/** W9: the optional event archive and the per-poll verification budget. */
+export function loadDepositCheck(env: Env): DepositCheckConfig {
+  const archive = optional(env, "WATCHTOWER_LEND_ARCHIVE");
+  if (archive !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(archive)) httpUrl(archive, "WATCHTOWER_LEND_ARCHIVE");
+  return { archive, verifyPerPoll: positiveInt(env, "WATCHTOWER_W9_VERIFY_PER_POLL", 50) };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -234,5 +249,6 @@ export function loadConfig(env: Env): Config {
     alertSink,
     chain: loadChainChecks(env),
     relayer: loadRelayerCheck(env),
+    deposits: loadDepositCheck(env),
   };
 }

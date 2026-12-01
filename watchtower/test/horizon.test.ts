@@ -39,6 +39,19 @@ describe("HttpHorizon", () => {
     await expect(unreachable.networkPassphrase()).rejects.toThrow("Horizon /: connect ECONNREFUSED");
   });
 
+  test("reads a ledger's close time; only Horizon's own not-found means it does not have the ledger", async () => {
+    const f = fakeFetch((url) =>
+      url.endsWith("/ledgers/6008987")
+        ? Response.json({ sequence: 6008987, closed_at: "2026-11-30T19:56:20Z" })
+        : Response.json({ type: "https://stellar.org/horizon-errors/not_found", status: 404 }, { status: 404 }),
+    );
+    const h = new HttpHorizon(URL_WITH_KEY, 1_000, f.fetch);
+    expect(await h.ledgerCloseTime(6008987)).toBe(Date.parse("2026-11-30T19:56:20Z"));
+    expect(await h.ledgerCloseTime(1)).toBeNull();
+    const other = new HttpHorizon(URL_WITH_KEY, 1_000, fakeFetch(() => Response.json({ sequence: 5, closed_at: "2026-11-30T19:56:20Z" })).fetch);
+    await expect(other.ledgerCloseTime(6)).rejects.toThrow("another ledger");
+  });
+
   test("a malformed transaction page is refused", async () => {
     const h = new HttpHorizon(URL_WITH_KEY, 1_000, fakeFetch(() => Response.json({ _embedded: { records: [{ hash: "ab", successful: "yes" }] } })).fetch);
     await expect(h.transactions(RELAYER, { order: "asc", limit: 1 })).rejects.toThrow("transaction 0");
