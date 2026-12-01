@@ -57,6 +57,7 @@ export function useMockLoan(world: MockWorld, n: number): LoanModel {
       useOther: noop,
     },
     releaseFeeSats: 300,
+    releaseFeeCapSats: 3_000,
     flow,
     action,
     lastAmount: null,

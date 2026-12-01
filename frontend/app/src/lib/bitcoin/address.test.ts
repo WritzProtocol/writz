@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   deriveDepositP2WSH,
   deriveP2WSH,
+  estimateReleaseFee,
   isAddressForNetwork,
   MAX_TIMELOCK_MARGIN,
   MIN_TIMELOCK_MARGIN,
@@ -96,5 +97,25 @@ describe("deriveDepositP2WSH", () => {
     expect(() => deriveDepositP2WSH(G, G, tip + 50_000, tip)).toThrow(
       "userPubkey must differ from protocolPubkey",
     );
+  });
+});
+
+describe("estimateReleaseFee", () => {
+  const answer = (body: string) => spyOn(globalThis, "fetch").mockImplementation((async () => new Response(body)) as never);
+  afterEach(() => {
+    (globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore?.();
+  });
+
+  test.each([['{"3":{}}'], ['{"3":"x"}'], ["{}"], ['{"3":null,"6":"7"}']])(
+    "a rate that is not a number takes the fallback: %s",
+    async (body) => {
+      answer(body);
+      expect(await estimateReleaseFee("https://fee.test/api")).toBe(300);
+    },
+  );
+
+  test.each([['{"3":500}'], ['{"6":1.5}']])("a reported rate is capped at 2 sat/vB with a 300 sat floor: %s", async (body) => {
+    answer(body);
+    expect(await estimateReleaseFee("https://fee.test/api")).toBe(300);
   });
 });

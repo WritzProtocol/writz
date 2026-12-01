@@ -870,6 +870,7 @@ export function ReleasePanel({ m, position, neverBorrowed }: { m: LoanModel; pos
   const sats = BigInt(position.collateralSats);
   const btc = formatBtc(sats);
   const fee = m.releaseFeeSats;
+  const feeCap = m.releaseFeeCapSats;
   const blocker = releaseBlocker(position, { address: m.bitcoin.address, pubkey: m.bitcoin.pubkey });
   // The release pays the deposit key's own address; Writz builds it from the key on chain.
   const destination = position.btcPubkey ? releaseAddressOf(position.btcPubkey) : null;
@@ -980,11 +981,15 @@ export function ReleasePanel({ m, position, neverBorrowed }: { m: LoanModel; pos
             </div>
             <div className={ui.row()}>
               <dt>Bitcoin network fee</dt>
-              <dd className="mono">{fee !== null ? `about ${fee.toLocaleString("en-US")} sats` : "Checking..."}</dd>
+              <dd className="mono">
+                {fee !== null && feeCap !== null
+                  ? `about ${fee.toLocaleString("en-US")} sats, at most ${feeCap.toLocaleString("en-US")}`
+                  : "Checking..."}
+              </dd>
             </div>
             <div className={ui.row()}>
               <dt>You receive</dt>
-              <dd className="mono">{fee !== null ? `${formatBtc(sats - BigInt(fee))} BTC` : "Checking..."}</dd>
+              <dd className="mono">{feeCap !== null ? `at least ${formatBtc(sats - BigInt(Math.min(feeCap, Number(sats))))} BTC` : "Checking..."}</dd>
             </div>
           </dl>
           <p className={ui.hint}>

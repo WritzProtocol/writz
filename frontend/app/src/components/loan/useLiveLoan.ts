@@ -14,7 +14,7 @@ import { recentActivity } from "@/lib/tray";
 import { currentRoute, notifySettled } from "@/lib/toast";
 import { borrow as borrowFlow } from "@/lib/flows/borrow";
 import { repay as repayFlow } from "@/lib/flows/repay";
-import { releaseBtc, releaseFeeEstimate } from "@/lib/flows/release";
+import { releaseBtc, releaseFeeCap, releaseFeeEstimate } from "@/lib/flows/release";
 import { reconcileActivity } from "@/lib/flows/positionTx";
 import { discoverPositions, syncPosition } from "@/lib/flows/discover";
 import { enableTrustline, getAssetBalance, POOL_ASSET } from "@/lib/flows/trustline";
@@ -282,6 +282,7 @@ export function useLiveLoan(n: number, requestedPanel: LoanTab | null): LoanMode
       },
     },
     releaseFeeSats: feeSats,
+    releaseFeeCapSats: feeSats !== null ? releaseFeeCap(feeSats) : null,
     flow,
     action,
     lastAmount,

@@ -231,8 +231,10 @@ export async function estimateReleaseFee(
   try {
     const res = await esploraFetch(`${apiUrl}/fee-estimates`);
     if (res.ok) {
-      const estimates = (await res.json()) as Record<string, number>;
-      const rate = estimates[String(confirmationTarget)] ?? estimates["6"] ?? fallbackSatPerVbyte;
+      const estimates = (await res.json()) as Record<string, unknown>;
+      const reported = estimates[String(confirmationTarget)] ?? estimates["6"];
+      // Anything but a finite number takes the fallback rate, so the fee never comes out NaN.
+      const rate = typeof reported === "number" && Number.isFinite(reported) ? reported : fallbackSatPerVbyte;
       const capped = Math.min(rate, MAX_SAT_PER_VBYTE);
       return Math.max(Math.ceil(capped * TX_VBYTES), 300); // floor 300 sats (> P2WPKH dust)
     }

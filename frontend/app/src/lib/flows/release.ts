@@ -50,6 +50,17 @@ export function releaseAddressOf(btcPubkeyHex: string, network: bitcoin.networks
 
 export const releaseFeeEstimate = () => estimateReleaseFee(config.bitcoin.apiUrl);
 
+/**
+ * The most miner fee a release may take: ten times the app's own estimate,
+ * and never more than 10,000 sats. The relayer pays a fixed fee and refuses
+ * to start with one above `MAX_RELEASE_FEE_SAT` in relayer/src/config.ts,
+ * which is this cap at today's 300 sat estimate; change both together.
+ */
+export const RELEASE_FEE_MULTIPLE = 10;
+export const RELEASE_FEE_CEILING_SAT = 10_000;
+export const releaseFeeCap = (estimateSat: number): number =>
+  Math.min(RELEASE_FEE_MULTIPLE * Math.max(estimateSat, 0), RELEASE_FEE_CEILING_SAT);
+
 export interface ReleaseQuote {
   /** The deposit output the release spends. */
   vout: number;
@@ -61,12 +72,20 @@ export interface ReleaseQuote {
 /**
  * Checks the relayer's half-signed release before the user signs it: one
  * input spending this deposit's Writz output, one output paying the deposit
- * key's own address, and the protocol's signature on the input. Anything else
- * is refused, so a wrong or tampered PSBT never reaches the wallet.
+ * key's own address, the protocol's signature on the input, and a miner fee
+ * no higher than `maxFeeSat`. Anything else is refused, so a wrong or
+ * tampered PSBT never reaches the wallet.
  */
 export function checkReleasePsbt(
   psbt: bitcoin.Psbt,
-  expected: { txid: string; protocolPubkey: string; userPubkey: string; timelockHeight: number; network?: bitcoin.networks.Network },
+  expected: {
+    txid: string;
+    protocolPubkey: string;
+    userPubkey: string;
+    timelockHeight: number;
+    maxFeeSat: number;
+    network?: bitcoin.networks.Network;
+  },
 ): ReleaseQuote {
   const network = expected.network ?? getBitcoinNetwork();
   const lock = deriveP2WSH(expected.protocolPubkey, expected.userPubkey, expected.timelockHeight);
@@ -96,12 +115,17 @@ export function checkReleasePsbt(
   const amountSat = Number(data.witnessUtxo.value);
   const feeSat = amountSat - Number(out.value);
   if (feeSat < 0) throw new Error("ReleaseMismatch: amount");
+  // A bound that is not a finite, non-negative number refuses the release instead of skipping the check.
+  const { maxFeeSat } = expected;
+  if (!Number.isFinite(maxFeeSat) || maxFeeSat < 0 || feeSat > maxFeeSat) throw new Error("ReleaseMismatch: fee");
   return { vout: input.index, amountSat, feeSat, recipient };
 }
 
 export interface ReleaseDeps {
   read(txid: string): Promise<ChainPosition | null>;
   getReleasePsbt(txid: string): Promise<Buffer | null>;
+  /** The app's own estimate of the release fee, in sats; the release may take at most `releaseFeeCap` of it. */
+  feeEstimate(): Promise<number>;
   /** Closes a position that was never borrowed against, so the relayer co-signs its release. */
   close(input: { txid: string; owner: string; signTransaction: SignTransaction; emit: Emit }): Promise<void>;
   broadcast(txHex: string): Promise<string>;
@@ -127,6 +151,7 @@ async function closeUnborrowed({ txid, owner, signTransaction, emit }: Parameter
 export const releaseDeps: ReleaseDeps = {
   read: readPosition,
   getReleasePsbt,
+  feeEstimate: releaseFeeEstimate,
   close: closeUnborrowed,
   async broadcast(txHex) {
     const res = await esploraFetch(`${config.bitcoin.apiUrl}/tx`, { method: "POST", body: txHex });
@@ -203,6 +228,7 @@ export async function releaseBtc(params: {
     protocolPubkey,
     userPubkey: chain.userPubkey,
     timelockHeight: chain.timelockHeight,
+    maxFeeSat: releaseFeeCap(await deps.feeEstimate()),
     network,
   });
 

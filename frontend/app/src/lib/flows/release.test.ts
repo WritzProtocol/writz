@@ -8,9 +8,11 @@ import {
   COSIGN_WAIT_MS,
   checkReleasePsbt,
   isReleaseNotCosigned,
+  RELEASE_FEE_CEILING_SAT,
   releaseAddressOf,
   releaseBlocker,
   releaseBtc,
+  releaseFeeCap,
 } from "./release";
 
 const PUBKEY = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -53,7 +55,7 @@ const TIMELOCK = 300_000;
 const NET = getBitcoinNetwork();
 
 /** What the relayer's repay watcher publishes: the Path A release, signed by the protocol key only. */
-function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL } = {}) {
+function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL; outputSat?: number } = {}) {
   const lock = deriveP2WSH(PROTOCOL.publicKey.toString("hex"), USER.publicKey.toString("hex"), TIMELOCK);
   const psbt = new bitcoin.Psbt({ network: NET });
   psbt.addInput({
@@ -63,7 +65,7 @@ function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL } = 
     witnessScript: lock.redeemScript,
     sequence: 0xffff_fffe,
   });
-  psbt.addOutput({ address: over.recipient ?? releaseAddressOf(USER.publicKey.toString("hex"), NET), value: 4_999_700 });
+  psbt.addOutput({ address: over.recipient ?? releaseAddressOf(USER.publicKey.toString("hex"), NET), value: over.outputSat ?? 4_999_700 });
   psbt.signInput(0, over.protocol ?? PROTOCOL);
   return psbt;
 }
@@ -74,6 +76,7 @@ const expected = {
   userPubkey: USER.publicKey.toString("hex"),
   timelockHeight: TIMELOCK,
   network: NET,
+  maxFeeSat: releaseFeeCap(300),
 };
 
 describe("checkReleasePsbt", () => {
@@ -96,6 +99,35 @@ describe("checkReleasePsbt", () => {
       "ReleaseMismatch",
     );
     expect(() => checkReleasePsbt(relayerPsbt(), { ...expected, txid: "ef".repeat(32) })).toThrow("ReleaseMismatch: input");
+  });
+});
+
+describe("checkReleasePsbt fee", () => {
+  test("refuses a release that leaves most of the deposit as miner fee", () => {
+    expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 10_000 }), expected)).toThrow("ReleaseMismatch: fee");
+  });
+
+  test("refuses any fee when the bound is not a number", () => {
+    for (const maxFeeSat of [NaN, Infinity, -1]) {
+      expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 5_000_000 - 300 }), { ...expected, maxFeeSat })).toThrow(
+        "ReleaseMismatch: fee",
+      );
+    }
+  });
+
+  test("allows ten times the app's estimate, never more than the ceiling", () => {
+    expect(releaseFeeCap(300)).toBe(3_000);
+    expect(releaseFeeCap(5_000)).toBe(RELEASE_FEE_CEILING_SAT);
+    expect(RELEASE_FEE_CEILING_SAT).toBe(10_000);
+    expect(checkReleasePsbt(relayerPsbt({ outputSat: 5_000_000 - 3_000 }), expected).feeSat).toBe(3_000);
+    expect(() => checkReleasePsbt(relayerPsbt({ outputSat: 5_000_000 - 3_001 }), expected)).toThrow("ReleaseMismatch: fee");
+  });
+
+  // The relayer pays `amount - RELEASE_FEE_SAT` (relayer/src/repay-watcher/handler.ts): 1,500 by
+  // default, 300 as deployed, and it refuses to start above MAX_RELEASE_FEE_SAT, 3,000
+  // (relayer/src/config.ts). Each must pass the bound at the app's 300 sat estimate.
+  test.each([300, 1_500, 3_000])("accepts the relayer's fixed fee of %d sats", (relayerFeeSat) => {
+    expect(checkReleasePsbt(relayerPsbt({ outputSat: 5_000_000 - relayerFeeSat }), expected).feeSat).toBe(relayerFeeSat);
   });
 });
 
@@ -142,6 +174,7 @@ describe("releaseBtc", () => {
       emit: () => {},
       deps: {
         read: async () => chainPosition("closed"),
+        feeEstimate: async () => 300,
         getReleasePsbt: async () => (++polls < 2 ? null : relayerPsbt().toBuffer()),
         close: async ({ txid }) => void closed.push(txid),
         broadcast: async (hex) => {
@@ -170,6 +203,7 @@ describe("releaseBtc", () => {
       emit: () => {},
       deps: {
         read: async () => chainPosition("active"),
+        feeEstimate: async () => 300,
         getReleasePsbt: async () => relayerPsbt().toBuffer(),
         close: async ({ txid }) => void closed.push(txid),
         broadcast: async () => "bb".repeat(32),
@@ -189,6 +223,7 @@ describe("releaseBtc", () => {
       emit: () => {},
     };
     const deps = {
+      feeEstimate: async () => 300,
       getReleasePsbt: async () => null,
       close: async () => {},
       broadcast: async () => "",
@@ -216,6 +251,7 @@ describe("releaseBtc", () => {
       emit: () => {},
       deps: {
         read: async () => chainPosition("closed"),
+        feeEstimate: async () => 300,
         getReleasePsbt: async () => {
           reads++;
           return null;
@@ -242,6 +278,7 @@ describe("releaseBtc", () => {
       deps: {
         read: async () => chainPosition("closed"),
         // The relayer's publish landed 5.5 minutes after the repay.
+        feeEstimate: async () => 300,
         getReleasePsbt: async () => (waited >= 330_000 ? relayerPsbt().toBuffer() : null),
         close: async () => {},
         broadcast: async () => "cc".repeat(32),
@@ -267,6 +304,7 @@ describe("releaseBtc", () => {
         emit: (e) => void (e.type === "preparing" && e.step && steps.push(e.step)),
         deps: {
           read: async () => chainPosition(status),
+          feeEstimate: async () => 300,
           getReleasePsbt: async () => (published ? relayerPsbt().toBuffer() : null),
           close: async ({ txid }) => {
             closed.push(txid);
@@ -287,6 +325,36 @@ describe("releaseBtc", () => {
     expect(out.btcTxid).toBe("dd".repeat(32));
     expect(closed).toEqual([DEPOSIT_TXID]);
     expect(steps).toEqual(["reading", "cosign", "broadcasting"]);
+  });
+
+  test("bounds the fee by the app's estimate, so a release taking more never reaches the wallet", async () => {
+    (config.bitcoin as { protocolPubkey: string }).protocolPubkey = expected.protocolPubkey;
+    let signed = 0;
+    const run = (estimateSat: number) =>
+      releaseBtc({
+        position,
+        signPsbt: async (b64) => {
+          signed++;
+          return signPsbt(b64);
+        },
+        stellarAddress: "GOWNER",
+        signTransaction: (async () => ({ signedTxXdr: "", signerAddress: "GOWNER" })) as never,
+        emit: () => {},
+        deps: {
+          read: async () => chainPosition("closed"),
+          feeEstimate: async () => estimateSat,
+          // A 4,000 sat fee: above the cap at a 300 sat estimate, below it at 400.
+          getReleasePsbt: async () => relayerPsbt({ outputSat: 4_996_000 }).toBuffer(),
+          close: async () => {},
+          broadcast: async () => "ee".repeat(32),
+          sleep: async () => {},
+        },
+      });
+
+    await expect(run(300)).rejects.toThrow("ReleaseMismatch: fee");
+    expect(signed).toBe(0);
+    expect((await run(400)).btcTxid).toBe("ee".repeat(32));
+    expect(signed).toBe(1);
   });
 
   test("only the co-sign timeout is resumable", () => {
