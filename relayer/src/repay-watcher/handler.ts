@@ -25,7 +25,7 @@ import {
 } from "@writz/bitcoin-script";
 import { Client as WritzLendClient, type Position } from "writz-lend";
 import { EsploraClient } from "../bitcoin/esplora.js";
-import { parseOutput } from "../bitcoin/tx.js";
+import { findOutputIndex } from "../bitcoin/tx.js";
 import { bidInclusionFeeOnly } from "../soroban-fee.js";
 import { withAccountLock } from "../account-lock.js";
 import { config } from "../config.js";
@@ -49,24 +49,6 @@ function readOnlyClient(): WritzLendClient {
     allowHttp: config.stellarRpcUrl.startsWith("http://"),
     publicKey: READ_ONLY_SOURCE,
   });
-}
-
-/**
- * Finds the output index whose scriptPubKey matches `scriptPubKeyHex` in a
- * raw transaction. `parseOutput` (relayer/src/bitcoin/tx.ts) needs an index
- * up front - this is the reverse lookup, bounded at a generous 64 outputs.
- */
-function findOutputIndex(rawTxHex: string, scriptPubKeyHex: string): number {
-  for (let i = 0; i < 64; i++) {
-    let out: { scriptPubKey: string };
-    try {
-      out = parseOutput(rawTxHex, i);
-    } catch {
-      break;
-    }
-    if (out.scriptPubKey.toLowerCase() === scriptPubKeyHex.toLowerCase()) return i;
-  }
-  throw new Error(`no output matching scriptPubKey ${scriptPubKeyHex} found`);
 }
 
 /** Reverses a 32-byte hex string's byte order (internal <-> display). */
