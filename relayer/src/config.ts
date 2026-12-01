@@ -30,6 +30,23 @@ function positiveNumberEnv(key: string, fallback: string): number {
   return n;
 }
 
+/**
+ * The most miner fee a release may pay. The app refuses a release whose fee is
+ * above `releaseFeeCap` of its own estimate (frontend/app/src/lib/flows/release.ts),
+ * 3,000 sats at its 300 sat estimate, so a higher fixed fee here would publish
+ * releases no user can sign. Change both together.
+ */
+export const MAX_RELEASE_FEE_SAT = 3_000;
+
+/** RELEASE_FEE_SAT: a whole number of sats from 1 to MAX_RELEASE_FEE_SAT; refuses to boot otherwise. */
+function releaseFeeSatEnv(): number {
+  const fee = positiveIntEnv("RELEASE_FEE_SAT", "1500");
+  if (fee > MAX_RELEASE_FEE_SAT) {
+    throw new Error(`RELEASE_FEE_SAT must be at most ${MAX_RELEASE_FEE_SAT} sats, got: ${fee}`);
+  }
+  return fee;
+}
+
 /** Whole stroops (1 XLM = 10,000,000 stroops) for an XLM amount. */
 export function xlmToStroops(xlm: number): bigint {
   return BigInt(Math.round(xlm * 10_000_000));
@@ -342,7 +359,7 @@ function loadConfig(): Config {
     relayerSecret: process.env["RELAYER_SECRET"],
     kmsKeyId: process.env["KMS_KEY_ID"],
     protocolSigningKeyWif: process.env["PROTOCOL_SIGNING_KEY"],
-    releaseFeeSat: parseInt(getEnv("RELEASE_FEE_SAT", "1500"), 10),
+    releaseFeeSat: releaseFeeSatEnv(),
     repayWatcherPollIntervalMs: parseInt(getEnv("REPAY_WATCHER_POLL_INTERVAL_MS", "30000"), 10),
     writzLendDeployLedger: optionalLedger("WRITZ_LEND_DEPLOY_LEDGER"),
     lendEventsPollIntervalMs: parseInt(getEnv("LEND_EVENTS_POLL_INTERVAL_MS", "30000"), 10),
