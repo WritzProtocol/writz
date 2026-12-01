@@ -1,7 +1,7 @@
 import { LogSink } from "./alerts/log-sink.ts";
 import type { AlertSink } from "./alerts/types.ts";
 import { WebhookSink } from "./alerts/webhook.ts";
-import { checks } from "./checks/index.ts";
+import { buildChecks } from "./checks/index.ts";
 import { loadConfig } from "./config.ts";
 import { handleHealth } from "./health.ts";
 import { errorMessage, jsonLogger } from "./log.ts";
@@ -23,6 +23,7 @@ async function main(): Promise<void> {
     log,
   });
 
+  const checks = buildChecks(config);
   const store = new StateStore(config.statePath);
   const sink: AlertSink =
     config.alertSink.kind === "webhook" ? new WebhookSink(config.alertSink.url, config.alertSink.format, config.requestTimeoutMs) : new LogSink();

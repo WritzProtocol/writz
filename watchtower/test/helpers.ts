@@ -1,7 +1,11 @@
-import { nativeToScVal, type rpc } from "@stellar/stellar-sdk";
+import { nativeToScVal, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { BitcoinSource, BlockHeader, Outspend, Tx } from "../src/bitcoin/source.ts";
+import type { CheckContext } from "../src/checks/types.ts";
+import { silentLogger } from "../src/log.ts";
+import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import type { Config } from "../src/config.ts";
+import { type Config, loadChainChecks } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -87,7 +91,15 @@ export class FakeStellar implements StellarReader {
   events: FakeEvent[] = [];
   requests: rpc.Api.GetEventsRequest[] = [];
   failEvents = false;
+  /**
+   * Simulated reads, keyed `contract.method`, or `contract.method(arg)` for a
+   * call with arguments. A function is called on each read; an Error is thrown.
+   */
   reads = new Map<string, unknown>();
+  /** Ledger that last wrote the contract-data entry asked for; an Error makes the read fail. */
+  lastModified: number | null | Error = null;
+  /** Close time in milliseconds of each ledger the fake RPC serves. */
+  closeTimes = new Map<number, number>();
 
   async networkPassphrase() {
     return this.passphrase;
@@ -95,10 +107,22 @@ export class FakeStellar implements StellarReader {
   async retention() {
     return { oldestLedger: this.oldestLedger, latestLedger: this.latestLedger };
   }
-  async simulateRead(contractId: string, method: string) {
-    const key = `${contractId}.${method}`;
+  async simulateRead(contractId: string, method: string, args: xdr.ScVal[] = []) {
+    const key = args.length === 0 ? `${contractId}.${method}` : `${contractId}.${method}(${args.map((a) => String(scValToNative(a))).join(",")})`;
     if (!this.reads.has(key)) throw new Error("contract not found");
-    return this.reads.get(key);
+    const value = this.reads.get(key);
+    if (value instanceof Error) throw value;
+    return typeof value === "function" ? (value as () => unknown)() : value;
+  }
+  async contractDataLastModified() {
+    if (this.lastModified instanceof Error) throw this.lastModified;
+    return this.lastModified;
+  }
+  async ledgerCloseTime(ledger: number) {
+    const start = Math.max(ledger, this.oldestLedger);
+    const closedAtMs = this.closeTimes.get(start);
+    if (closedAtMs === undefined) throw new Error(`no ledger ${start}`);
+    return { closedAtMs, retained: start === ledger };
   }
   async getEvents(request: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse> {
     this.requests.push(request);
@@ -152,6 +176,34 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     port: 0,
     startLedger: undefined,
     alertSink: { kind: "log" },
+    chain: loadChainChecks({}),
     ...overrides,
   };
+}
+
+/** A check context over the given sources and Stellar fake, recording why a run was inconclusive. */
+export async function checkContext(stellar: FakeStellar, sources: BitcoinSource[], now: Date) {
+  const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger);
+  await bitcoin.verifyNetworks();
+  const inconclusive: string[] = [];
+  const ctx: CheckContext = {
+    now,
+    network: "signet",
+    bitcoin,
+    stellar,
+    contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID },
+    log: silentLogger,
+    inconclusive: (reason) => void inconclusive.push(reason),
+  };
+  return { ctx, inconclusive };
+}
+
+/** A display-order hash as bitcoin-spv returns it: internal byte order, as a Buffer. */
+export function contractHash(display: string): Buffer {
+  return Buffer.from(internalHash(display));
+}
+
+/** A distinct display-order block hash for a height, and a variant of it on another branch. */
+export function hashAt(height: number, branch = "a"): string {
+  return (branch.repeat(4) + height.toString(16).padStart(8, "0")).padEnd(64, "0");
 }

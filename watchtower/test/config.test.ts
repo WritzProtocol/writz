@@ -78,4 +78,30 @@ describe("loadConfig", () => {
     expect(message).toContain("(x)");
     expect(message).not.toContain("hunter2");
   });
+
+  test("the chain check thresholds default to the specification", () => {
+    expect(load({}).chain).toEqual({
+      tipLag: { warning: { blocks: 2, minutes: 30 }, page: { blocks: 3, minutes: 60 }, critical: { blocks: 6, minutes: 120 } },
+      canonicalHeights: 12,
+      canonicalCriticalDepth: 3,
+    });
+  });
+
+  test("the chain check thresholds are configurable", () => {
+    const c = load({ WATCHTOWER_W2_CRITICAL_BLOCKS: "10", WATCHTOWER_W2_WARNING_MINUTES: "20", WATCHTOWER_W3_HEIGHTS: "20", WATCHTOWER_W3_CRITICAL_DEPTH: "4" }).chain;
+    expect(c.tipLag.critical.blocks).toBe(10);
+    expect(c.tipLag.warning.minutes).toBe(20);
+    expect(c.canonicalHeights).toBe(20);
+    expect(c.canonicalCriticalDepth).toBe(4);
+  });
+
+  test.each([
+    [{ WATCHTOWER_W2_WARNING_BLOCKS: "4" }, /BLOCKS must be ordered WARNING <= PAGE <= CRITICAL/],
+    [{ WATCHTOWER_W2_CRITICAL_MINUTES: "59" }, /MINUTES must be ordered WARNING <= PAGE <= CRITICAL/],
+    [{ WATCHTOWER_W2_PAGE_BLOCKS: "0" }, /WATCHTOWER_W2_PAGE_BLOCKS must be a whole number of at least 1/],
+    [{ WATCHTOWER_W3_HEIGHTS: "101" }, /at most 100/],
+    [{ WATCHTOWER_W3_CRITICAL_DEPTH: "13" }, /must not exceed WATCHTOWER_W3_HEIGHTS/],
+  ])("refuses chain thresholds %p", (env, error) => {
+    expect(() => load(env)).toThrow(error);
+  });
 });

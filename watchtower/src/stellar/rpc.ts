@@ -1,7 +1,8 @@
-import { Account, Contract, rpc, scValToNative, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
+import { Account, Address, Contract, rpc, scValToNative, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 
 /**
- * Plain Stellar RPC reads: simulated contract calls and contract events.
+ * Plain Stellar RPC reads: simulated contract calls, contract events, ledger
+ * entries and ledger close times.
  * Read-only by construction: nothing here signs or submits a transaction.
  */
 export interface StellarReader {
@@ -11,6 +12,14 @@ export interface StellarReader {
   /** Simulate a read-only contract call and return its result as native values. */
   simulateRead(contractId: string, method: string, args?: xdr.ScVal[]): Promise<unknown>;
   getEvents(request: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse>;
+  /** Ledger that last wrote a persistent contract-data entry, or `null` when the entry does not exist. */
+  contractDataLastModified(contractId: string, key: xdr.ScVal): Promise<number | null>;
+  /**
+   * Close time of a ledger, in milliseconds. Past the RPC's retention window
+   * the oldest ledger it still serves is returned instead, with `retained`
+   * false: the ledger asked for closed before `closedAtMs`.
+   */
+  ledgerCloseTime(ledger: number): Promise<{ closedAtMs: number; retained: boolean }>;
 }
 
 /**
@@ -52,5 +61,27 @@ export class RpcStellarReader implements StellarReader {
 
   getEvents(request: rpc.Api.GetEventsRequest): Promise<rpc.Api.GetEventsResponse> {
     return this.server.getEvents(request);
+  }
+
+  async contractDataLastModified(contractId: string, key: xdr.ScVal): Promise<number | null> {
+    const ledgerKey = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({ contract: new Address(contractId).toScAddress(), key, durability: xdr.ContractDataDurability.persistent() }),
+    );
+    const { entries } = await this.server.getLedgerEntries(ledgerKey);
+    const entry = entries[0];
+    if (entry === undefined) return null;
+    if (entry.lastModifiedLedgerSeq === undefined) throw new Error("getLedgerEntries returned no lastModifiedLedgerSeq");
+    return entry.lastModifiedLedgerSeq;
+  }
+
+  async ledgerCloseTime(ledger: number): Promise<{ closedAtMs: number; retained: boolean }> {
+    const { oldestLedger } = await this.retention();
+    const start = Math.max(ledger, oldestLedger);
+    const { ledgers } = await this.server.getLedgers({ startLedger: start, pagination: { limit: 1 } });
+    const found = ledgers[0];
+    if (found?.sequence !== start) throw new Error(`getLedgers did not return ledger ${start}`);
+    const seconds = Number(found.ledgerCloseTime);
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error(`ledger ${start} has no valid close time`);
+    return { closedAtMs: seconds * 1000, retained: start === ledger };
   }
 }
