@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { nativeToScVal } from "@stellar/stellar-sdk";
-import type { LendArchive } from "../src/stellar/lend-archive.ts";
 import { LendEventFeed, ledgerOfCursor } from "../src/stellar/lend-events.ts";
 import { endCursor, FakeStellar, LEND_ID, rpcCursor } from "./helpers.ts";
 
@@ -74,68 +73,6 @@ describe("LendEventFeed", () => {
     expect(ledgerOfCursor("0025808402647126016-0000000000")).toBe(6008987);
     expect(ledgerOfCursor("0025879037679239167-4294967295")).toBe(6025432);
     expect(() => ledgerOfCursor("12")).toThrow("not an RPC event cursor");
-  });
-});
-
-describe("LendEventFeed with an event archive", () => {
-  const archived = (ledger: number, i: number) => ({
-    id: rpcCursor(ledger, i),
-    ledger,
-    ledgerClosedAt: null,
-    txHash: "cd".repeat(32),
-    topics: ["deposit"],
-    value: ledger,
-    inSuccessfulContractCall: true,
-  });
-  const archive = (cursorLedger: number, events = [archived(40, 0), archived(60, 1)]): (() => Promise<LendArchive>) => async () => ({
-    cursor: endCursor(cursorLedger),
-    cursorLedger,
-    events,
-  });
-
-  test("a first run replays the archive, then continues on RPC from the archive's cursor", async () => {
-    const stellar = new FakeStellar();
-    stellar.events = [
-      { id: "old", ledger: 110 },
-      { id: "new", ledger: 130 },
-    ];
-    const batch = await new LendEventFeed(stellar, LEND_ID, 30, archive(120)).read(null);
-    expect(stellar.requests[0]).toMatchObject({ cursor: endCursor(120) });
-    expect(batch.events.map((e) => e.id)).toEqual([rpcCursor(40, 0), rpcCursor(60, 1), "new"]);
-    expect(batch.gap).toBeNull();
-    expect(batch.fromLedger).toBe(120);
-  });
-
-  test("an archive cursor older than the RPC window leaves a gap, reported, between the two", async () => {
-    const stellar = new FakeStellar();
-    stellar.events = [{ id: "e1", ledger: 150 }];
-    const batch = await new LendEventFeed(stellar, LEND_ID, undefined, archive(80)).read(null);
-    expect(batch.gap).toEqual({ fromLedger: 81, toLedger: 99 });
-    expect(stellar.requests[0]).toMatchObject({ startLedger: 100 });
-    expect(batch.events.map((e) => e.id)).toEqual([rpcCursor(40, 0), rpcCursor(60, 1), "e1"]);
-  });
-
-  test("archived events before the configured start ledger are left out", async () => {
-    const stellar = new FakeStellar();
-    const batch = await new LendEventFeed(stellar, LEND_ID, 50, archive(120)).read(null);
-    expect(batch.events.map((e) => e.id)).toEqual([rpcCursor(60, 1)]);
-  });
-
-  test("the archive is read only without a stored cursor", async () => {
-    const stellar = new FakeStellar();
-    let loads = 0;
-    const feed = new LendEventFeed(stellar, LEND_ID, undefined, async () => (loads++, archive(120)()));
-    await feed.read({ cursor: rpcCursor(150, 0), ledger: 150 });
-    expect(loads).toBe(0);
-  });
-
-  test("an archive that cannot be loaded fails the read, so nothing is skipped", async () => {
-    const stellar = new FakeStellar();
-    const feed = new LendEventFeed(stellar, LEND_ID, undefined, async () => {
-      throw new Error("event archive: HTTP 503");
-    });
-    await expect(feed.read(null)).rejects.toThrow("event archive: HTTP 503");
-    expect(stellar.requests).toHaveLength(0);
   });
 
   test("an event without inSuccessfulContractCall, as current RPC sends them, counts as successful", async () => {

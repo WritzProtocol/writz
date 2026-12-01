@@ -266,9 +266,4 @@ export class FakeHorizon implements HorizonReader {
   async transactions() {
     return [];
   }
-  /** Close times in milliseconds of the ledgers Horizon has. */
-  closeTimes = new Map<number, number>();
-  async ledgerCloseTime(sequence: number) {
-    return this.closeTimes.get(sequence) ?? null;
-  }
 }

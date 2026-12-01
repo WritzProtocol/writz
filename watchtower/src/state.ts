@@ -55,13 +55,15 @@ export interface DepositRecord {
   txid: string;
   eventId: string;
   ledger: number;
-  /** Close time of the deposit's ledger, once known. */
-  closedAtMs: number | null;
+  /** Close time of the deposit's ledger. */
+  closedAtMs: number;
   /** From the position, once read. */
   depositor: string | null;
   verdict: DepositVerdict;
   /** JSON of the last failure while `failed`. */
   failure: string | null;
+  /** When a verification of it last ran, `null` before the first. */
+  lastCheckedMs: number | null;
 }
 
 /** A `borrow` or `deposit` of writz-lend, kept for W10's rolling windows. */
@@ -78,10 +80,11 @@ interface DepositRow {
   txid: string;
   event_id: string;
   ledger: number;
-  closed_at_ms: number | null;
+  closed_at_ms: number;
   depositor: string | null;
   verdict: string;
   failure: string | null;
+  last_checked_ms: number | null;
 }
 
 const LEND_CURSOR = "writz-lend.events";
@@ -122,10 +125,11 @@ export class StateStore {
         txid TEXT PRIMARY KEY,
         event_id TEXT NOT NULL UNIQUE,
         ledger INTEGER NOT NULL,
-        closed_at_ms INTEGER,
+        closed_at_ms INTEGER NOT NULL,
         depositor TEXT,
         verdict TEXT NOT NULL,
-        failure TEXT
+        failure TEXT,
+        last_checked_ms INTEGER
       );
       CREATE TABLE IF NOT EXISTS lend_activity (
         event_id TEXT PRIMARY KEY,
@@ -197,16 +201,16 @@ export class StateStore {
   }
 
   /** Record a deposit once; a deposit already recorded (by txid or event) is left as it is. */
-  recordDeposit(d: { txid: string; eventId: string; ledger: number; closedAtMs: number | null }): void {
+  recordDeposit(d: { txid: string; eventId: string; ledger: number; closedAtMs: number }): void {
     this.db
-      .query("INSERT OR IGNORE INTO deposits (txid, event_id, ledger, closed_at_ms, depositor, verdict, failure) VALUES (?, ?, ?, ?, NULL, 'pending', NULL)")
+      .query("INSERT OR IGNORE INTO deposits (txid, event_id, ledger, closed_at_ms, depositor, verdict, failure, last_checked_ms) VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL)")
       .run(d.txid, d.eventId, d.ledger, d.closedAtMs);
   }
 
   updateDeposit(d: DepositRecord): void {
     this.db
-      .query("UPDATE deposits SET closed_at_ms = ?, depositor = ?, verdict = ?, failure = ? WHERE txid = ?")
-      .run(d.closedAtMs, d.depositor, d.verdict, d.failure, d.txid);
+      .query("UPDATE deposits SET depositor = ?, verdict = ?, failure = ?, last_checked_ms = ? WHERE txid = ?")
+      .run(d.depositor, d.verdict, d.failure, d.lastCheckedMs, d.txid);
   }
 
   deposit(txid: string): DepositRecord | null {
@@ -214,13 +218,22 @@ export class StateStore {
     return row ? depositRecord(row) : null;
   }
 
-  /** Deposits with a verdict, oldest first. */
+  /** Deposits with a verdict, oldest deposit first. */
   deposits(verdict: DepositVerdict): DepositRecord[] {
     return this.db.query<DepositRow, [string]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY ledger, event_id").all(verdict).map(depositRecord);
   }
 
-  recordActivity(a: ActivityRecord): void {
-    this.db.query("INSERT OR IGNORE INTO lend_activity (event_id, kind, txid, amount, at_ms) VALUES (?, ?, ?, ?, ?)").run(a.eventId, a.kind, a.txid, a.amount.toString(), a.atMs);
+  /** Deposits with a verdict, least recently verified first (never verified before any). */
+  depositsByLastCheck(verdict: DepositVerdict, limit: number): DepositRecord[] {
+    return this.db
+      .query<DepositRow, [string, number]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY COALESCE(last_checked_ms, -1), ledger, event_id LIMIT ?")
+      .all(verdict, limit)
+      .map(depositRecord);
+  }
+
+  /** Record activity once; returns whether it was new. */
+  recordActivity(a: ActivityRecord): boolean {
+    return this.db.query("INSERT OR IGNORE INTO lend_activity (event_id, kind, txid, amount, at_ms) VALUES (?, ?, ?, ?, ?)").run(a.eventId, a.kind, a.txid, a.amount.toString(), a.atMs).changes > 0;
   }
 
   /** Activity at or after `fromMs`, oldest first. */
@@ -257,5 +270,6 @@ function depositRecord(r: DepositRow): DepositRecord {
     depositor: r.depositor,
     verdict: r.verdict as DepositVerdict,
     failure: r.failure,
+    lastCheckedMs: r.last_checked_ms,
   };
 }

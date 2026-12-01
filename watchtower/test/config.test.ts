@@ -134,13 +134,9 @@ describe("loadConfig", () => {
     expect(() => load(env)).toThrow(error);
   });
 
-  test("the deposit check has no archive and verifies 50 deposits per poll by default", () => {
-    expect(load({}).deposits).toEqual({ archive: undefined, verifyPerPoll: 50 });
-    expect(load({ WATCHTOWER_LEND_ARCHIVE: "/data/lend-events.ndjson", WATCHTOWER_W9_VERIFY_PER_POLL: "10" }).deposits).toEqual({
-      archive: "/data/lend-events.ndjson",
-      verifyPerPoll: 10,
-    });
-    expect(load({ WATCHTOWER_LEND_ARCHIVE: "https://relayer.example/lend-events/export" }).deposits.archive).toBe("https://relayer.example/lend-events/export");
+  test("the deposit check verifies 50 deposits per poll by default", () => {
+    expect(load({}).deposits).toEqual({ verifyPerPoll: 50 });
+    expect(load({ WATCHTOWER_W9_VERIFY_PER_POLL: "10" }).deposits).toEqual({ verifyPerPoll: 10 });
   });
 
   test("the anomaly thresholds have conservative defaults and are configurable", () => {
@@ -158,7 +154,6 @@ describe("loadConfig", () => {
   });
 
   test.each([
-    [{ WATCHTOWER_LEND_ARCHIVE: "ftp://relayer.example/export" }, /WATCHTOWER_LEND_ARCHIVE must be an http or https URL/],
     [{ WATCHTOWER_W9_VERIFY_PER_POLL: "0" }, /at least 1/],
     [{ WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT: "101" }, /at most 100/],
     [{ WATCHTOWER_W10_CAP_SHARE_PAGE_PERCENT: "30" }, /must not exceed WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT/],

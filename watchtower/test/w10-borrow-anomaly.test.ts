@@ -6,7 +6,7 @@ import { DepositVerifier } from "../src/checks/w9-deposits.ts";
 import type { LendEvent } from "../src/stellar/lend-events.ts";
 import { type ActivityRecord, StateStore } from "../src/state.ts";
 import { internalHash } from "../src/stellar/spv.ts";
-import { checkContext, FakeHorizon, FakeSource, FakeStellar, LEND_ID, RELAYER } from "./helpers.ts";
+import { checkContext, FakeSource, FakeStellar, LEND_ID, RELAYER } from "./helpers.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -113,10 +113,9 @@ async function runCheck(store: StateStore, events: LendEvent[], nowMs = NOW) {
   const stellar = new FakeStellar();
   stellar.data.set(`${LEND_ID}.${JSON.stringify(["Config"])}`, { min_confirmations: 1, max_total_borrowed: CAP });
   stellar.reads.set(`${LEND_ID}.get_pool_totals`, { total_supply_assets: CAP, total_borrowed: 7_000n * USDC, reserve_usdc: 0n, available: 0n });
-  stellar.reads.set(`${LEND_ID}.get_borrow_index`, 10n ** 18n);
   stellar.closeTimes.set(100, NOW - 8 * 24 * HOUR);
   const { ctx, inconclusive } = await checkContext(stellar, [new FakeSource("a"), new FakeSource("b"), new FakeSource("c")], new Date(nowMs));
-  const check = borrowAnomalyCheck(DEFAULTS, store, new DepositVerifier(store, new FakeHorizon()));
+  const check = borrowAnomalyCheck(DEFAULTS, store, new DepositVerifier(store));
   const findings = await check.run({ ...ctx, lendEvents: events, lendEventsFromLedger: 100 } satisfies EventCheckContext);
   return { findings, inconclusive };
 }
@@ -124,7 +123,7 @@ async function runCheck(store: StateStore, events: LendEvent[], nowMs = NOW) {
 function knownDeposit(store: StateStore, txid: string, verdict: "clean" | "failed" | "pending", depositor: string | null = RELAYER) {
   store.recordDeposit({ txid, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR });
   const failure = verdict === "failed" ? JSON.stringify({ key: `deposit:${txid}`, summary: "", values: { txid, failure: "wrong-amount" }, sources: [] }) : null;
-  store.updateDeposit({ txid, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR, depositor, verdict, failure });
+  store.updateDeposit({ txid, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR, depositor, verdict, failure, lastCheckedMs: null });
 }
 
 describe("W10 check", () => {
@@ -165,10 +164,32 @@ describe("W10 check", () => {
     expect(store.activitySince(0)).toHaveLength(1);
   });
 
-  test("archive events, which carry no close time, are left out of the windows", async () => {
+  test("a burst read two hours late still pages once, judged on the hour it happened in", async () => {
     const store = new StateStore(":memory:");
-    await runCheck(store, [{ ...lendEvent("borrow", tx(1), NOW - 60_000, 20_000n), ledgerClosedAt: null }]);
-    expect(store.activitySince(0)).toEqual([]);
+    expect((await runCheck(store, [])).findings).toEqual([]);
+    // Three borrows within minutes, read only two hours later (a restart or a catch-up backlog).
+    const burst = [1, 2, 3].map((i) => lendEvent("borrow", tx(i), NOW + i * 60_000, 2_000n));
+    const late = await runCheck(store, burst, NOW + 2 * HOUR + 3 * 60_000);
+    expect(late.findings.map((f) => [f.key, f.severity])).toEqual([
+      ["borrow-volume", "page"],
+      ["cap-share", "page"],
+    ]);
+    expect(late.findings[1]!.summary).toContain(`6000 USDC borrowed in the last hour, 12% of max_total_borrowed 50000 USDC (in the hour to ${new Date(NOW + 3 * 60_000).toISOString()})`);
+    expect(late.findings[0]!.values.positions).toEqual([1, 2, 3].map((i) => ({ txid: tx(i), w9: "not-seen" })));
+    // Read again, the same events are not judged twice; the burst is over now.
+    expect((await runCheck(store, burst, NOW + 2 * HOUR + 4 * 60_000)).findings).toEqual([]);
+  });
+
+  test("of the instants a key is found at, the highest severity is kept", async () => {
+    const store = new StateStore(":memory:");
+    await runCheck(store, []);
+    // Page after the first borrow (10% of the cap), critical after the second (30%).
+    const events = [lendEvent("borrow", tx(1), NOW + 60_000, 5_000n), lendEvent("borrow", tx(2), NOW + 120_000, 10_000n)];
+    const { findings } = await runCheck(store, events, NOW + 2 * HOUR);
+    expect(findings.map((f) => [f.key, f.severity])).toEqual([
+      ["borrow-volume", "page"],
+      ["cap-share", "critical"],
+    ]);
   });
 
   test("a recent deposit whose depositor is not known yet makes the run inconclusive", async () => {

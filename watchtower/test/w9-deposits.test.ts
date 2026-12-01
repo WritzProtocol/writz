@@ -5,7 +5,7 @@ import { DepositVerifier, depositCheck } from "../src/checks/w9-deposits.ts";
 import type { LendEvent } from "../src/stellar/lend-events.ts";
 import { StateStore } from "../src/state.ts";
 import { internalHash } from "../src/stellar/spv.ts";
-import { checkContext, contractHash, FakeHorizon, FakeSource, FakeStellar, hashAt, LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
+import { checkContext, contractHash, FakeSource, FakeStellar, hashAt, LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 
 const HEIGHT = 300_000;
 const TIP = 300_010;
@@ -16,14 +16,15 @@ const CREDIT_ISO = "2026-11-30T19:56:20.000Z";
 const CREDIT_S = Date.parse(CREDIT_ISO) / 1000;
 const NOW = new Date("2026-12-01T12:00:00Z");
 const ONE = 10n ** 18n;
+const MINUTE = 60_000;
 
 const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
 
-function depositEvent(txid = TXID, opts: { ledger?: number; closedAt?: string | null; id?: string } = {}): LendEvent {
+function depositEvent(txid = TXID, opts: { ledger?: number; id?: string } = {}): LendEvent {
   return {
     id: opts.id ?? `ev-${txid.slice(0, 8)}`,
     ledger: opts.ledger ?? 6_008_987,
-    ledgerClosedAt: opts.closedAt === undefined ? CREDIT_ISO : opts.closedAt,
+    ledgerClosedAt: CREDIT_ISO,
     txHash: "ff".repeat(32),
     topics: ["deposit", Buffer.from(internalHash(txid))],
     value: { btc_satoshis: SATS, timelock_height: 386_000 },
@@ -54,7 +55,7 @@ function source(label: string, tx: Tx | null = goodTx()) {
   return s;
 }
 
-function stellarWith(opts: { minConfirmations?: number; position?: unknown; canonical?: string | null; tip?: number; borrowIndex?: bigint } = {}) {
+function stellarWith(opts: { minConfirmations?: number; position?: unknown; canonical?: string | null; tip?: number; debt?: bigint } = {}) {
   const stellar = new FakeStellar();
   stellar.data.set(`${LEND_ID}.${JSON.stringify(["Config"])}`, { min_confirmations: opts.minConfirmations ?? 3, max_total_borrowed: 500_000_000_000n });
   stellar.reads.set(
@@ -64,7 +65,7 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
       : {
           btc_txid: Buffer.from(internalHash(TXID)),
           btc_satoshis: SATS,
-          usdc_debt: 50_000_000n,
+          usdc_debt: opts.debt ?? 55_000_000n,
           debt_index: ONE,
           p2wsh_script_pubkey: Buffer.from(SPK, "hex"),
           timelock_height: 386_000,
@@ -74,7 +75,6 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
           user_pubkey: Buffer.alloc(33, 2),
         },
   );
-  stellar.reads.set(`${LEND_ID}.get_borrow_index`, opts.borrowIndex ?? (ONE * 11n) / 10n);
   const canonical = opts.canonical === undefined ? hashAt(HEIGHT) : opts.canonical;
   stellar.reads.set(`${SPV_ID}.get_canonical_hash(${HEIGHT})`, canonical === null ? null : contractHash(canonical));
   const tip = opts.tip ?? TIP;
@@ -82,15 +82,14 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
   return stellar;
 }
 
-function setup(opts: { verifyPerPoll?: number; store?: StateStore; horizon?: FakeHorizon } = {}) {
+function setup(opts: { verifyPerPoll?: number; store?: StateStore } = {}) {
   const store = opts.store ?? new StateStore(":memory:");
-  const horizon = opts.horizon ?? new FakeHorizon();
-  const check = depositCheck(new DepositVerifier(store, horizon), store, { verifyPerPoll: opts.verifyPerPoll ?? 50 });
-  return { store, horizon, check };
+  const check = depositCheck(new DepositVerifier(store), store, { verifyPerPoll: opts.verifyPerPoll ?? 50 });
+  return { store, check };
 }
 
-async function run(check: ReturnType<typeof setup>["check"], stellar: FakeStellar, sources: FakeSource[], events: LendEvent[] = [depositEvent()]) {
-  const { ctx, inconclusive } = await checkContext(stellar, sources, NOW);
+async function run(check: ReturnType<typeof setup>["check"], stellar: FakeStellar, sources: FakeSource[], events: LendEvent[] = [depositEvent()], now = NOW) {
+  const { ctx, inconclusive } = await checkContext(stellar, sources, now);
   const findings = await check.run({ ...ctx, lendEvents: events, lendEventsFromLedger: 6_000_000 } satisfies EventCheckContext);
   return { findings, inconclusive };
 }
@@ -213,9 +212,9 @@ describe("W9 deposit re-verification", () => {
     const first = setup({ store });
     const sources = three(null);
     const a = await run(first.check, stellarWith(), sources);
-    const b = await run(first.check, stellarWith({ borrowIndex: ONE * 2n }), sources, []);
+    const b = await run(first.check, stellarWith({ debt: 100_000_000n }), sources, []);
     expect(b.findings.map((f) => f.key)).toEqual([`deposit:${TXID}`]);
-    // Values are stable between polls; the debt, which grows, is in the summary only.
+    // Values are stable between polls; the debt, which grows, is in the summary only, as get_position projects it.
     expect(b.findings[0]!.values).toEqual(a.findings[0]!.values);
     expect(b.findings[0]!.summary).toContain("debt 10 USDC");
     const restarted = setup({ store });
@@ -241,18 +240,6 @@ describe("W9 deposit re-verification", () => {
     expect(inconclusive).toEqual([]);
   });
 
-  test("a deposit replayed from the archive takes its credit time from Horizon", async () => {
-    const horizon = new FakeHorizon();
-    const { check, store } = setup({ horizon });
-    const event = depositEvent(TXID, { closedAt: null, ledger: 5_000_000 });
-    const unknown = await run(check, stellarWith(), three(), [event]);
-    expect(unknown.inconclusive).toEqual(["1 deposits not verified yet: Horizon has no close time for a deposit's ledger"]);
-    horizon.closeTimes.set(5_000_000, Date.parse(CREDIT_ISO));
-    const known = await run(check, stellarWith(), three(), []);
-    expect(known.inconclusive).toEqual([]);
-    expect(store.deposit(TXID)).toMatchObject({ verdict: "clean", closedAtMs: Date.parse(CREDIT_ISO) });
-  });
-
   test("a replayed event is recorded once", async () => {
     const { check, store } = setup();
     await run(check, stellarWith(), three(), [depositEvent(), depositEvent()]);
@@ -276,6 +263,41 @@ describe("W9 deposit re-verification", () => {
     const second = await run(check, stellar, sources, []);
     expect(second.inconclusive).toEqual([]);
     expect(store.deposits("clean")).toHaveLength(3);
+  });
+
+  /** `n` deposits at their own ledgers, each with a position and a transaction on every source, built with `tx`. */
+  function many(n: number, stellar: FakeStellar, sources: FakeSource[], prefix: string, tx: (txid: string) => Tx | null) {
+    const txids = Array.from({ length: n }, (_, i) => `${prefix}${i.toString(16).padStart(4, "0")}`.padEnd(64, "0"));
+    for (const txid of txids) {
+      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)})`, stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)})`));
+      for (const s of sources) s.txs.set(txid, tx(txid));
+    }
+    return txids;
+  }
+
+  test("failed deposits never starve a pending one, and are re-checked in turn with the budget left", async () => {
+    const stellar = stellarWith();
+    const sources = three();
+    const failing = many(60, stellar, sources, "f", () => null);
+    const { check, store } = setup({ verifyPerPoll: 50 });
+    // Two polls record the 60 failures (the budget is 50 per poll).
+    await run(check, stellar, sources, failing.map((t, i) => depositEvent(t, { id: `f${i}`, ledger: 6_000_000 + i })), new Date(NOW.getTime()));
+    await run(check, stellar, sources, [], new Date(NOW.getTime() + MINUTE));
+    expect(store.deposits("failed")).toHaveLength(60);
+
+    // A new deposit arrives behind 60 failed ones: it is verified on its first poll.
+    const late = many(1, stellar, sources, "e", (txid) => goodTx(txid))[0]!;
+    const third = await run(check, stellar, sources, [depositEvent(late, { id: "late", ledger: 6_100_000 })], new Date(NOW.getTime() + 2 * MINUTE));
+    expect(store.deposit(late)?.verdict).toBe("clean");
+    expect(third.inconclusive).toEqual([]);
+    // Every failure stays a finding, re-checked or not.
+    expect(third.findings).toHaveLength(60);
+    // The 49 re-checked with the budget left were the least recently checked: all 10 left from the first poll, then 39 more.
+    const checkedAt = (t: number) => store.deposits("failed").filter((d) => d.lastCheckedMs === NOW.getTime() + t * MINUTE).length;
+    expect([checkedAt(0), checkedAt(1), checkedAt(2)]).toEqual([0, 11, 49]);
+    // The next poll takes the rest, oldest check first: every failure is re-checked within two polls.
+    await run(check, stellar, sources, [], new Date(NOW.getTime() + 3 * MINUTE));
+    expect([checkedAt(0), checkedAt(1), checkedAt(2), checkedAt(3)]).toEqual([0, 0, 10, 50]);
   });
 
   test("ignores events other than deposits", async () => {

@@ -2,7 +2,7 @@ import type { AnomalyCheckConfig } from "../config.ts";
 import type { ActivityRecord, StateStore } from "../state.ts";
 import { readLendConfig, readTotalBorrowed, usdc } from "../stellar/lend.ts";
 import { displayHash } from "../stellar/spv.ts";
-import type { EventCheck, EventCheckContext, Finding, Severity } from "./types.ts";
+import { type EventCheck, type EventCheckContext, type Finding, SEVERITIES, type Severity } from "./types.ts";
 import { type DepositVerifier, RunReads } from "./w9-deposits.ts";
 
 /**
@@ -22,6 +22,12 @@ import { type DepositVerifier, RunReads } from "./w9-deposits.ts";
  * median rules stay silent and the other two still run. Each finding lists
  * the positions involved with W9's result for each, verifying any still
  * pending at once. Thresholds are configuration.
+ *
+ * The rules run at the poll time and at the time of every event stored in
+ * this poll, on the windows ending there: events read late (after a restart
+ * or while catching up) are judged when they happened, so a burst that is
+ * already more than an hour old still alerts. One key alerts once, at its
+ * highest severity.
  */
 
 const HOUR_MS = 3_600_000;
@@ -166,11 +172,11 @@ export function evaluateAnomalies(input: AnomalyInput, config: AnomalyCheckConfi
   return out;
 }
 
-/** The borrows and deposits among the events. Archive events, which carry no close time, are left out. */
+/** The borrows and deposits among the events. */
 function activityOf(events: EventCheckContext["lendEvents"]): ActivityRecord[] {
   const out: ActivityRecord[] = [];
   for (const e of events) {
-    if (!e.inSuccessfulContractCall || e.ledgerClosedAt === null) continue;
+    if (!e.inSuccessfulContractCall) continue;
     const kind = e.topics[0];
     if (kind !== "borrow" && kind !== "deposit") continue;
     const atMs = Date.parse(e.ledgerClosedAt);
@@ -195,38 +201,48 @@ export function borrowAnomalyCheck(config: AnomalyCheckConfig, store: StateStore
     storesEvents: true,
     async run(ctx: EventCheckContext): Promise<Finding[]> {
       const nowMs = ctx.now.getTime();
-      for (const a of activityOf(ctx.lendEvents)) store.recordActivity(a);
+      const instants = new Set<number>([nowMs]);
+      for (const a of activityOf(ctx.lendEvents)) {
+        if (store.recordActivity(a) && a.atMs >= nowMs - KEEP_MS && a.atMs < nowMs) instants.add(a.atMs);
+      }
       store.pruneActivity(nowMs - KEEP_MS);
       let coverageStartMs = store.marker(COVERAGE_MARKER);
       if (coverageStartMs === null) {
-        // The first events this watchtower read with their close times start the history.
+        // History starts at the first ledger this watchtower read events from.
         coverageStartMs = (await ctx.stellar.ledgerCloseTime(ctx.lendEventsFromLedger)).closedAtMs;
         store.setMarker(COVERAGE_MARKER, coverageStartMs);
       }
 
       const activity = store.activitySince(nowMs - KEEP_MS);
+      const at = [...instants].sort((x, y) => x - y);
       const unknownDepositors = activity.filter(
-        (a) => a.kind === "deposit" && inWindow(a, nowMs - DAY_MS, nowMs) && (store.deposit(a.txid)?.depositor ?? null) === null,
+        (a) => a.kind === "deposit" && inWindow(a, at[0]! - DAY_MS, nowMs) && (store.deposit(a.txid)?.depositor ?? null) === null,
       ).length;
       if (unknownDepositors > 0) ctx.inconclusive(`the depositor of ${unknownDepositors} recent deposits is not known yet`);
 
       const { maxTotalBorrowed } = await readLendConfig(ctx.stellar, ctx.contracts.writzLend);
-      const anomalies = evaluateAnomalies(
-        { activity, depositorOf: (txid) => store.deposit(txid)?.depositor ?? null, nowMs, coverageStartMs, maxTotalBorrowed },
-        config,
-      );
+      const byKey = new Map<string, { anomaly: Anomaly; atMs: number }>();
+      for (const t of at) {
+        const found = evaluateAnomalies({ activity, depositorOf: (txid) => store.deposit(txid)?.depositor ?? null, nowMs: t, coverageStartMs, maxTotalBorrowed }, config);
+        for (const anomaly of found) {
+          const prev = byKey.get(anomaly.key);
+          // The highest severity wins; on a tie the later instant, so a condition still open now reads as it will next poll.
+          if (prev === undefined || SEVERITIES.indexOf(anomaly.severity) >= SEVERITIES.indexOf(prev.anomaly.severity)) byKey.set(anomaly.key, { anomaly, atMs: t });
+        }
+      }
+      const anomalies = [...byKey.values()];
       if (anomalies.length === 0) return [];
 
       const reads = new RunReads(ctx);
       const totalBorrowed = await readTotalBorrowed(ctx.stellar, ctx.contracts.writzLend).then(usdc, () => "unknown");
       const findings: Finding[] = [];
-      for (const a of anomalies) {
+      for (const { anomaly: a, atMs } of anomalies) {
         const positions: { txid: string; w9: string }[] = [];
         for (const txid of a.txids) positions.push({ txid, w9: await verifier.verdictFor(ctx, txid, reads) });
         findings.push({
           key: a.key,
           severity: a.severity,
-          summary: `${a.summary}; pool total borrowed ${totalBorrowed}; W9: ${positions.map((p) => `${p.txid} ${p.w9}`).join(", ")}`,
+          summary: `${a.summary}${atMs === nowMs ? "" : ` (in the hour to ${new Date(atMs).toISOString()})`}; pool total borrowed ${totalBorrowed}; W9: ${positions.map((p) => `${p.txid} ${p.w9}`).join(", ")}`,
           values: { rule: a.rule, ...(a.depositor === undefined ? {} : { depositor: a.depositor }), positions },
           sources: [],
         });

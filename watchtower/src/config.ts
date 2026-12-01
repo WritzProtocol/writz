@@ -42,8 +42,6 @@ export interface RelayerCheckConfig {
 }
 
 export interface DepositCheckConfig {
-  /** The writz-lend event archive (file path or http(s) URL) replayed before RPC on a first run, when set. */
-  archive: string | undefined;
   /** W9: deposits verified per poll at most; the rest wait, recorded, for the next poll. */
   verifyPerPoll: number;
 }
@@ -215,11 +213,9 @@ export function loadRelayerCheck(env: Env): RelayerCheckConfig {
   };
 }
 
-/** W9: the optional event archive and the per-poll verification budget. */
+/** W9: the per-poll verification budget. */
 export function loadDepositCheck(env: Env): DepositCheckConfig {
-  const archive = optional(env, "WATCHTOWER_LEND_ARCHIVE");
-  if (archive !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(archive)) httpUrl(archive, "WATCHTOWER_LEND_ARCHIVE");
-  return { archive, verifyPerPoll: positiveInt(env, "WATCHTOWER_W9_VERIFY_PER_POLL", 50) };
+  return { verifyPerPoll: positiveInt(env, "WATCHTOWER_W9_VERIFY_PER_POLL", 50) };
 }
 
 /** W10 thresholds, with conservative placeholders as defaults. */

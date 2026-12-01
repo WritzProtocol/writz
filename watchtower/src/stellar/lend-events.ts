@@ -1,6 +1,5 @@
 import { scValToNative } from "@stellar/stellar-sdk";
 import type { EventGap, StoredCursor } from "../state.ts";
-import type { LendArchive } from "./lend-archive.ts";
 import type { StellarReader } from "./rpc.ts";
 
 /** One `writz-lend` contract event, decoded to native values. */
@@ -8,8 +7,7 @@ export interface LendEvent {
   /** RPC event id (unique, ordered). */
   id: string;
   ledger: number;
-  /** Close time of the event's ledger, or `null` for an event read from an archive file, which records none. */
-  ledgerClosedAt: string | null;
+  ledgerClosedAt: string;
   txHash: string;
   /** Topics as native values; the first is the event name (`deposit`, `borrow`, ...). */
   topics: unknown[];
@@ -56,10 +54,6 @@ export function ledgerOfCursor(cursor: string): number {
  * are returned as `gap`, never skipped silently, and reading resumes from the
  * oldest ledger the RPC still has.
  *
- * With no stored cursor and an archive file configured, the archive's events
- * come first and reading continues on RPC from the archive's cursor. When that
- * cursor is older than the RPC window, the ledgers in between are a gap.
- *
  * RPC scans a bounded range of ledgers per request, so a page shorter than the
  * limit is not the end: reading continues until the cursor reaches the
  * latest ledger, or the page budget of the poll runs out.
@@ -69,41 +63,28 @@ export class LendEventFeed {
     private readonly stellar: StellarReader,
     private readonly contractId: string,
     private readonly startLedger: number | undefined,
-    private readonly archive?: () => Promise<LendArchive>,
   ) {}
 
   async read(stored: StoredCursor | null): Promise<EventBatch> {
     const { oldestLedger, latestLedger } = await this.stellar.retention();
     const filters = [{ type: "contract" as const, contractIds: [this.contractId] }];
 
-    const events: LendEvent[] = [];
     let gap: EventGap | null = null;
     let request: Parameters<StellarReader["getEvents"]>[0];
     let fromLedger: number;
-    const archive = stored === null && this.archive !== undefined ? await this.archive() : null;
-    const start = this.startLedger;
     if (stored !== null && stored.ledger >= oldestLedger) {
       request = { filters, cursor: stored.cursor, limit: PAGE_LIMIT };
       fromLedger = stored.ledger;
-    } else if (archive !== null && (start === undefined || start <= archive.cursorLedger)) {
-      events.push(...archive.events.filter((e) => start === undefined || e.ledger >= start));
-      if (archive.cursorLedger >= oldestLedger) {
-        request = { filters, cursor: archive.cursor, limit: PAGE_LIMIT };
-        fromLedger = archive.cursorLedger;
-      } else {
-        gap = { fromLedger: archive.cursorLedger + 1, toLedger: oldestLedger - 1 };
-        fromLedger = Math.min(oldestLedger, latestLedger);
-        request = { filters, startLedger: fromLedger, limit: PAGE_LIMIT };
-      }
     } else {
       // No usable cursor: the first run, or the RPC no longer holds the
       // ledgers after the stored one.
-      const wanted = stored !== null ? stored.ledger + 1 : (start ?? oldestLedger);
+      const wanted = stored !== null ? stored.ledger + 1 : (this.startLedger ?? oldestLedger);
       if (wanted < oldestLedger) gap = { fromLedger: wanted, toLedger: oldestLedger - 1 };
       fromLedger = Math.min(Math.max(wanted, oldestLedger), latestLedger);
       request = { filters, startLedger: fromLedger, limit: PAGE_LIMIT };
     }
 
+    const events: LendEvent[] = [];
     let next: StoredCursor = stored ?? { cursor: "", ledger: 0 };
     for (let page = 0; page < MAX_PAGES; page++) {
       const res = await this.stellar.getEvents(request);

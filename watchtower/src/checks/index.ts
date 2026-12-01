@@ -23,7 +23,7 @@ export interface CheckDeps {
 export function buildChecks(config: Config, deps: CheckDeps): Check[] {
   const { healthUrl } = config.relayer;
   // W10 runs after W9 and reads its verdicts, so both share one verifier.
-  const deposits = new DepositVerifier(deps.store, deps.horizon);
+  const deposits = new DepositVerifier(deps.store);
   return [
     checkpointCheck(),
     tipLagCheck(config.chain.tipLag),

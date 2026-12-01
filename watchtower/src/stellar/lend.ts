@@ -15,9 +15,8 @@ export interface LendPosition {
   scriptPubKey: string;
   btcSatoshis: bigint;
   timelockHeight: number;
-  /** Debt in USDC stroops as of the position's last update; current debt is `usdcDebt * borrowIndex / debtIndex`. */
+  /** Debt in USDC stroops, with interest to the current ledger: `get_position` projects it. */
   usdcDebt: bigint;
-  debtIndex: bigint;
   depositor: string;
   status: PositionStatus;
 }
@@ -57,14 +56,11 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
   if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
     throw new TypeError("position depositor is not an address");
   }
-  const debtIndex = nonNegative(p.debt_index, "position debt_index");
-  if (debtIndex === 0n) throw new TypeError("position debt_index is zero");
   return {
     scriptPubKey: Buffer.from(p.p2wsh_script_pubkey).toString("hex"),
     btcSatoshis: nonNegative(p.btc_satoshis, "position btc_satoshis"),
     timelockHeight: u32(p.timelock_height, "position timelock_height"),
     usdcDebt: nonNegative(p.usdc_debt, "position usdc_debt"),
-    debtIndex,
     depositor: p.depositor,
     status,
   };
@@ -80,19 +76,9 @@ export async function readLendConfig(stellar: StellarReader, lendId: string): Pr
   return { minConfirmations, maxTotalBorrowed: nonNegative(c.max_total_borrowed, "max_total_borrowed") };
 }
 
-/** `get_borrow_index`, projected to the current ledger, scaled by 1e18. */
-export async function readBorrowIndex(stellar: StellarReader, lendId: string): Promise<bigint> {
-  return nonNegative(await stellar.simulateRead(lendId, "get_borrow_index"), "borrow index");
-}
-
 /** `total_borrowed` of `get_pool_totals`, in USDC stroops. */
 export async function readTotalBorrowed(stellar: StellarReader, lendId: string): Promise<bigint> {
   return nonNegative(struct(await stellar.simulateRead(lendId, "get_pool_totals"), "pool totals").total_borrowed, "total_borrowed");
-}
-
-/** Current debt of a position, as the contract computes it. */
-export function currentDebt(position: LendPosition, borrowIndex: bigint): bigint {
-  return (position.usdcDebt * borrowIndex) / position.debtIndex;
 }
 
 /** USDC stroops as a decimal amount, for summaries. */

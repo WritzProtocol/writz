@@ -2,8 +2,7 @@ import { SourceUnavailable } from "../bitcoin/source.ts";
 import type { DepositCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
 import type { DepositRecord, StateStore } from "../state.ts";
-import type { HorizonReader } from "../stellar/horizon.ts";
-import { currentDebt, type LendConfig, readBorrowIndex, readLendConfig, readPosition, usdc } from "../stellar/lend.ts";
+import { type LendConfig, readLendConfig, readPosition, usdc } from "../stellar/lend.ts";
 import { displayHash, readBestTip, readCanonicalHash, type SpvTip } from "../stellar/spv.ts";
 import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } from "./types.ts";
 
@@ -28,10 +27,14 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  *    step 2 already places the transaction in a block the contract holds.
  *
  * Deposits are recorded durably before any verification, so the event
- * cursor moves on even while verifications wait. A clean deposit is final;
- * a failed one is checked again on every poll and stays a finding until the
- * sources agree it is clean. Without a quorum or a contract read, a deposit
- * stays pending and the run is inconclusive, never clean.
+ * cursor moves on even while verifications wait. Each poll verifies at most
+ * a configured number: pending deposits first, oldest first, then failed
+ * ones with what is left of the budget, least recently checked first. A
+ * clean deposit is final; a failed one stays a finding, from its record,
+ * until a later check finds the sources agree it is clean. Without a quorum
+ * or a contract read, a deposit stays pending and the run is inconclusive,
+ * never clean. Deposits older than the RPC event window are never seen
+ * here: the runner reports those ledgers as a gap.
  */
 
 export type DepositFailure =
@@ -62,7 +65,6 @@ export type Verification =
 export class RunReads {
   private config: Promise<LendConfig> | undefined;
   private tip: Promise<SpvTip | null> | undefined;
-  private index: Promise<bigint> | undefined;
 
   constructor(private readonly ctx: CheckContext) {}
 
@@ -71,9 +73,6 @@ export class RunReads {
   }
   bestTip(): Promise<SpvTip | null> {
     return (this.tip ??= readBestTip(this.ctx.stellar, this.ctx.contracts.bitcoinSpv));
-  }
-  borrowIndex(): Promise<bigint> {
-    return (this.index ??= readBorrowIndex(this.ctx.stellar, this.ctx.contracts.writzLend));
   }
 }
 
@@ -84,10 +83,7 @@ function eventTime(iso: string, id: string): number {
 }
 
 export class DepositVerifier {
-  constructor(
-    private readonly store: StateStore,
-    private readonly horizon: Pick<HorizonReader, "ledgerCloseTime">,
-  ) {}
+  constructor(private readonly store: StateStore) {}
 
   /** Record the deposits among the events, once each. */
   record(events: EventCheckContext["lendEvents"]): void {
@@ -97,14 +93,14 @@ export class DepositVerifier {
         txid: displayHash(e.topics[1], `txid of deposit event ${e.id}`),
         eventId: e.id,
         ledger: e.ledger,
-        closedAtMs: e.ledgerClosedAt === null ? null : eventTime(e.ledgerClosedAt, e.id),
+        closedAtMs: eventTime(e.ledgerClosedAt, e.id),
       });
     }
   }
 
   /** Verify one recorded deposit and store the outcome. An unknown outcome leaves its verdict as it was. */
   async settle(ctx: CheckContext, deposit: DepositRecord, reads: RunReads): Promise<Verification> {
-    const d = { ...deposit };
+    const d = { ...deposit, lastCheckedMs: ctx.now.getTime() };
     let v: Verification;
     try {
       v = await this.verify(ctx, d, reads);
@@ -132,16 +128,12 @@ export class DepositVerifier {
     return d.verdict;
   }
 
-  /** Steps 1 to 4. Fills in the deposit's depositor and close time as they are learned. */
+  /** Steps 1 to 4. Fills in the deposit's depositor once the position is read. */
   private async verify(ctx: CheckContext, d: DepositRecord, reads: RunReads): Promise<Verification> {
     const position = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid);
     if (position === null) return failed(d, "position-missing", "page", {}, [], "no position");
     d.depositor = position.depositor;
-    const debt = await reads.borrowIndex().then(
-      (index) => usdc(currentDebt(position, index)),
-      () => "unknown",
-    );
-    const exposure = `position ${position.status}, debt ${debt}`;
+    const exposure = `position ${position.status}, debt ${usdc(position.usdcDebt)}`;
     const fail = (failure: DepositFailure, values: Record<string, unknown>, sources: string[]) =>
       failed(d, failure, "critical", { ...values, positionStatus: position.status }, sources, exposure);
 
@@ -173,10 +165,6 @@ export class DepositVerifier {
     const { minConfirmations } = await reads.lendConfig();
     const required = minConfirmations - 1;
     if (required < 1) return { kind: "clean" };
-    if (d.closedAtMs === null) {
-      d.closedAtMs = await this.horizon.ledgerCloseTime(d.ledger);
-      if (d.closedAtMs === null) return { kind: "unknown", reason: "Horizon has no close time for a deposit's ledger" };
-    }
     const needed = height + required - 1;
     const q = await ctx.bitcoin.quorum(`block at ${needed}`, async (s) => {
       const hash = await s.blockHashAt(needed);
@@ -220,8 +208,11 @@ export function depositCheck(verifier: DepositVerifier, store: StateStore, confi
     async run(ctx: EventCheckContext): Promise<Finding[]> {
       verifier.record(ctx.lendEvents);
       const reads = new RunReads(ctx);
-      // Failed deposits first, so a finding is checked again on every poll; then the oldest pending ones.
-      const queue = [...store.deposits("failed"), ...store.deposits("pending")].slice(0, config.verifyPerPoll);
+      // Pending deposits first, oldest first; failed ones only with what is
+      // left, least recently checked first, so they rotate and can never
+      // starve a pending deposit. A failed one stays a finding from its record.
+      const pending = store.deposits("pending").slice(0, config.verifyPerPoll);
+      const queue = [...pending, ...store.depositsByLastCheck("failed", config.verifyPerPoll - pending.length)];
       const reasons = new Set<string>();
       for (const d of queue) {
         const v = await verifier.settle(ctx, d, reads);
@@ -230,8 +221,8 @@ export function depositCheck(verifier: DepositVerifier, store: StateStore, confi
           ctx.log.warn("deposit not verified", { check: "W9", txid: d.txid, reason: v.reason });
         }
       }
-      const pending = store.deposits("pending").length;
-      if (pending > 0) ctx.inconclusive(`${pending} deposits not verified yet${reasons.size > 0 ? `: ${[...reasons].sort().join("; ")}` : ""}`);
+      const waiting = store.deposits("pending").length;
+      if (waiting > 0) ctx.inconclusive(`${waiting} deposits not verified yet${reasons.size > 0 ? `: ${[...reasons].sort().join("; ")}` : ""}`);
       return store.deposits("failed").map((d) => JSON.parse(d.failure!) as Finding);
     },
   };
