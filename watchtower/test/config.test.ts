@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ConfigError, loadConfig } from "../src/config.ts";
-import { LEND_ID, SPV_ID } from "./helpers.ts";
+import { LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 
 const SOURCES = JSON.stringify([
   { kind: "esplora", url: "https://a.example/signet/api", label: "a" },
@@ -16,6 +16,8 @@ const ENV = {
   WATCHTOWER_BITCOIN_SPV_ID: SPV_ID,
   WATCHTOWER_WRITZ_LEND_ID: LEND_ID,
   WATCHTOWER_ALERT_SINK: "log",
+  WATCHTOWER_RELAYER_ACCOUNT: RELAYER,
+  WATCHTOWER_HORIZON_URL: "https://horizon-testnet.stellar.org",
 };
 
 const load = (overrides: Record<string, string | undefined>) => loadConfig({ ...ENV, ...overrides });
@@ -102,6 +104,33 @@ describe("loadConfig", () => {
     [{ WATCHTOWER_W3_HEIGHTS: "101" }, /at most 100/],
     [{ WATCHTOWER_W3_CRITICAL_DEPTH: "13" }, /must not exceed WATCHTOWER_W3_HEIGHTS/],
   ])("refuses chain thresholds %p", (env, error) => {
+    expect(() => load(env)).toThrow(error);
+  });
+
+  test("the relayer check reads its account, Horizon and thresholds, with the specification as defaults", () => {
+    expect(load({}).relayer).toEqual({
+      account: RELAYER,
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      healthUrl: undefined,
+      runwayDays: 30,
+      spendWindowDays: 7,
+      failedSubmits: 3,
+      feeMultiple: 10,
+      healthFailures: 3,
+    });
+    const c = load({ WATCHTOWER_RELAYER_HEALTH_URL: "https://relayer.example/health", WATCHTOWER_W7_RUNWAY_DAYS: "14", WATCHTOWER_W7_FEE_MULTIPLE: "5" }).relayer;
+    expect([c.healthUrl, c.runwayDays, c.feeMultiple]).toEqual(["https://relayer.example/health", 14, 5]);
+  });
+
+  test.each([
+    [{ WATCHTOWER_RELAYER_ACCOUNT: undefined }, /WATCHTOWER_RELAYER_ACCOUNT is not set/],
+    [{ WATCHTOWER_RELAYER_ACCOUNT: SPV_ID }, /must be a Stellar account ID/],
+    [{ WATCHTOWER_HORIZON_URL: undefined }, /WATCHTOWER_HORIZON_URL is not set/],
+    [{ WATCHTOWER_HORIZON_URL: "ftp://horizon.example" }, /WATCHTOWER_HORIZON_URL must be an http or https URL/],
+    [{ WATCHTOWER_RELAYER_HEALTH_URL: "not a url" }, /WATCHTOWER_RELAYER_HEALTH_URL is not a valid URL/],
+    [{ WATCHTOWER_W7_SPEND_WINDOW_DAYS: "31" }, /at most 30/],
+    [{ WATCHTOWER_W7_FAILED_SUBMITS: "0" }, /WATCHTOWER_W7_FAILED_SUBMITS must be a whole number of at least 1/],
+  ])("refuses relayer settings %p", (env, error) => {
     expect(() => load(env)).toThrow(error);
   });
 });

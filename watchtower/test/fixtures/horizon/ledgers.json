@@ -1,0 +1,16 @@
+{
+  "_embedded": {
+    "records": [
+      {
+        "id": "b0007e80995ff4ad5bdbde325cc1f5a50b97da317ce70d5c85a97e1488e2addc",
+        "paging_token": "25872449199407104",
+        "hash": "b0007e80995ff4ad5bdbde325cc1f5a50b97da317ce70d5c85a97e1488e2addc",
+        "sequence": 6023899,
+        "closed_at": "2026-12-01T16:39:01Z",
+        "base_fee_in_stroops": 100,
+        "base_reserve_in_stroops": 5000000,
+        "protocol_version": 30
+      }
+    ]
+  }
+}

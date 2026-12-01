@@ -3,9 +3,10 @@ import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { BitcoinSource, BlockHeader, Outspend, Tx } from "../src/bitcoin/source.ts";
 import type { CheckContext } from "../src/checks/types.ts";
 import { silentLogger } from "../src/log.ts";
+import type { HorizonReader } from "../src/stellar/horizon.ts";
 import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import { type Config, loadChainChecks } from "../src/config.ts";
+import { type Config, loadChainChecks, loadRelayerCheck } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -14,6 +15,8 @@ export const MAINNET_GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c1
 
 export const LEND_ID = "CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q";
 export const SPV_ID = "CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB";
+/** The testnet header relayer account, whose recorded Horizon answers are in `fixtures/horizon/`. */
+export const RELAYER = "GCNBKRZO5T24SF7EPLVUABSFO76TFWXJBIHKL4TH6ZAX7IJOFRQ5GWN4";
 
 /** A fetch that answers from a handler and records every call. */
 export function fakeFetch(handler: (url: string, init: RequestInit | undefined) => Response | Promise<Response>) {
@@ -177,6 +180,7 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     startLedger: undefined,
     alertSink: { kind: "log" },
     chain: loadChainChecks({}),
+    relayer: loadRelayerCheck({ WATCHTOWER_RELAYER_ACCOUNT: RELAYER, WATCHTOWER_HORIZON_URL: "https://horizon.example" }),
     ...overrides,
   };
 }
@@ -206,4 +210,23 @@ export function contractHash(display: string): Buffer {
 /** A distinct display-order block hash for a height, and a variant of it on another branch. */
 export function hashAt(height: number, branch = "a"): string {
   return (branch.repeat(4) + height.toString(16).padStart(8, "0")).padEnd(64, "0");
+}
+
+/** A Horizon stand-in for startup: a network and the accounts that exist. */
+export class FakeHorizon implements HorizonReader {
+  passphrase: string | Error = "Test SDF Network ; September 2015";
+  accounts = new Set<string>([RELAYER]);
+  async networkPassphrase() {
+    if (this.passphrase instanceof Error) throw this.passphrase;
+    return this.passphrase;
+  }
+  async account(id: string) {
+    return this.accounts.has(id) ? { balanceStroops: 0n, sellingLiabilitiesStroops: 0n, subentryCount: 0, numSponsoring: 0, numSponsored: 0 } : null;
+  }
+  async baseReserveStroops() {
+    return 5_000_000n;
+  }
+  async transactions() {
+    return [];
+  }
 }

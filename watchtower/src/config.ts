@@ -1,3 +1,4 @@
+import { StrKey } from "@stellar/stellar-sdk";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
 
@@ -20,6 +21,24 @@ export interface ChainCheckConfig {
   canonicalHeights: number;
   /** W3: a mismatch at this depth or deeper (the tip is depth 1) is critical; shallower ones are a warning. */
   canonicalCriticalDepth: number;
+}
+
+export interface RelayerCheckConfig {
+  /** The header relayer's Stellar account (G...), watched through public Horizon reads. */
+  account: string;
+  horizonUrl: string;
+  /** The relayer's GET /health URL, polled when set. */
+  healthUrl: string | undefined;
+  /** Page when the spendable balance lasts fewer days than this at the measured spend. */
+  runwayDays: number;
+  /** Days of history the daily spend and the fee median are measured over. */
+  spendWindowDays: number;
+  /** Page at this many consecutive failed `submit_headers` transactions. */
+  failedSubmits: number;
+  /** Page when a `submit_headers` call costs more than this many times the median. */
+  feeMultiple: number;
+  /** Page after this many failed /health polls in a row. */
+  healthFailures: number;
 }
 
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
@@ -46,6 +65,7 @@ export interface Config {
   startLedger: number | undefined;
   alertSink: AlertSinkConfig;
   chain: ChainCheckConfig;
+  relayer: RelayerCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -144,6 +164,28 @@ export function loadChainChecks(env: Env): ChainCheckConfig {
   return { tipLag, canonicalHeights, canonicalCriticalDepth };
 }
 
+/** W7: the relayer account, where to read it, and thresholds with the values of the specification as defaults. */
+export function loadRelayerCheck(env: Env): RelayerCheckConfig {
+  const account = required(env, "WATCHTOWER_RELAYER_ACCOUNT");
+  if (!StrKey.isValidEd25519PublicKey(account)) throw new ConfigError("WATCHTOWER_RELAYER_ACCOUNT must be a Stellar account ID (G...)");
+  const horizonUrl = required(env, "WATCHTOWER_HORIZON_URL");
+  httpUrl(horizonUrl, "WATCHTOWER_HORIZON_URL");
+  const healthUrl = optional(env, "WATCHTOWER_RELAYER_HEALTH_URL");
+  if (healthUrl !== undefined) httpUrl(healthUrl, "WATCHTOWER_RELAYER_HEALTH_URL");
+  const spendWindowDays = positiveInt(env, "WATCHTOWER_W7_SPEND_WINDOW_DAYS", 7);
+  if (spendWindowDays > 30) throw new ConfigError(`WATCHTOWER_W7_SPEND_WINDOW_DAYS must be at most 30, got: ${spendWindowDays}`);
+  return {
+    account,
+    horizonUrl,
+    healthUrl,
+    runwayDays: positiveInt(env, "WATCHTOWER_W7_RUNWAY_DAYS", 30),
+    spendWindowDays,
+    failedSubmits: positiveInt(env, "WATCHTOWER_W7_FAILED_SUBMITS", 3),
+    feeMultiple: positiveInt(env, "WATCHTOWER_W7_FEE_MULTIPLE", 10),
+    healthFailures: positiveInt(env, "WATCHTOWER_W7_HEALTH_FAILURES", 3),
+  };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -191,5 +233,6 @@ export function loadConfig(env: Env): Config {
     startLedger: startLedgerRaw === undefined ? undefined : positiveInt(env, "WATCHTOWER_START_LEDGER", 1),
     alertSink,
     chain: loadChainChecks(env),
+    relayer: loadRelayerCheck(env),
   };
 }

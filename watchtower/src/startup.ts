@@ -4,6 +4,7 @@ import { checkIsolation } from "./isolation.ts";
 import type { Logger } from "./log.ts";
 import { buildSources } from "./sources.ts";
 import { type LendProbe, probeContracts } from "./stellar/contracts.ts";
+import type { HorizonReader } from "./stellar/horizon.ts";
 import type { StellarReader } from "./stellar/rpc.ts";
 
 export class StartupError extends Error {
@@ -16,6 +17,7 @@ export class StartupError extends Error {
 export interface StartupDeps {
   stellar: StellarReader;
   lendProbe: LendProbe;
+  horizon: HorizonReader;
   log: Logger;
   fetch?: typeof fetch;
 }
@@ -33,6 +35,7 @@ export interface StartupDeps {
  *    A majority of the sources must be verified to start.
  * 3. The Stellar RPC serves the configured network, and both contract IDs
  *    answer as the contracts they claim to be.
+ * 4. Horizon serves the same network, and the relayer account exists on it.
  */
 export async function startup(config: Config, deps: StartupDeps): Promise<QuorumReads> {
   try {
@@ -56,6 +59,19 @@ export async function startup(config: Config, deps: StartupDeps): Promise<Quorum
     await probeContracts(deps.stellar, { bitcoinSpv: config.bitcoinSpvId, writzLend: config.writzLendId }, config.stellarNetworkPassphrase, deps.lendProbe);
   } catch (err) {
     throw new StartupError(err instanceof Error ? err.message : String(err));
+  }
+
+  let horizonPassphrase: string;
+  try {
+    horizonPassphrase = await deps.horizon.networkPassphrase();
+  } catch (err) {
+    throw new StartupError(`WATCHTOWER_HORIZON_URL does not answer as Horizon: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (horizonPassphrase !== config.stellarNetworkPassphrase) {
+    throw new StartupError(`WATCHTOWER_HORIZON_URL serves the network "${horizonPassphrase}", expected "${config.stellarNetworkPassphrase}"`);
+  }
+  if ((await deps.horizon.account(config.relayer.account)) === null) {
+    throw new StartupError("WATCHTOWER_RELAYER_ACCOUNT does not exist on the configured Stellar network");
   }
   return reads;
 }
