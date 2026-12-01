@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Alert, AlertSink } from "../src/alerts/types.ts";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
-import type { Check, CheckContext } from "../src/checks/types.ts";
+import type { EventCheck, EventCheckContext } from "../src/checks/types.ts";
 import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
@@ -23,11 +23,12 @@ function stateFile(): string {
 }
 
 /** Records the events it sees and reports one finding per event ledger. */
-class EventCheck implements Check {
+class LendEventCheck implements EventCheck {
+  readonly readsLendEvents = true;
   readonly id = "W9" as const;
   readonly severity = "critical" as const;
   seen: string[] = [];
-  async run(ctx: CheckContext) {
+  async run(ctx: EventCheckContext) {
     this.seen.push(...ctx.lendEvents.map((e) => e.id));
     return [{ key: "always", summary: "ongoing", values: { v: 1 }, sources: [] }];
   }
@@ -40,7 +41,7 @@ async function boot(file: string, stellar: FakeStellar, startLedger?: number) {
   const bitcoin = new QuorumReads([new FakeSource("a"), new FakeSource("b"), new FakeSource("c")], "signet", 100, silentLogger);
   await bitcoin.verifyNetworks();
   const store = new StateStore(file);
-  const check = new EventCheck();
+  const check = new LendEventCheck();
   const runner = new Runner(
     { network: "signet", contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID }, blindAfterRuns: 3, realertAfterMs: 3_600_000 },
     { checks: [check], bitcoin, stellar, feed: new LendEventFeed(stellar, LEND_ID, startLedger), store, sink, log: silentLogger },

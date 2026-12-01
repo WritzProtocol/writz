@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Alert, AlertSink } from "../src/alerts/types.ts";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
-import type { Check, CheckContext, CheckId, Finding, Severity } from "../src/checks/types.ts";
+import type { Check, CheckContext, CheckId, EventCheck, EventCheckContext, Finding, Severity } from "../src/checks/types.ts";
 import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
@@ -18,8 +18,9 @@ class RecordingSink implements AlertSink {
   }
 }
 
-/** A check whose findings and behaviour each test sets. */
-class FakeCheck implements Check {
+/** A check that reads writz-lend events, whose findings and behaviour each test sets. */
+class FakeCheck implements EventCheck {
+  readonly readsLendEvents = true;
   constructor(
     readonly id: CheckId = "W9",
     readonly severity: Severity = "critical",
@@ -29,8 +30,7 @@ class FakeCheck implements Check {
   inconclusive: string | null = null;
   runs = 0;
   seenEvents: number[] = [];
-  everyMs?: number;
-  async run(ctx: CheckContext) {
+  async run(ctx: EventCheckContext) {
     this.runs++;
     this.seenEvents.push(ctx.lendEvents.length);
     if (this.throws) throw new Error("boom");
@@ -222,16 +222,30 @@ describe("Runner failure semantics", () => {
     expect(sink.sent.map((a) => a.kind)).toEqual(["open", "resolved"]);
   });
 
-  test("a check with an interval runs only when due", async () => {
-    const { runner, check, advance } = await setup();
-    check.everyMs = 3_600_000;
+  test("a check with an interval runs only when due, and is given no writz-lend events", async () => {
+    const contexts: CheckContext[] = [];
+    const hourly: Check = { id: "W1", severity: "critical", everyMs: 3_600_000, run: async (ctx) => (contexts.push(ctx), []) };
+    const stellar = new FakeStellar();
+    stellar.events = [{ id: "e1", ledger: 150 }];
+    const { runner, advance } = await setup({ checks: [hourly], stellar });
     await runner.tick();
     advance(60_000);
     await runner.tick();
-    expect(check.runs).toBe(1);
+    expect(contexts).toHaveLength(1);
     advance(3_600_000);
     await runner.tick();
-    expect(check.runs).toBe(2);
+    expect(contexts).toHaveLength(2);
+    expect(contexts.every((ctx) => !("lendEvents" in ctx))).toBe(true);
+  });
+
+  test("refuses a check that reads writz-lend events and runs on an interval", async () => {
+    // The type forbids it; the runtime check catches a check built around the types.
+    const bad = { id: "W9", severity: "critical", readsLendEvents: true, everyMs: 600_000, run: async () => [] } as unknown as Check;
+    await expect(setup({ checks: [bad] })).rejects.toThrow("check W9 reads writz-lend events, so it must run on every poll: remove everyMs");
+  });
+
+  test("refuses two checks with the same id", async () => {
+    await expect(setup({ checks: [new FakeCheck(), new FakeCheck()] })).rejects.toThrow("check W9 is registered twice");
   });
 
   test("when the events cannot be read, checks are inconclusive, the cursor stays and the watchtower pages", async () => {
@@ -246,6 +260,17 @@ describe("Runner failure semantics", () => {
     expect(check.runs).toBe(1);
     expect(store.lendCursor()).toEqual(cursor);
     expect(sink.sent.map((a) => [a.source, a.key])).toEqual([["watchtower", "lend-events"]]);
+  });
+
+  test("when the events cannot be read, a check that reads no events still runs", async () => {
+    let runs = 0;
+    const polled: Check = { id: "W2", severity: "page", run: async () => (runs++, []) };
+    const stellar = new FakeStellar();
+    stellar.failEvents = true;
+    const { runner } = await setup({ checks: [polled], stellar });
+    await runner.tick();
+    expect(runs).toBe(1);
+    expect(runner.health().checks[0]?.result).toBe("ok");
   });
 
   test("the cursor does not move past events a failing check did not process", async () => {

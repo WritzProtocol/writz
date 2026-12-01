@@ -1,7 +1,7 @@
 import type { Alert, AlertSink } from "./alerts/types.ts";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { QuorumReads } from "./bitcoin/reads.ts";
-import { type Check, type CheckContext, type CheckId, type Finding, type FindingSource, SELF_ID, type Severity } from "./checks/types.ts";
+import { type Check, type CheckContext, type CheckId, type Finding, type FindingSource, SELF_ID, type Severity, validateChecks } from "./checks/types.ts";
 import { alertFor, fingerprint } from "./findings.ts";
 import { errorMessage, type Logger } from "./log.ts";
 import type { StateStore } from "./state.ts";
@@ -55,6 +55,9 @@ export interface RunnerDeps {
  *   open findings stay open.
  * - A check that is inconclusive or fails `blindAfterRuns` times in a row
  *   raises a `page` finding about the watchtower itself.
+ * - Only checks that declare `readsLendEvents` are given the new writz-lend
+ *   events, and those run on every poll: the constructor refuses one with an
+ *   interval. Checks on an interval are given no events at all.
  * - The event cursor moves only when every check that ran completed, so a
  *   failing check sees the same events again on the next poll. Repeated
  *   findings are deduplicated, so the replay is silent.
@@ -64,7 +67,7 @@ export interface RunnerDeps {
 export class Runner {
   private readonly now: () => number;
   private readonly checkStatus = new Map<CheckId, CheckStatus>();
-  private lastRunMs = new Map<CheckId, number>();
+  private readonly lastRunMs = new Map<CheckId, number>();
   private lastTick: TickStatus | null = null;
   private lastDelivery: { at: string | null; error: string | null } = { at: null, error: null };
 
@@ -72,6 +75,7 @@ export class Runner {
     private readonly opts: RunnerOptions,
     private readonly deps: RunnerDeps,
   ) {
+    validateChecks(deps.checks);
     this.now = deps.now ?? Date.now;
     for (const c of deps.checks) {
       this.checkStatus.set(c.id, { id: c.id, lastRunAt: null, result: null, reason: null, openFindings: 0, consecutiveBad: 0 });
@@ -112,7 +116,8 @@ export class Runner {
 
     let allCompleted = true;
     for (const check of this.deps.checks) {
-      if (check.everyMs !== undefined && started - (this.lastRunMs.get(check.id) ?? -Infinity) < check.everyMs) continue;
+      // Only a check that reads no events may skip a poll (see validateChecks).
+      if (!check.readsLendEvents && check.everyMs !== undefined && started - (this.lastRunMs.get(check.id) ?? -Infinity) < check.everyMs) continue;
       const completed = await this.runCheck(check, batch, started);
       allCompleted &&= completed;
     }
@@ -139,12 +144,6 @@ export class Runner {
     this.lastRunMs.set(check.id, started);
     st.lastRunAt = new Date(started).toISOString();
 
-    if (batch === null) {
-      // Without the new events a check would believe nothing happened.
-      this.mark(st, "inconclusive", "writz-lend events could not be read");
-      return false;
-    }
-
     const inconclusive: string[] = [];
     const ctx: CheckContext = {
       now: new Date(started),
@@ -152,13 +151,24 @@ export class Runner {
       bitcoin: this.deps.bitcoin,
       stellar: this.deps.stellar,
       contracts: this.opts.contracts,
-      lendEvents: batch.events,
       log: this.deps.log,
       inconclusive: (reason) => void inconclusive.push(reason),
     };
+    let run: () => Promise<Finding[]>;
+    if (check.readsLendEvents) {
+      if (batch === null) {
+        // Without the new events an event check would believe nothing happened.
+        this.mark(st, "inconclusive", "writz-lend events could not be read");
+        return false;
+      }
+      const lendEvents = batch.events;
+      run = () => check.run({ ...ctx, lendEvents });
+    } else {
+      run = () => check.run(ctx);
+    }
     let findings: Finding[];
     try {
-      findings = await check.run(ctx);
+      findings = await run();
     } catch (err) {
       this.deps.log.error("check failed", { check: check.id, error: errorMessage(err) });
       this.mark(st, "error", errorMessage(err));
@@ -233,9 +243,17 @@ export class Runner {
     }
   }
 
-  health(): { lastTick: TickStatus | null; checks: CheckStatus[]; alerts: { sink: string; lastDeliveredAt: string | null; lastError: string | null } } {
+  health(): {
+    lastTick: TickStatus | null;
+    checks: CheckStatus[];
+    /** Checks that have not completed for `blindAfterRuns` polls in a row. */
+    blindChecks: CheckId[];
+    /** `lastError` is set while the last delivery failed and none has succeeded since. */
+    alerts: { sink: string; lastDeliveredAt: string | null; lastError: string | null };
+  } {
     return {
       lastTick: this.lastTick,
+      blindChecks: [...this.checkStatus.values()].filter((c) => c.consecutiveBad >= this.opts.blindAfterRuns).map((c) => c.id),
       checks: [...this.checkStatus.values()].map((c) => ({ ...c })),
       alerts: { sink: this.deps.sink.name, lastDeliveredAt: this.lastDelivery.at, lastError: this.lastDelivery.error },
     };

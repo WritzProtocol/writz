@@ -2,7 +2,7 @@
 
 A read-only service that compares what the Bitcoin light client (`bitcoin-spv`) and `writz-lend` believe with what Bitcoin shows on several independent sources, and alerts when they differ. It holds no key, signs nothing and writes to no contract.
 
-This package is the service base: Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`.
+This package is the service base: Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`. A check either reads `writz-lend` events (`readsLendEvents: true`) and runs on every poll, or reads no events and may run on an interval (`everyMs`); the runner refuses a check that asks for both.
 
 ## Independence
 
@@ -16,7 +16,7 @@ The watchtower exists to catch failures of the relayer and of the verification c
 ## How it decides
 
 - **Quorum.** A Bitcoin value counts only when a strict majority of the configured sources report it. With three sources two must agree, even when the third is down. A source that answers differently is logged and counted in `/health`, never trusted. Without a majority the value is unknown, and the check reporting it is inconclusive, never clean.
-- **Not found.** A source votes that a block or transaction does not exist only when it can say so: Esplora's own "not found" answer, or Bitcoin Core with a synced transaction index (or the block named). Anything else makes the source unavailable for that read.
+- **Not found.** A source votes that a block or transaction does not exist only when it can say so: Esplora's exact plain-text "Block not found" or "Transaction not found", or Bitcoin Core with a synced transaction index (or the block named). Any other answer, such as a proxy's 404 page, makes the source unavailable for that read. Bitcoin Core reports an output spent in a block only once its transaction is confirmed.
 - **Network.** At startup every source must show the configured network's blocks: the genesis block, and on signet block 1 as well, since every signet shares the genesis block. A source on another network stops the service. A source that cannot be reached stays unverified and never votes until it answers, and a majority must be verified to start.
 - **Contracts.** At startup the Stellar RPC must serve the configured network, `writz-lend` must answer `get_pool_totals`, and `bitcoin-spv` must have a checkpoint.
 
@@ -45,7 +45,7 @@ bun run start          # GET http://localhost:8080/health
 
 Every variable is described in [`.env.example`](.env.example). The current contract IDs are in [`contracts/deployments/testnet.md`](../contracts/deployments/testnet.md).
 
-`GET /health` returns the last run and result of every check, the status of each source by label, alert delivery and the event cursor. It answers 503 before the first poll and when no poll has completed for three intervals. It never shows a URL or a credential.
+`GET /health` returns the last run and result of every check, the status of each source by label, alert delivery and the event cursor. It answers 200 only when the status is `ok`, and 503 when it is `starting` (before the first poll), `stale` (no poll completed for three intervals) or `degraded` (the last alert delivery failed and none has succeeded since, or a check has been blind for `WATCHTOWER_BLIND_AFTER_RUNS` polls). It never shows a URL or a credential.
 
 ## Tests and image
 

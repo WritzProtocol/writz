@@ -49,8 +49,6 @@ export interface CheckContext {
   bitcoin: BitcoinReads;
   stellar: StellarReader;
   contracts: { bitcoinSpv: string; writzLend: string };
-  /** writz-lend events that arrived since the stored cursor, oldest first. */
-  lendEvents: readonly LendEvent[];
   log: Logger;
   /**
    * Mark the run inconclusive: some value it needed had no quorum. The check
@@ -60,11 +58,52 @@ export interface CheckContext {
   inconclusive(reason: string): void;
 }
 
-export interface Check {
+/** The context of a check that reads writz-lend events. */
+export interface EventCheckContext extends CheckContext {
+  /** writz-lend events that arrived since the stored cursor, oldest first. */
+  lendEvents: readonly LendEvent[];
+}
+
+interface CheckBase {
   id: CheckId;
   /** Severity of a finding that does not set its own. */
   severity: Severity;
+}
+
+/** A check that reads Bitcoin and contract state, on every poll or on an interval. It is given no events. */
+export interface PolledCheck extends CheckBase {
+  readsLendEvents?: false;
   /** Minimum time between runs. Unset: every poll. */
   everyMs?: number;
   run(ctx: CheckContext): Promise<Finding[]>;
+}
+
+/**
+ * A check that reads writz-lend events. It runs on every poll: the event
+ * cursor moves once every check that ran has completed, so a check skipped
+ * on some polls would never see the events of those polls.
+ */
+export interface EventCheck extends CheckBase {
+  readsLendEvents: true;
+  everyMs?: never;
+  run(ctx: EventCheckContext): Promise<Finding[]>;
+}
+
+export type Check = PolledCheck | EventCheck;
+
+/**
+ * Refuse a check list the runner cannot run safely. The types already forbid
+ * an event check with an interval; this catches one built around them.
+ */
+export function validateChecks(checks: readonly Check[]): void {
+  const ids = new Set<CheckId>();
+  for (const c of checks) {
+    if (ids.has(c.id)) throw new Error(`check ${c.id} is registered twice`);
+    ids.add(c.id);
+    // Read loosely: a check that breaks the types is exactly what this refuses.
+    const { readsLendEvents, everyMs } = c as { readsLendEvents?: unknown; everyMs?: unknown };
+    if (readsLendEvents === true && everyMs !== undefined) {
+      throw new Error(`check ${c.id} reads writz-lend events, so it must run on every poll: remove everyMs`);
+    }
+  }
 }

@@ -20,18 +20,34 @@ export interface HealthDeps {
  * The service's state for an uptime monitor and for people: last run and
  * result of every check, each source's status, alert delivery and the event
  * cursor. Labels only: never a source URL, a webhook URL or a credential.
+ *
+ * 200 only when "ok". 503 when "starting" (no poll completed yet), "stale"
+ * (none for three intervals) or "degraded": the last alert delivery failed
+ * and none has succeeded since, or a check is blind.
  */
 export function healthReport(deps: HealthDeps): { status: number; body: Record<string, unknown> } {
   const now = (deps.now ?? Date.now)();
   const runner = deps.runner.health();
   const lastTickMs = runner.lastTick ? Date.parse(runner.lastTick.at) : null;
+  // Running, but unable to alert or blind on a check: an uptime monitor must see it.
+  const degraded = [
+    ...(runner.alerts.lastError !== null ? [`alert delivery failing: ${runner.alerts.lastError}`] : []),
+    ...runner.checks.filter((c) => runner.blindChecks.includes(c.id)).map((c) => `check ${c.id} blind for ${c.consecutiveBad} runs`),
+  ];
   const state =
-    lastTickMs === null ? "starting" : now - lastTickMs > STALE_AFTER_POLLS * deps.pollIntervalMs ? "stale" : "ok";
+    lastTickMs === null
+      ? "starting"
+      : now - lastTickMs > STALE_AFTER_POLLS * deps.pollIntervalMs
+        ? "stale"
+        : degraded.length > 0
+          ? "degraded"
+          : "ok";
   const cursor = deps.store.lendCursor();
   return {
     status: state === "ok" ? 200 : 503,
     body: {
       status: state,
+      degraded,
       network: deps.network,
       startedAt: new Date(deps.startedAt).toISOString(),
       lastTick: runner.lastTick,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Alert } from "../src/alerts/types.ts";
-import { formatAlert, WebhookSink } from "../src/alerts/webhook.ts";
+import { escapeSlack, formatAlert, WebhookSink } from "../src/alerts/webhook.ts";
 import { fakeFetch } from "./helpers.ts";
 
 const ALERT: Alert = {
@@ -29,6 +29,15 @@ describe("WebhookSink", () => {
     expect(Object.keys(JSON.parse(String(f.calls[0]!.init?.body)))).toEqual(["text"]);
   });
 
+  test("escapes Slack control characters so alert text cannot mention or link", async () => {
+    const f = fakeFetch(() => new Response("ok"));
+    const hostile: Alert = { ...ALERT, key: "<@U123>", summary: "Wake <!channel> & <https://evil.example|click>", values: { note: "<!here>" }, sources: ["<!everyone>"] };
+    await new WebhookSink("https://hooks.example/slack", "slack", 1_000, f.fetch).send(hostile);
+    const { text } = JSON.parse(String(f.calls[0]!.init?.body)) as { text: string };
+    expect(text).not.toMatch(/[<>]/);
+    for (const part of ["&lt;!channel&gt;", "&lt;@U123&gt;", "&lt;!here&gt;", "&lt;!everyone&gt;", "&amp; &lt;https://evil.example|click&gt;"]) expect(text).toContain(part);
+  });
+
   test("throws on an HTTP error or a network error, without the URL", async () => {
     const url = "https://hooks.example/api/webhooks/1/secret-token";
     await expect(new WebhookSink(url, "discord", 1_000, fakeFetch(() => new Response("", { status: 429 })).fetch).send(ALERT)).rejects.toThrow("webhook answered HTTP 429");
@@ -44,6 +53,12 @@ describe("WebhookSink", () => {
     const text = formatAlert({ ...ALERT, values: { big: "x".repeat(5_000) } });
     expect(text.length).toBeLessThanOrEqual(2_000);
     expect(text.endsWith("```")).toBe(true);
+  });
+
+  test("a long Slack message is cut without splitting an escape", () => {
+    const text = formatAlert({ ...ALERT, summary: "<".repeat(3_000) }, escapeSlack);
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text.replace(/\n```$/, "")).toMatch(/&lt;$/);
   });
 
   test("marks a resolved notice", () => {

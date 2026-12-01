@@ -114,12 +114,37 @@ describe("BitcoinCoreSource", () => {
 
   test("reads the spend status from the UTXO set", async () => {
     const utxo = { result: { value: 0.1 } };
-    const spentInBlock = node({ gettxout: () => ({ result: null }) });
+    const spentInBlock = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(3) });
     expect(await spentInBlock.src.outspend(TXID, 0)).toEqual({ status: "spent-confirmed", spendingTxid: null });
     const spentInMempool = node({ gettxout: ([, , mempool]) => (mempool ? { result: null } : utxo) });
     expect(await spentInMempool.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null });
     const unspent = node({ gettxout: () => utxo });
     expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null });
+  });
+
+  test("an output of an unconfirmed parent is never reported spent in a block", async () => {
+    const utxo = { result: { value: 0.1 } };
+    // The parent is only in the mempool: the confirmed UTXO set does not have the output.
+    const unspent = node({ gettxout: ([, , mempool]) => (mempool ? utxo : { result: null }), getrawtransaction: () => rawTx() });
+    expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null });
+    const spent = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(), getmempoolentry: () => ({ result: { vsize: 150 } }) });
+    expect(await spent.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null });
+  });
+
+  test("a spend in a block is reported only once the parent is confirmed", async () => {
+    // No transaction index: the parent cannot be found, so the answer is unknown.
+    const noIndex = node({ gettxout: () => ({ result: null }), getrawtransaction: () => notFound, getindexinfo: () => ({ result: {} }) });
+    await expect(noIndex.src.outspend(TXID, 0)).rejects.toBeInstanceOf(SourceUnavailable);
+    // The parent does not exist at all.
+    const missing = node({ gettxout: () => ({ result: null }), getrawtransaction: () => notFound, getindexinfo: () => ({ result: { txindex: { synced: true } } }) });
+    await expect(missing.src.outspend(TXID, 0)).rejects.toThrow(/parent transaction not found/);
+    // The parent's block left the best chain and the parent is not in the mempool either.
+    const stale = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(-1), getmempoolentry: () => ({ error: { code: -5, message: "Transaction not in mempool" } }) });
+    await expect(stale.src.outspend(TXID, 0)).rejects.toBeInstanceOf(SourceUnavailable);
+    // With the block named, a pruned node can still confirm the parent.
+    const hinted = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(3) });
+    expect(await hinted.src.outspend(TXID, 0, { blockHash: BLOCK })).toEqual({ status: "spent-confirmed", spendingTxid: null });
+    expect(JSON.parse(String(hinted.calls.find((c) => String(c.init?.body).includes("getrawtransaction"))!.init?.body)).params).toEqual([TXID, true, BLOCK]);
   });
 
   test("RPC errors, HTTP errors and bad answers make the source unavailable", async () => {

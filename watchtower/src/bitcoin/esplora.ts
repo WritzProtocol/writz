@@ -20,18 +20,23 @@ export interface HttpSourceOptions {
   fetch?: typeof fetch;
 }
 
-/** Answers that only mean "not found" when the body says so. */
-const NOT_FOUND_BODY = /not found/i;
+/**
+ * Esplora's own "does not exist" answers, as mempool.space and Blockstream
+ * send them: HTTP 404, `content-type: text/plain`, and exactly this body.
+ */
+const BLOCK_NOT_FOUND = "Block not found";
+const TX_NOT_FOUND = "Transaction not found";
 
 type Json = Record<string, unknown>;
 
 /**
  * An Esplora REST API (mempool.space, Blockstream and compatible servers).
  *
- * A 404 counts as "does not exist" only when its body says "not found", the
- * way Esplora answers for an unknown block or transaction. Any other 404 (a
- * wrong base path, a proxy page) makes the source unavailable, so a
- * misconfigured source can never vote that a transaction is missing.
+ * A 404 counts as "does not exist" only when it is Esplora's own answer for
+ * that endpoint: a plain-text "Block not found" or "Transaction not found".
+ * Any other 404 (a wrong base path, an nginx or CDN error page, Esplora's
+ * "endpoint does not exist") makes the source unavailable, so a misconfigured
+ * source can never vote that a block or transaction is missing.
  */
 export class EsploraSource implements BitcoinSource {
   readonly kind = "esplora" as const;
@@ -51,8 +56,7 @@ export class EsploraSource implements BitcoinSource {
   }
 
   async tipHeight(): Promise<number> {
-    const body = await this.getText("/blocks/tip/height");
-    if (body === null) throw this.unavailable("tip height not found");
+    const body = await this.getText("/blocks/tip/height", null);
     return this.parse(() => {
       const text = body.trim();
       if (!/^\d+$/.test(text)) throw new TypeError("tip height is not a number");
@@ -62,14 +66,14 @@ export class EsploraSource implements BitcoinSource {
 
   async blockHashAt(height: number): Promise<string | null> {
     assertHeight(height, "height");
-    const body = await this.getText(`/block-height/${height}`);
+    const body = await this.getText(`/block-height/${height}`, BLOCK_NOT_FOUND);
     if (body === null) return null;
     return this.parse(() => normalizeHash(body.trim(), "block hash"));
   }
 
   async header(hash: string): Promise<BlockHeader | null> {
     assertHash(hash, "hash");
-    const b = await this.getJson(`/block/${hash}`);
+    const b = await this.getJson(`/block/${hash}`, BLOCK_NOT_FOUND);
     if (b === null) return null;
     return this.parse(() => {
       const header: BlockHeader = {
@@ -89,7 +93,7 @@ export class EsploraSource implements BitcoinSource {
 
   async tx(txid: string): Promise<Tx | null> {
     assertHash(txid, "txid");
-    const t = await this.getJson(`/tx/${txid}`);
+    const t = await this.getJson(`/tx/${txid}`, TX_NOT_FOUND);
     if (t === null) return null;
     return this.parse(() => {
       if (normalizeHash(t.txid, "txid") !== txid) throw new TypeError("answered for another transaction");
@@ -108,11 +112,11 @@ export class EsploraSource implements BitcoinSource {
     });
   }
 
+  /** Esplora indexes every transaction, so it needs no block hint. */
   async outspend(txid: string, vout: number): Promise<Outspend> {
     assertHash(txid, "txid");
     assertHeight(vout, "vout");
-    const s = await this.getJson(`/tx/${txid}/outspend/${vout}`);
-    if (s === null) throw this.unavailable("outspend not found");
+    const s = await this.getJson(`/tx/${txid}/outspend/${vout}`, null);
     return this.parse(() => {
       if (s.spent === false) return { status: "unspent", spendingTxid: null };
       if (s.spent !== true) throw new TypeError("spent is not a boolean");
@@ -125,8 +129,10 @@ export class EsploraSource implements BitcoinSource {
     });
   }
 
-  /** The body, or `null` for an Esplora "not found". */
-  private async getText(path: string): Promise<string | null> {
+  /** The body, or `null` for Esplora's exact "not found" answer for this endpoint (`notFound`; `null`: none). */
+  private async getText(path: string, notFound: null): Promise<string>;
+  private async getText(path: string, notFound: string): Promise<string | null>;
+  private async getText(path: string, notFound: string | null): Promise<string | null> {
     let res: Response;
     try {
       res = await this.fetchFn(this.base + path, { signal: AbortSignal.timeout(this.timeoutMs) });
@@ -136,13 +142,15 @@ export class EsploraSource implements BitcoinSource {
     const body = await res.text().catch(() => {
       throw this.unavailable("could not read the response");
     });
-    if (res.status === 404 && NOT_FOUND_BODY.test(body)) return null;
+    if (res.status === 404 && notFound !== null && body === notFound && isPlainText(res.headers.get("content-type"))) return null;
     if (!res.ok) throw this.unavailable(`HTTP ${res.status}`);
     return body;
   }
 
-  private async getJson(path: string): Promise<Json | null> {
-    const body = await this.getText(path);
+  private async getJson(path: string, notFound: null): Promise<Json>;
+  private async getJson(path: string, notFound: string): Promise<Json | null>;
+  private async getJson(path: string, notFound: string | null): Promise<Json | null> {
+    const body = notFound === null ? await this.getText(path, null) : await this.getText(path, notFound);
     if (body === null) return null;
     let value: unknown;
     try {
@@ -165,4 +173,8 @@ export class EsploraSource implements BitcoinSource {
   private unavailable(reason: string): SourceUnavailable {
     return new SourceUnavailable(this.label, reason);
   }
+}
+
+function isPlainText(contentType: string | null): boolean {
+  return contentType !== null && /^text\/plain\s*(;|$)/i.test(contentType);
 }

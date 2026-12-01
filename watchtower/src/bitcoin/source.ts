@@ -72,8 +72,10 @@ export interface BitcoinSource {
   /**
    * Whether an output is spent. Only ask about an output of a transaction a
    * quorum says exists: some sources cannot tell "spent" from "never existed".
+   * `hint` names the block of that transaction, for a node without a
+   * transaction index.
    */
-  outspend(txid: string, vout: number): Promise<Outspend>;
+  outspend(txid: string, vout: number, hint?: TxHint): Promise<Outspend>;
 }
 
 /** The source could not give a usable answer. Never a vote. */

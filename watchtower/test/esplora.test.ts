@@ -27,13 +27,38 @@ describe("EsploraSource", () => {
 
   test("an Esplora 'not found' is a null answer", async () => {
     const { src } = source({
-      "/block-height/99999999": () => new Response("Block not found", { status: 404 }),
-      [`/tx/${TXID}`]: () => new Response("Transaction not found", { status: 404 }),
-      [`/block/${BLOCK}`]: () => new Response("Block not found", { status: 404 }),
+      // Recorded from mempool.space and Blockstream: 404, content-type text/plain.
+      "/block-height/99999999": () => new Response("Block not found", { status: 404, headers: { "content-type": "text/plain" } }),
+      [`/tx/${TXID}`]: () => new Response("Transaction not found", { status: 404, headers: { "content-type": "text/plain" } }),
+      [`/block/${BLOCK}`]: () => new Response("Block not found", { status: 404, headers: { "content-type": "text/plain" } }),
     });
     expect(await src.blockHashAt(99999999)).toBeNull();
     expect(await src.tx(TXID)).toBeNull();
     expect(await src.header(BLOCK)).toBeNull();
+  });
+
+  test("only Esplora's exact plain-text 'not found' bodies are a null answer", async () => {
+    const html404 = () =>
+      new Response("<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>", {
+        status: 404,
+        headers: { "content-type": "text/html" },
+      });
+    const { src } = source({
+      // A proxy or CDN error page in front of the source.
+      [`/tx/${TXID}`]: html404,
+      [`/block/${BLOCK}`]: () => new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } }),
+      // The right words with the wrong content type.
+      "/block-height/7": () => new Response("Block not found", { status: 404, headers: { "content-type": "text/html" } }),
+      // The wrong Esplora answer for the endpoint.
+      "/block-height/8": () => new Response("Transaction not found", { status: 404, headers: { "content-type": "text/plain" } }),
+      // Esplora's answer to an unknown path.
+      "/block-height/9": () => new Response('endpoint does not exist "/block-height/9"', { status: 404, headers: { "content-type": "text/plain" } }),
+    });
+    await expect(src.tx(TXID)).rejects.toBeInstanceOf(SourceUnavailable);
+    await expect(src.header(BLOCK)).rejects.toBeInstanceOf(SourceUnavailable);
+    await expect(src.blockHashAt(7)).rejects.toBeInstanceOf(SourceUnavailable);
+    await expect(src.blockHashAt(8)).rejects.toBeInstanceOf(SourceUnavailable);
+    await expect(src.blockHashAt(9)).rejects.toBeInstanceOf(SourceUnavailable);
   });
 
   test("any other 404 makes the source unavailable, never 'not found'", async () => {
