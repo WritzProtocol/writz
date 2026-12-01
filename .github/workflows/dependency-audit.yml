@@ -49,5 +49,11 @@ jobs:
       # (tests and tooling). It is not in the wasm32v1-none contract build,
       # and the fix (crypto-bigint >= 0.7.6) needs a soroban-sdk release that
       # moves to elliptic-curve 0.14. Drop the ignore once the SDK is bumped.
+      # RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, AVX-512 scalar mult bug)
+      # comes in the same way, through soroban-env-host -> ed25519-dalek 2.x,
+      # on host builds only. The affected backend only compiles on nightly
+      # with an explicit opt-in, which we never use. The fix (>= 5.1.0) is
+      # semver-incompatible with ed25519-dalek 2.x, so it also waits on a
+      # soroban-sdk release. Drop the ignore once the SDK is bumped.
       # Unmaintained and yanked crates are reported as warnings, not failures.
-      - run: cargo audit --ignore RUSTSEC-2026-0387
+      - run: cargo audit --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
