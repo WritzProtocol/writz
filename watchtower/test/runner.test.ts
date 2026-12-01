@@ -222,6 +222,40 @@ describe("Runner failure semantics", () => {
     expect(sink.sent.map((a) => a.kind)).toEqual(["open", "resolved"]);
   });
 
+  test("a check blind for many polls alerts once, then only as a reminder after the re-alert interval", async () => {
+    const { runner, sink, check, advance } = await setup();
+    for (let i = 0; i < 20; i++) {
+      // The reason carries a count that changes on every poll.
+      check.inconclusive = `${i + 1} deposits not verified yet`;
+      await runner.tick();
+      advance(60_000);
+    }
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open"]);
+    expect(sink.sent[0]!.values).toEqual({ check: "W9", lastResult: "inconclusive" });
+    expect(sink.sent[0]!.summary).toBe("Check W9 has not completed for 3 runs in a row (last run inconclusive: 3 deposits not verified yet)");
+    advance(3_600_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "reminder"]);
+    expect(sink.sent[1]!.summary).toBe("Check W9 has not completed for 21 runs in a row (last run inconclusive: 20 deposits not verified yet)");
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent).toHaveLength(2);
+  });
+
+  test("a blind check that goes from inconclusive to failing alerts as a change", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.inconclusive = "no quorum";
+    for (let i = 0; i < 3; i++) {
+      await runner.tick();
+      advance(60_000);
+    }
+    check.throws = true;
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "changed"]);
+    expect(sink.sent[1]).toMatchObject({ key: "blind:W9", values: { check: "W9", lastResult: "error" } });
+    expect(sink.sent[1]!.summary).toBe("Check W9 has not completed for 4 runs in a row (last run error: boom)");
+  });
+
   test("a check with an interval runs only when due, and is given no writz-lend events", async () => {
     const contexts: CheckContext[] = [];
     const hourly: Check = { id: "W1", severity: "critical", everyMs: 3_600_000, run: async (ctx) => (contexts.push(ctx), []) };

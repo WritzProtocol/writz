@@ -125,11 +125,13 @@ export class Runner {
     }
     for (const st of this.checkStatus.values()) {
       if (st.consecutiveBad < this.opts.blindAfterRuns) continue;
+      // The run count and the reason change on every poll, so they stay out of
+      // `values`: the fingerprint changes only when the condition does.
       self.push({
         key: `blind:${st.id}`,
         severity: "page",
-        summary: `Check ${st.id} has not completed for ${st.consecutiveBad} runs in a row`,
-        values: { check: st.id, consecutiveRuns: st.consecutiveBad, lastResult: st.result, reason: st.reason },
+        summary: `Check ${st.id} has not completed for ${st.consecutiveBad} runs in a row (last run ${st.result}: ${st.reason})`,
+        values: { check: st.id, lastResult: st.result },
         sources: [],
       });
     }
