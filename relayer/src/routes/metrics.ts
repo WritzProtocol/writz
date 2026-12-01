@@ -4,8 +4,32 @@ import { defindexSdk, defindexNetwork } from "../defindex/client.js";
 import { mapDefindexError } from "../defindex/errors.js";
 import { computeTvlSummary } from "../vault-watcher/metrics.js";
 import { computeRetentionCohorts } from "../vault-watcher/retention.js";
+import { TtlCache } from "../proof-cache.js";
+import { rateLimit } from "../rate-limit.js";
 
 export const metricsRouter = Router();
+
+/**
+ * Per client IP, the same budget as the DeFindex read routes
+ * (routes/defindex.ts): the public `/protocol` page reads this once per load.
+ */
+const tvlLimiter = rateLimit({ name: "metrics-tvl", limit: 60, windowMs: 60_000 });
+
+/**
+ * How long one DeFindex read of the vault's managed funds is shared across
+ * requests. The read is authenticated with the API key the other DeFindex
+ * routes use, so it is made at most once per window whatever the traffic;
+ * concurrent requests wait for the same call, and a failed call is not kept.
+ */
+const ON_CHAIN_TVL_TTL_MS = 30_000;
+const onChainTvl = new TtlCache<string>(1, () => Date.now());
+
+function readOnChainTvl(vaultId: string): Promise<string> {
+  return onChainTvl.getOrCompute(vaultId, async () => {
+    const info = await defindexSdk.getVaultInfo(vaultId, defindexNetwork);
+    return { value: info.totalManagedFunds[0]?.total_amount ?? "0", ttlMs: ON_CHAIN_TVL_TTL_MS };
+  });
+}
 
 /**
  * GET /metrics/tvl
@@ -15,7 +39,7 @@ export const metricsRouter = Router();
  * vault-watcher's (#114) indexed events - matches this issue's "aggregates
  * indexed events into current TVL" wording, and needs no network call.
  *
- * `onChainTvlStroops` is the vault's live `totalManagedFunds[0].total_amount`
+ * `onChainTvlStroops` is the vault's `totalManagedFunds[0].total_amount`
  * from `@defindex/sdk`, included so the two numbers can be reconciled
  * (this issue's acceptance criterion). They can legitimately diverge:
  * `onChainTvlStroops` includes yield the Blend strategy has accrued, which
@@ -24,8 +48,11 @@ export const metricsRouter = Router();
  * the events-derived figure) is logged as a warning rather than failing
  * the request - a stale/missing indexer run shouldn't take metrics
  * offline, just get flagged for a human to look at.
+ *
+ * `onChainTvlStroops` can be up to ON_CHAIN_TVL_TTL_MS old; `tvlStroops` and
+ * `uniqueDepositors` are read from the local index on every request.
  */
-metricsRouter.get("/tvl", async (_req: Request, res: Response): Promise<void> => {
+metricsRouter.get("/tvl", tvlLimiter, async (_req: Request, res: Response): Promise<void> => {
   if (!config.defindexVaultId) {
     res.status(500).json({ error: "DEFINDEX_VAULT_ID not configured" });
     return;
@@ -34,8 +61,7 @@ metricsRouter.get("/tvl", async (_req: Request, res: Response): Promise<void> =>
   const { netDepositedStroops, uniqueDepositors } = computeTvlSummary();
 
   try {
-    const info = await defindexSdk.getVaultInfo(config.defindexVaultId, defindexNetwork);
-    const onChainTvlStroops = info.totalManagedFunds[0]?.total_amount ?? "0";
+    const onChainTvlStroops = await readOnChainTvl(config.defindexVaultId);
 
     const diff = BigInt(onChainTvlStroops) - netDepositedStroops;
     const diffAbs = diff < 0n ? -diff : diff;

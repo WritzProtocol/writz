@@ -368,6 +368,7 @@ Returns the Writz DeFindex vault's total value locked and its unique depositor c
 | Status | Meaning |
 |---|---|
 | `200` | Metrics returned |
+| `429` | More than 60 requests in a minute from one address; `Retry-After` says when to retry |
 | `500` | `DEFINDEX_VAULT_ID` not configured |
 | `502` | Upstream DeFindex error while reading the on-chain figure |
 
@@ -378,7 +379,7 @@ Returns the Writz DeFindex vault's total value locked and its unique depositor c
 ```
 
 - `tvlStroops` is net deposits minus withdrawals, summed from the vault events the relayer indexes. It needs no network call.
-- `onChainTvlStroops` is the vault's live managed funds, read through `@defindex/sdk`. It includes the yield the strategy has accrued, so it is expected to sit slightly above `tvlStroops`. A gap larger than 20% of `tvlStroops` is logged as a warning rather than failing the request.
+- `onChainTvlStroops` is the vault's managed funds, read through `@defindex/sdk` at most once every 30 seconds and shared by every request in that window, so it can be up to 30 seconds old. A failed read is not kept. It includes the yield the strategy has accrued, so it is expected to sit slightly above `tvlStroops`. A gap larger than 20% of `tvlStroops` is logged as a warning rather than failing the request.
 - `uniqueDepositors` counts distinct accounts that have ever deposited.
 
 Both stroop fields are decimal strings (7 decimals), never JSON numbers.
