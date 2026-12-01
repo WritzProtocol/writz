@@ -1,0 +1,7 @@
+{
+  "horizon_version": "30.0.1-6f7cff3903be1df4fb980a12910a1313c5d7d8dd",
+  "core_version": "stellar-core 30.0.0 (0e49751aa9ddf892302cca02cea7f3f5d97df9f1)",
+  "history_latest_ledger": 6023899,
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "current_protocol_version": 30
+}

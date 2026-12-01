@@ -1,7 +1,7 @@
 import { LogSink } from "./alerts/log-sink.ts";
 import type { AlertSink } from "./alerts/types.ts";
 import { WebhookSink } from "./alerts/webhook.ts";
-import { checks } from "./checks/index.ts";
+import { buildChecks } from "./checks/index.ts";
 import { loadConfig } from "./config.ts";
 import { handleHealth } from "./health.ts";
 import { errorMessage, jsonLogger } from "./log.ts";
@@ -9,6 +9,7 @@ import { Runner } from "./runner.ts";
 import { startup } from "./startup.ts";
 import { StateStore } from "./state.ts";
 import { lendProbe } from "./stellar/contracts.ts";
+import { HttpHorizon } from "./stellar/horizon.ts";
 import { LendEventFeed } from "./stellar/lend-events.ts";
 import { RpcStellarReader } from "./stellar/rpc.ts";
 
@@ -17,12 +18,15 @@ const log = jsonLogger();
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const stellar = new RpcStellarReader(config.stellarRpcUrl, config.stellarNetworkPassphrase, config.requestTimeoutMs);
+  const horizon = new HttpHorizon(config.relayer.horizonUrl, config.requestTimeoutMs);
   const bitcoin = await startup(config, {
     stellar,
     lendProbe: lendProbe(config.writzLendId, config.stellarRpcUrl, config.stellarNetworkPassphrase),
+    horizon,
     log,
   });
 
+  const checks = buildChecks(config, { horizon });
   const store = new StateStore(config.statePath);
   const sink: AlertSink =
     config.alertSink.kind === "webhook" ? new WebhookSink(config.alertSink.url, config.alertSink.format, config.requestTimeoutMs) : new LogSink();

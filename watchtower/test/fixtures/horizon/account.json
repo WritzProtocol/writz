@@ -1,0 +1,29 @@
+{
+  "id": "GCNBKRZO5T24SF7EPLVUABSFO76TFWXJBIHKL4TH6ZAX7IJOFRQ5GWN4",
+  "account_id": "GCNBKRZO5T24SF7EPLVUABSFO76TFWXJBIHKL4TH6ZAX7IJOFRQ5GWN4",
+  "sequence": "23038977669864874",
+  "subentry_count": 0,
+  "last_modified_ledger": 6023808,
+  "last_modified_time": "2026-12-01T16:31:26Z",
+  "thresholds": {
+    "low_threshold": 0,
+    "med_threshold": 0,
+    "high_threshold": 0
+  },
+  "flags": {
+    "auth_required": false,
+    "auth_revocable": false,
+    "auth_immutable": false,
+    "auth_clawback_enabled": false
+  },
+  "balances": [
+    {
+      "balance": "33295.9128406",
+      "buying_liabilities": "0.0000000",
+      "selling_liabilities": "0.0000000",
+      "asset_type": "native"
+    }
+  ],
+  "num_sponsoring": 0,
+  "num_sponsored": 0
+}

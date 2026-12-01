@@ -1,3 +1,4 @@
+import { StrKey } from "@stellar/stellar-sdk";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
 
@@ -5,6 +6,39 @@ export interface SourceConfig {
   kind: SourceKind;
   url: string;
   label: string;
+}
+
+/** A W2 tier: reached at `blocks` of lag, or at `minutes` of stall (see `src/checks/w2-tip-lag.ts`). */
+export interface LagTier {
+  blocks: number;
+  minutes: number;
+}
+
+export interface ChainCheckConfig {
+  /** W2 tip lag tiers. The warning tier needs both its lag and its stall; page and critical need either. */
+  tipLag: { warning: LagTier; page: LagTier; critical: LagTier };
+  /** W3: how many heights, the contract tip and those below it, are compared. */
+  canonicalHeights: number;
+  /** W3: a mismatch at this depth or deeper (the tip is depth 1) is critical; shallower ones are a warning. */
+  canonicalCriticalDepth: number;
+}
+
+export interface RelayerCheckConfig {
+  /** The header relayer's Stellar account (G...), watched through public Horizon reads. */
+  account: string;
+  horizonUrl: string;
+  /** The relayer's GET /health URL, polled when set. */
+  healthUrl: string | undefined;
+  /** Page when the spendable balance lasts fewer days than this at the measured spend. */
+  runwayDays: number;
+  /** Days of history the daily spend and the fee median are measured over. */
+  spendWindowDays: number;
+  /** Page at this many consecutive failed `submit_headers` transactions. */
+  failedSubmits: number;
+  /** Page when a `submit_headers` call costs more than this many times the median. */
+  feeMultiple: number;
+  /** Page after this many failed /health polls in a row. */
+  healthFailures: number;
 }
 
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
@@ -30,6 +64,8 @@ export interface Config {
   /** Ledger to read writz-lend events from when there is no stored cursor. */
   startLedger: number | undefined;
   alertSink: AlertSinkConfig;
+  chain: ChainCheckConfig;
+  relayer: RelayerCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -109,6 +145,47 @@ export function parseSources(raw: string): SourceConfig[] {
   });
 }
 
+/** W2 and W3 thresholds, with the values of the specification as defaults. */
+export function loadChainChecks(env: Env): ChainCheckConfig {
+  const tier = (name: string, blocks: number, minutes: number): LagTier => ({
+    blocks: positiveInt(env, `WATCHTOWER_W2_${name}_BLOCKS`, blocks),
+    minutes: positiveInt(env, `WATCHTOWER_W2_${name}_MINUTES`, minutes),
+  });
+  const tipLag = { warning: tier("WARNING", 2, 30), page: tier("PAGE", 3, 60), critical: tier("CRITICAL", 6, 120) };
+  for (const field of ["blocks", "minutes"] as const) {
+    if (!(tipLag.warning[field] <= tipLag.page[field] && tipLag.page[field] <= tipLag.critical[field])) {
+      throw new ConfigError(`WATCHTOWER_W2_*_${field.toUpperCase()} must be ordered WARNING <= PAGE <= CRITICAL`);
+    }
+  }
+  const canonicalHeights = positiveInt(env, "WATCHTOWER_W3_HEIGHTS", 12);
+  if (canonicalHeights > 100) throw new ConfigError(`WATCHTOWER_W3_HEIGHTS must be at most 100, got: ${canonicalHeights}`);
+  const canonicalCriticalDepth = positiveInt(env, "WATCHTOWER_W3_CRITICAL_DEPTH", 3);
+  if (canonicalCriticalDepth > canonicalHeights) throw new ConfigError("WATCHTOWER_W3_CRITICAL_DEPTH must not exceed WATCHTOWER_W3_HEIGHTS");
+  return { tipLag, canonicalHeights, canonicalCriticalDepth };
+}
+
+/** W7: the relayer account, where to read it, and thresholds with the values of the specification as defaults. */
+export function loadRelayerCheck(env: Env): RelayerCheckConfig {
+  const account = required(env, "WATCHTOWER_RELAYER_ACCOUNT");
+  if (!StrKey.isValidEd25519PublicKey(account)) throw new ConfigError("WATCHTOWER_RELAYER_ACCOUNT must be a Stellar account ID (G...)");
+  const horizonUrl = required(env, "WATCHTOWER_HORIZON_URL");
+  httpUrl(horizonUrl, "WATCHTOWER_HORIZON_URL");
+  const healthUrl = optional(env, "WATCHTOWER_RELAYER_HEALTH_URL");
+  if (healthUrl !== undefined) httpUrl(healthUrl, "WATCHTOWER_RELAYER_HEALTH_URL");
+  const spendWindowDays = positiveInt(env, "WATCHTOWER_W7_SPEND_WINDOW_DAYS", 7);
+  if (spendWindowDays > 30) throw new ConfigError(`WATCHTOWER_W7_SPEND_WINDOW_DAYS must be at most 30, got: ${spendWindowDays}`);
+  return {
+    account,
+    horizonUrl,
+    healthUrl,
+    runwayDays: positiveInt(env, "WATCHTOWER_W7_RUNWAY_DAYS", 30),
+    spendWindowDays,
+    failedSubmits: positiveInt(env, "WATCHTOWER_W7_FAILED_SUBMITS", 3),
+    feeMultiple: positiveInt(env, "WATCHTOWER_W7_FEE_MULTIPLE", 10),
+    healthFailures: positiveInt(env, "WATCHTOWER_W7_HEALTH_FAILURES", 3),
+  };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -155,5 +232,7 @@ export function loadConfig(env: Env): Config {
     port: positiveInt(env, "WATCHTOWER_PORT", 8080),
     startLedger: startLedgerRaw === undefined ? undefined : positiveInt(env, "WATCHTOWER_START_LEDGER", 1),
     alertSink,
+    chain: loadChainChecks(env),
+    relayer: loadRelayerCheck(env),
   };
 }

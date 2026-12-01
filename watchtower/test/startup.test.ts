@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { silentLogger } from "../src/log.ts";
 import { startup, StartupError } from "../src/startup.ts";
-import { baseConfig, fakeFetch, FakeStellar, MAINNET_GENESIS, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
+import { baseConfig, fakeFetch, FakeHorizon, FakeStellar, MAINNET_GENESIS, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
 
 type Net = "signet" | "mainnet" | "custom" | "down";
 
@@ -32,8 +32,8 @@ function stellar() {
   return s;
 }
 
-const run = (nets: Parameters<typeof networkFetch>[0], overrides: Parameters<typeof baseConfig>[0] = {}, st = stellar(), lendProbe = async () => {}) =>
-  startup(baseConfig(overrides), { stellar: st, lendProbe, log: silentLogger, fetch: networkFetch(nets).fetch });
+const run = (nets: Parameters<typeof networkFetch>[0], overrides: Parameters<typeof baseConfig>[0] = {}, st = stellar(), lendProbe = async () => {}, horizon = new FakeHorizon()) =>
+  startup(baseConfig(overrides), { stellar: st, lendProbe, horizon, log: silentLogger, fetch: networkFetch(nets).fetch });
 
 describe("startup", () => {
   test("starts when every source is on the configured network", async () => {
@@ -44,7 +44,7 @@ describe("startup", () => {
   test("fails when a source overlaps a relayer source, before any network call", async () => {
     const f = networkFetch({ a: "signet", b: "signet", node: "signet" });
     const config = baseConfig({ relayerSources: ["https://a.example/signet/api"] });
-    await expect(startup(config, { stellar: stellar(), lendProbe: async () => {}, log: silentLogger, fetch: f.fetch })).rejects.toThrow(
+    await expect(startup(config, { stellar: stellar(), lendProbe: async () => {}, horizon: new FakeHorizon(), log: silentLogger, fetch: f.fetch })).rejects.toThrow(
       /source "a" shares host a\.example with a relayer source/,
     );
     expect(f.calls).toHaveLength(0);
@@ -99,5 +99,21 @@ describe("startup", () => {
     const unset = new FakeStellar();
     unset.reads.set(`${SPV_ID}.get_checkpoint`, null);
     await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, unset)).rejects.toThrow(/no checkpoint set/);
+  });
+
+  test("fails when Horizon serves another network or does not answer", async () => {
+    const other = new FakeHorizon();
+    other.passphrase = "Public Global Stellar Network ; September 2015";
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, other)).rejects.toThrow(/WATCHTOWER_HORIZON_URL serves the network/);
+    const down = new FakeHorizon();
+    down.passphrase = new Error("Horizon /: HTTP 502");
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, down)).rejects.toThrow(/WATCHTOWER_HORIZON_URL does not answer as Horizon/);
+  });
+
+  test("fails when the relayer account does not exist", async () => {
+    const empty = new FakeHorizon();
+    empty.accounts.clear();
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, empty)).rejects.toThrow(StartupError);
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, empty)).rejects.toThrow(/WATCHTOWER_RELAYER_ACCOUNT does not exist/);
   });
 });

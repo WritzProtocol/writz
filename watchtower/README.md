@@ -2,7 +2,7 @@
 
 A read-only service that compares what the Bitcoin light client (`bitcoin-spv`) and `writz-lend` believe with what Bitcoin shows on several independent sources, and alerts when they differ. It holds no key, signs nothing and writes to no contract.
 
-This package is the service base: Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`. A check either reads `writz-lend` events (`readsLendEvents: true`) and runs on every poll, or reads no events and may run on an interval (`everyMs`); the runner refuses a check that asks for both.
+This package is the service base (Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health) and its checks. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`. A check either reads `writz-lend` events (`readsLendEvents: true`) and runs on every poll, or reads no events and may run on an interval (`everyMs`); the runner refuses a check that asks for both.
 
 ## Independence
 
@@ -10,7 +10,7 @@ The watchtower exists to catch failures of the relayer and of the verification c
 
 - It never imports from `relayer/`, `bitcoin-script/`, the `spv-types` crate, `@writz/sdk` or a Bitcoin parsing library. ESLint refuses those imports and `test/independence.test.ts` checks them again.
 - It never parses Bitcoin bytes. Every Bitcoin value comes from a source's own decoding: Esplora JSON, or Bitcoin Core's verbose RPC.
-- It reads Stellar through plain RPC simulation and through the generated `writz-lend` bindings (`packages/writz-lend`).
+- It reads Stellar through plain RPC reads (simulated calls, ledger entries, ledgers) and through the generated `writz-lend` bindings (`packages/writz-lend`).
 - It refuses to start if one of its Bitcoin sources shares a host with a source the relayers read (`WATCHTOWER_RELAYER_SOURCES`), or with another of its own sources.
 
 ## How it decides
@@ -19,6 +19,24 @@ The watchtower exists to catch failures of the relayer and of the verification c
 - **Not found.** A source votes that a block or transaction does not exist only when it can say so: Esplora's exact plain-text "Block not found" or "Transaction not found", or Bitcoin Core with a synced transaction index (or the block named). Any other answer, such as a proxy's 404 page, makes the source unavailable for that read. Bitcoin Core reports an output spent in a block only once its transaction is confirmed.
 - **Network.** At startup every source must show the configured network's blocks: the genesis block, and on signet block 1 as well, since every signet shares the genesis block. A source on another network stops the service. A source that cannot be reached stays unverified and never votes until it answers, and a majority must be verified to start.
 - **Contracts.** At startup the Stellar RPC must serve the configured network, `writz-lend` must answer `get_pool_totals`, and `bitcoin-spv` must have a checkpoint.
+- **Horizon.** At startup Horizon must serve the same network, and the relayer account must exist on it.
+
+## Checks
+
+Every threshold is configuration; the defaults below are in [`.env.example`](.env.example).
+
+| Check | Runs | Compares | Finding |
+|---|---|---|---|
+| W1 checkpoint | At startup, then hourly | `get_checkpoint` hash, height, `bits` and time with the block at that height on the sources, and `period_start_time` with the time of the first block of its difficulty period | `critical` on any difference |
+| W2 tip lag | Every poll | `get_best_tip` height with the sources' tip, and the stall: time since the contract tip last changed while the sources were ahead | `warning` at 2 blocks and 30 min, `page` at 3 blocks or 60 min, `critical` at 6 blocks or 2 h |
+| W3 canonical divergence | Every poll | `get_canonical_hash` with the sources' hash for the contract tip and the 11 heights below it; depth counts the tip as 1 | `warning` at depth 1 or 2 (a normal race), `critical` at depth 3 or more |
+| W7 header relayer health | Every poll | The relayer account on Horizon: spendable XLM against its daily spend over 7 days, consecutive failed `submit_headers`, the fee of the last `submit_headers` against the 7-day median; and the relayer's `GET /health` when configured | `page` under 30 days of spend, at 3 failed calls, above 10 times the median, after 3 failed polls |
+
+- **Byte order.** bitcoin-spv returns block hashes in internal byte order (the raw SHA256d digest); sources and explorers show them reversed. `src/stellar/spv.ts` is the only place that converts, tested against the digest of a real Signet header.
+- **Tip height.** W2 takes the quorum's tip height. Without an exact quorum, and only when every configured source answered, it takes the highest height a majority report reaching, so one source a block ahead while a block propagates does not make it inconclusive. With a source missing and the others disagreeing it is inconclusive: one faulty source must never pick the height, raise it or clear a lag.
+- **Stall.** The tip change is read from the chain: the ledger that last wrote bitcoin-spv's `BestTip` entry, which only a new tip writes. When the sources went ahead is the watchtower's own observation; after a restart it counts from the tip change alone, so a restart can make an alert earlier, never later.
+- **Relayer health from outside.** W7 reads only public data: the relayer account on Horizon and, optionally, its `/health`. Its address is configuration and the watchtower never holds its key. Spendable XLM is the balance less the minimum reserve and selling liabilities; the spend is the fees the account paid plus the XLM it sent, averaged over 7 days, or over its whole history for a newer account (at least a day). The fee rule compares whole calls, as a call carries up to 16 headers: the header count is in the finding. Transactions are read once and kept for the window, so each poll reads only the new ones. Transactions the relayer neither sent nor paid for (anyone can pay the account) are skipped without being decoded. A poll reads at most 50 pages of 200: a first read cut short there measures the spend over the span it read, without the one-day floor, and a later poll cut short is inconclusive until it has caught up. A Horizon error is never a W7 finding: the run is inconclusive and the watchtower pages that it is blind. A transaction refused before reaching a ledger never shows on chain; W2 and the `/health` poll cover a relayer that stops that way.
+- **Inconclusive.** W3 is inconclusive while a chain switch is pending (`get_canonical_hash` answers nothing below the tip) or when the tip moves during the comparison. W1 runs hourly, so an inconclusive W1 is retried an hour later.
 
 ## Findings and alerts
 
