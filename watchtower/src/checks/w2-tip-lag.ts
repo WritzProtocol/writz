@@ -7,14 +7,17 @@ const MINUTE_MS = 60_000;
 
 /**
  * The highest height a strict majority of the configured sources report
- * reaching, or `null` when fewer than a majority answered. With an exact
- * quorum that is its value; otherwise the majority-th highest answer. One
- * source a block ahead while a new block propagates therefore still gives a
- * height, and one source alone can never raise it.
+ * reaching, or `null` when that cannot be established. With an exact quorum
+ * that is its value. Otherwise, and only when every configured source
+ * answered, it is the majority-th highest answer: one source a block ahead
+ * while a new block propagates still gives a height, and one source alone
+ * can neither raise nor lower it. With a source missing and the others
+ * disagreeing, a single faulty source could pick the height, so there is none.
  */
 export function majorityTipHeight(result: QuorumResult<number>, configured: number): number | null {
   if (result.ok) return result.value;
   const heights = result.votes.flatMap((v) => (v.ok ? [v.value] : [])).sort((a, b) => b - a);
+  if (heights.length < configured) return null;
   return heights[Math.floor(configured / 2)] ?? null;
 }
 
@@ -50,7 +53,8 @@ export function tipLagCheck(config: ChainCheckConfig["tipLag"]): PolledCheck {
       const tipVotes = await ctx.bitcoin.quorum("tip height", (s) => s.tipHeight());
       const sourceTip = majorityTipHeight(tipVotes, ctx.bitcoin.sources.length);
       if (sourceTip === null) {
-        ctx.inconclusive("fewer than a majority of sources reported a tip height");
+        // Before any change to the stall clock: an unknown height neither starts nor clears it.
+        ctx.inconclusive("no quorum on the sources' tip height");
         return [];
       }
       const lastModified = await ctx.stellar.contractDataLastModified(ctx.contracts.bitcoinSpv, BEST_TIP_KEY);

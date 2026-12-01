@@ -117,7 +117,36 @@ describe("W2 tip lag", () => {
     const { findings, inconclusive } = await run({ lag: 0, afterMs: 0, sources: sourcesAt(TIP, TIP, TIP + 50) });
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual([]);
-    expect((await run({ lag: 0, afterMs: 0, sources: sourcesAt(TIP, null, TIP + 50) })).findings).toEqual([]);
+  });
+
+  test("with every source answering, the majority-th highest height is used", async () => {
+    // Honest sources one block apart, a faulty one far behind: the height is the honest lower one.
+    const { findings, inconclusive } = await run({ lag: 0, afterMs: 0, sources: sourcesAt(TIP + 1, TIP, TIP - 50) });
+    expect(inconclusive).toEqual([]);
+    expect(findings).toEqual([]);
+    const behind = await run({ lag: 0, afterMs: 0, stellar: stellarAt(TIP - 3), sources: sourcesAt(TIP + 1, TIP, TIP - 50) });
+    expect(behind.findings[0]!.values.sourceTipHeight).toBe(TIP);
+  });
+
+  test("a source down and the others disagreeing is inconclusive: a single faulty source cannot pick the height", async () => {
+    // Honest TIP + 3 and faulty TIP: taking the lower one would clear a real lag.
+    const { findings, inconclusive } = await run({ lag: 0, afterMs: 0, sources: sourcesAt(TIP + 3, TIP, null) });
+    expect(findings).toEqual([]);
+    expect(inconclusive).toEqual(["no quorum on the sources' tip height"]);
+  });
+
+  test("an inconclusive run neither resets nor restarts the stall clock", async () => {
+    const check = tipLagCheck(DEFAULTS);
+    expect((await run({ lag: 0, afterMs: 70 * MIN, check })).findings).toEqual([]);
+    // The sources go one block ahead at 71 min.
+    expect((await run({ lag: 1, afterMs: 71 * MIN, check })).findings).toEqual([]);
+    // One source down, a faulty one claiming the contract's height: no height, no change.
+    const blind = await run({ lag: 0, afterMs: 100 * MIN, check, sources: sourcesAt(TIP + 1, TIP, null) });
+    expect(blind.inconclusive).toHaveLength(1);
+    // The stall still counts from 71 min.
+    const later = await run({ lag: 1, afterMs: 131 * MIN, check });
+    expect(later.severity).toBe("page");
+    expect(later.findings[0]!.values.stalledSince).toBe(new Date(CHANGED_AT + 71 * MIN).toISOString());
   });
 
   test("fewer than a majority of tip heights is inconclusive", async () => {
@@ -153,9 +182,15 @@ describe("majorityTipHeight", () => {
 
   test("is the height a majority reach", () => {
     expect(majorityTipHeight(votes(10, 11, 12), 3)).toBe(11);
-    expect(majorityTipHeight(votes(10, null, 12), 3)).toBe(10);
-    expect(majorityTipHeight(votes(10, null, null), 3)).toBeNull();
-    expect(majorityTipHeight(votes(10, 11, 12, 13, null), 5)).toBe(11);
+    expect(majorityTipHeight(votes(901, 900, 850), 3)).toBe(900);
+    expect(majorityTipHeight(votes(10, 11, 12, 13, 14), 5)).toBe(12);
     expect(majorityTipHeight({ ok: true, value: 7, agreeing: ["a", "b"], dissenting: [], unavailable: [] }, 3)).toBe(7);
+  });
+
+  test("is unknown when a source is missing and no exact quorum holds", () => {
+    expect(majorityTipHeight(votes(900, null, 850), 3)).toBeNull();
+    expect(majorityTipHeight(votes(10, null, 12), 3)).toBeNull();
+    expect(majorityTipHeight(votes(10, null, null), 3)).toBeNull();
+    expect(majorityTipHeight(votes(10, 11, 12, 13, null), 5)).toBeNull();
   });
 });
