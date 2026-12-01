@@ -150,7 +150,6 @@ app.get("/health", (_req, res) => {
           lendEvents: lendEventsStatus(config.writzLendId),
         } : {}),
     bitcoinNetwork: config.bitcoinNetwork,
-    esploraBaseUrl: config.esploraBaseUrl,
     defindex: vaultMetricsSnapshot(),
   });
 });
