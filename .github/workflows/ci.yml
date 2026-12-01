@@ -31,6 +31,7 @@ jobs:
       sdk: ${{ steps.filter.outputs.sdk }}
       examples: ${{ steps.filter.outputs.examples }}
       bindings: ${{ steps.filter.outputs.bindings }}
+      watchtower: ${{ steps.filter.outputs.watchtower }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -71,6 +72,10 @@ jobs:
               - 'contracts/**'
               - 'packages/writz-lend/**'
               - 'scripts/writz-lend-bindings.sh'
+              - '.github/workflows/ci.yml'
+            watchtower:
+              - 'watchtower/**'
+              - 'packages/writz-lend/**'
               - '.github/workflows/ci.yml'
 
   # Cheap, dependency-free (only Node builtins), so it always runs rather
@@ -213,6 +218,66 @@ jobs:
           echo "relayer never became healthy" >&2
           docker logs relayer-smoke
           exit 1
+
+  # The watchtower checks the light client and writz-lend from outside the
+  # relayer. Its tests run offline; the image's boot guard is checked below.
+  watchtower:
+    name: watchtower (bun · typecheck + lint + test)
+    needs: changes
+    if: needs.changes.outputs.watchtower == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+      # watchtower imports the writz-lend bindings as file:../packages/writz-lend,
+      # which need their own dependencies installed first.
+      - run: bun install --frozen-lockfile
+        working-directory: packages/writz-lend
+      - run: bun install --frozen-lockfile
+        working-directory: watchtower
+      - run: bun run typecheck
+        working-directory: watchtower
+      - run: bun run lint
+        working-directory: watchtower
+      - run: bun run test
+        working-directory: watchtower
+
+  # Builds the image from the repository root with watchtower/Dockerfile's own
+  # ignore file, then boots it offline with a source that shares a host with a
+  # relayer source: the isolation guard must refuse to start, by name.
+  watchtower-docker-build:
+    name: watchtower (docker build + boot guard)
+    needs: changes
+    if: needs.changes.outputs.watchtower == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build watchtower image
+        run: DOCKER_BUILDKIT=1 docker build -f watchtower/Dockerfile -t writz-watchtower-ci .
+      - name: Boot refuses a source shared with a relayer
+        run: |
+          set +e
+          out=$(docker run --rm --network none \
+            -e WATCHTOWER_NETWORK=signet \
+            -e 'WATCHTOWER_SOURCES=[{"kind":"esplora","url":"https://mempool.space/signet/api","label":"shared"},{"kind":"esplora","url":"https://b.example/api","label":"b"},{"kind":"esplora","url":"https://c.example/api","label":"c"}]' \
+            -e WATCHTOWER_RELAYER_SOURCES=https://mempool.space/signet/api \
+            -e STELLAR_RPC_URL=https://soroban-testnet.stellar.org \
+            -e WATCHTOWER_BITCOIN_SPV_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+            -e WATCHTOWER_WRITZ_LEND_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA \
+            -e WATCHTOWER_ALERT_SINK=log \
+            writz-watchtower-ci 2>&1)
+          code=$?
+          echo "$out"
+          if [ "$code" -eq 0 ]; then echo "watchtower started despite a shared source" >&2; exit 1; fi
+          echo "$out" | grep -q 'source \\"shared\\" shares host mempool.space with a relayer source' || { echo "unexpected refusal message" >&2; exit 1; }
 
   # @writz/sdk: typecheck, unit tests (no network), the ESM build, a browser
   # bundle, and the npm tarball. The live testnet smoke test runs in
@@ -421,6 +486,8 @@ jobs:
       - sdk
       - examples
       - writz-lend-bindings
+      - watchtower
+      - watchtower-docker-build
     runs-on: ubuntu-latest
     permissions: {}
     steps:
