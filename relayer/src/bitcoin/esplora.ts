@@ -10,7 +10,8 @@
  *   consistent with block explorers. The raw 80-byte block header returned by
  *   /block/{hash}/header is in native binary format - no reversal needed.
  *   The merkle proof sibling hashes returned by /tx/{txid}/merkle-proof are
- *   in INTERNAL byte order (suitable for direct use in SHA256d computation).
+ *   in DISPLAY (reversed) byte order, like txids; buildSPVProof (spv.ts)
+ *   reverses each one to internal order before it goes on chain.
  */
 
 import { withBackoff } from "./header-sync.js";
@@ -50,7 +51,7 @@ export interface AddressUtxo {
 
 export interface MerkleProofResponse {
   block_height: number;
-  merkle: string[]; // sibling hashes in internal byte order, leaf → root
+  merkle: string[]; // sibling hashes in display byte order, leaf → root
   pos: number;      // 0-based index of the transaction in the block
 }
 
@@ -182,8 +183,9 @@ export class EsploraClient {
   /**
    * Fetches the Merkle inclusion proof for a transaction.
    *
-   * Returns the sibling hashes (in internal byte order) and the 0-based
-   * index of the transaction in its block.
+   * Returns the sibling hashes (in display byte order, as Esplora serves
+   * them), the 0-based index of the transaction in its block, and the
+   * height of that block.
    */
   async getMerkleProof(txid: string): Promise<MerkleProofResponse> {
     const body = await this.request(`/tx/${txid}/merkle-proof`, (r) => r.text());

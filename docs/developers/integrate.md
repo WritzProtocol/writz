@@ -286,7 +286,7 @@ From the relayer (`GET /spv-proof/:txid`):
 | 409 | `light_client_behind` | The block is not yet in `bitcoin-spv`, or not deep enough there. Calling the contract now would fail with `#22` or `#2`. Wait `retryAfterSeconds` (about 60 s, one header-sync cycle) |
 | 429 | `rate_limited` | More than 60 requests per minute from your IP. Wait `retryAfterSeconds` |
 | 502 | `upstream_error` | An unexpected answer from the Bitcoin indexer |
-| 503 | `upstream_unavailable` | The Bitcoin indexer and its fallback are both failing. Wait `retryAfterSeconds` |
+| 503 | `upstream_unavailable` | The Bitcoin indexer and its fallback are both failing, or their answers for this proof describe different blocks. Wait `retryAfterSeconds` |
 
 Every 409, 429 and 503 carries `retryAfterSeconds` in the body and a `Retry-After` header. Honour it instead of retrying in a loop. Proofs for deeply confirmed transactions are cached, so asking again for the same txid is cheap.
 
