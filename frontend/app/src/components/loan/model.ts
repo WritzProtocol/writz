@@ -42,6 +42,8 @@ export interface LoanModel {
   walletUsdc: Read<bigint>;
   bitcoin: LoanBitcoin;
   releaseFeeSats: number | null;
+  /** The most fee the app lets the release take (`releaseFeeCap` of the estimate). */
+  releaseFeeCapSats: number | null;
   flow: FlowState;
   action: LoanTab | null;
   /** The amount the running or last borrow or repay was for. */
