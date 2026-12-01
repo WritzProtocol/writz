@@ -5,9 +5,9 @@ import type { FindingSource, Severity } from "./checks/types.ts";
 
 /**
  * Durable state in one SQLite file: the writz-lend event cursor, recorded
- * event gaps, open findings with what was last alerted, and the deposits W9
- * verifies. A restart resumes from here, so it neither replays alerts nor
- * skips events.
+ * event gaps, open findings with what was last alerted, the deposits W9
+ * verifies and the recent activity W10 measures. A restart resumes from
+ * here, so it neither replays alerts nor skips events.
  */
 
 export interface StoredCursor {
@@ -64,6 +64,16 @@ export interface DepositRecord {
   failure: string | null;
 }
 
+/** A `borrow` or `deposit` of writz-lend, kept for W10's rolling windows. */
+export interface ActivityRecord {
+  eventId: string;
+  kind: "borrow" | "deposit";
+  txid: string;
+  /** USDC stroops borrowed; 0 for a deposit. */
+  amount: bigint;
+  atMs: number;
+}
+
 interface DepositRow {
   txid: string;
   event_id: string;
@@ -116,6 +126,17 @@ export class StateStore {
         depositor TEXT,
         verdict TEXT NOT NULL,
         failure TEXT
+      );
+      CREATE TABLE IF NOT EXISTS lend_activity (
+        event_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        txid TEXT NOT NULL,
+        amount TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS markers (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
       );
     `);
   }
@@ -196,6 +217,30 @@ export class StateStore {
   /** Deposits with a verdict, oldest first. */
   deposits(verdict: DepositVerdict): DepositRecord[] {
     return this.db.query<DepositRow, [string]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY ledger, event_id").all(verdict).map(depositRecord);
+  }
+
+  recordActivity(a: ActivityRecord): void {
+    this.db.query("INSERT OR IGNORE INTO lend_activity (event_id, kind, txid, amount, at_ms) VALUES (?, ?, ?, ?, ?)").run(a.eventId, a.kind, a.txid, a.amount.toString(), a.atMs);
+  }
+
+  /** Activity at or after `fromMs`, oldest first. */
+  activitySince(fromMs: number): ActivityRecord[] {
+    return this.db
+      .query<{ event_id: string; kind: string; txid: string; amount: string; at_ms: number }, [number]>("SELECT * FROM lend_activity WHERE at_ms >= ? ORDER BY at_ms, event_id")
+      .all(fromMs)
+      .map((r) => ({ eventId: r.event_id, kind: r.kind as ActivityRecord["kind"], txid: r.txid, amount: BigInt(r.amount), atMs: r.at_ms }));
+  }
+
+  pruneActivity(beforeMs: number): void {
+    this.db.query("DELETE FROM lend_activity WHERE at_ms < ?").run(beforeMs);
+  }
+
+  marker(name: string): number | null {
+    return this.db.query<{ value: number }, [string]>("SELECT value FROM markers WHERE name = ?").get(name)?.value ?? null;
+  }
+
+  setMarker(name: string, value: number): void {
+    this.db.query("INSERT INTO markers (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
   }
 
   close(): void {

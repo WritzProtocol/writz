@@ -7,10 +7,11 @@ import { tipLagCheck } from "./w2-tip-lag.ts";
 import { canonicalCheck } from "./w3-canonical.ts";
 import { relayerHealthCheck, relayerHealthProbe } from "./w7-header-submitter.ts";
 import { DepositVerifier, depositCheck } from "./w9-deposits.ts";
+import { borrowAnomalyCheck } from "./w10-borrow-anomaly.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
-  /** Durable state, for the checks that keep their own records (W9). */
+  /** Durable state, for the checks that keep their own records (W9, W10). */
   store: StateStore;
   fetch?: typeof fetch;
 }
@@ -21,6 +22,7 @@ export interface CheckDeps {
  */
 export function buildChecks(config: Config, deps: CheckDeps): Check[] {
   const { healthUrl } = config.relayer;
+  // W10 runs after W9 and reads its verdicts, so both share one verifier.
   const deposits = new DepositVerifier(deps.store, deps.horizon);
   return [
     checkpointCheck(),
@@ -36,5 +38,6 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
       config.bitcoinSpvId,
     ),
     depositCheck(deposits, deps.store, config.deposits),
+    borrowAnomalyCheck(config.anomaly, deps.store, deposits),
   ];
 }

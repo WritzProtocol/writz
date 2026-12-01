@@ -117,6 +117,21 @@ export class DepositVerifier {
     return v;
   }
 
+  /**
+   * W9's result for a position, for W10: the stored verdict, verifying a
+   * pending deposit first. `not-seen` when no deposit event of it was read.
+   */
+  async verdictFor(ctx: CheckContext, txid: string, reads: RunReads): Promise<string> {
+    let d = this.store.deposit(txid);
+    if (d === null) return "not-seen";
+    if (d.verdict === "pending") {
+      await this.settle(ctx, d, reads);
+      d = this.store.deposit(txid)!;
+    }
+    if (d.verdict === "failed") return `failed: ${(JSON.parse(d.failure!) as Finding).values.failure as string}`;
+    return d.verdict;
+  }
+
   /** Steps 1 to 4. Fills in the deposit's depositor and close time as they are learned. */
   private async verify(ctx: CheckContext, d: DepositRecord, reads: RunReads): Promise<Verification> {
     const position = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid);
