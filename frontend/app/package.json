@@ -16,7 +16,7 @@
     "@pollar/core": "0.11.5",
     "@pollar/react": "0.11.5",
     "@stellar/stellar-sdk": "^16.4.1",
-    "bitcoinjs-lib": "^6.1.7",
+    "bitcoinjs-lib": "^6.1.10",
     "framer-motion": "^12.43.0",
     "lucide-react": "^1.28.0",
     "next": "16.2.9",

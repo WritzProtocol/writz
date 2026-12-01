@@ -18,7 +18,7 @@ Path B lets a user recover their locked BTC unilaterally once the CLTV timelock 
 ## Reference script
 
 ```js
-// Requires: bun add bitcoinjs-lib @bitcoinerlab/secp256k1 ecpair
+// Requires: bun add bitcoinjs-lib@6.1.10 @bitcoinerlab/secp256k1 ecpair
 // @writz/bitcoin-script is not on npm: build it from a checkout of this repo
 // (`cd bitcoin-script && bun install && bun run build`), then `bun add file:<path>/bitcoin-script`.
 import * as bitcoin from 'bitcoinjs-lib';

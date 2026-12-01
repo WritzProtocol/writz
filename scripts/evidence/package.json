@@ -6,6 +6,6 @@
   "dependencies": {
     "@stellar/stellar-sdk": "^16.0.1",
     "@writz/bitcoin-script": "file:../../bitcoin-script",
-    "bitcoinjs-lib": "^6.1.7"
+    "bitcoinjs-lib": "^6.1.10"
   }
 }

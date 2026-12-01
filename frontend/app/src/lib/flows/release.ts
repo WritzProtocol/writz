@@ -74,7 +74,9 @@ export interface ReleaseQuote {
  * input spending this deposit's Writz output, one output paying the deposit
  * key's own address, the protocol's signature on the input, and a miner fee
  * no higher than `maxFeeSat`. Anything else is refused, so a wrong or
- * tampered PSBT never reaches the wallet.
+ * tampered PSBT never reaches the wallet. The input must describe its UTXO
+ * with `witnessUtxo` alone: Writz never writes a `nonWitnessUtxo`, and a
+ * signer that reads the amount from one could pay a fee this check never saw.
  */
 export function checkReleasePsbt(
   psbt: bitcoin.Psbt,
@@ -97,6 +99,7 @@ export function checkReleasePsbt(
   if (Buffer.from(input.hash).reverse().toString("hex") !== expected.txid.toLowerCase()) {
     throw new Error("ReleaseMismatch: input");
   }
+  if (data.nonWitnessUtxo) throw new Error("ReleaseMismatch: utxo");
   if (!data.witnessUtxo || !Buffer.from(data.witnessUtxo.script).equals(lock.scriptPubKey)) {
     throw new Error("ReleaseMismatch: lock");
   }
