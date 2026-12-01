@@ -6,7 +6,7 @@ import { silentLogger } from "../src/log.ts";
 import type { HorizonReader } from "../src/stellar/horizon.ts";
 import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import { type Config, loadChainChecks, loadRelayerCheck } from "../src/config.ts";
+import { type Config, loadAnomalyCheck, loadChainChecks, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -84,6 +84,23 @@ export class FakeSource implements BitcoinSource {
 export interface FakeEvent {
   id: string;
   ledger: number;
+  /** Defaults to a `deposit` topic and the ledger as the value. */
+  topic?: xdr.ScVal[];
+  value?: xdr.ScVal;
+  /** Defaults to 2026-12-01T00:00:00Z. */
+  closedAt?: string;
+  /** Defaults to true; `null` leaves the field out, as current RPC does. */
+  inSuccessfulContractCall?: boolean | null;
+}
+
+/** An RPC paging cursor (and event id) in the real format: a TOID with the ledger in its upper 32 bits, then an index. */
+export function rpcCursor(ledger: number, index = 0): string {
+  return `${((BigInt(ledger) << 32n) | BigInt(index)).toString().padStart(19, "0")}-0000000000`;
+}
+
+/** The cursor RPC returns once it has scanned every ledger up to and including `ledger`. */
+export function endCursor(ledger: number): string {
+  return `${((BigInt(ledger + 1) << 32n) - 1n).toString().padStart(19, "0")}-4294967295`;
 }
 
 /** A Stellar RPC stand-in holding a list of writz-lend events. */
@@ -103,6 +120,10 @@ export class FakeStellar implements StellarReader {
   lastModified: number | null | Error = null;
   /** Close time in milliseconds of each ledger the fake RPC serves. */
   closeTimes = new Map<number, number>();
+  /** Persistent contract-data values, keyed `contract.key` with the key as native JSON. */
+  data = new Map<string, unknown>();
+  /** Ledgers one getEvents request scans at most, like the real RPC; unset scans to the latest. */
+  scanWindow: number | undefined;
 
   async networkPassphrase() {
     return this.passphrase;
@@ -111,11 +132,21 @@ export class FakeStellar implements StellarReader {
     return { oldestLedger: this.oldestLedger, latestLedger: this.latestLedger };
   }
   async simulateRead(contractId: string, method: string, args: xdr.ScVal[] = []) {
-    const key = args.length === 0 ? `${contractId}.${method}` : `${contractId}.${method}(${args.map((a) => String(scValToNative(a))).join(",")})`;
+    const arg = (a: xdr.ScVal) => {
+      const v: unknown = scValToNative(a);
+      return v instanceof Uint8Array ? Buffer.from(v).toString("hex") : String(v);
+    };
+    const key = args.length === 0 ? `${contractId}.${method}` : `${contractId}.${method}(${args.map(arg).join(",")})`;
     if (!this.reads.has(key)) throw new Error("contract not found");
     const value = this.reads.get(key);
     if (value instanceof Error) throw value;
     return typeof value === "function" ? (value as () => unknown)() : value;
+  }
+  async contractData(contractId: string, key: xdr.ScVal) {
+    const name = `${contractId}.${JSON.stringify(scValToNative(key))}`;
+    const value = this.data.get(name);
+    if (value instanceof Error) throw value;
+    return value ?? null;
   }
   async contractDataLastModified() {
     if (this.lastModified instanceof Error) throw this.lastModified;
@@ -131,25 +162,29 @@ export class FakeStellar implements StellarReader {
     this.requests.push(request);
     if (this.failEvents) throw new Error("rpc down");
     const limit = request.limit ?? 100;
-    const after = request.cursor !== undefined ? (request.cursor === "" ? -1 : Number(request.cursor)) : -1;
-    const from = request.startLedger ?? 0;
-    const matching = this.events.filter((e, i) => i > after && e.ledger >= from);
+    const indexed = this.events.map((e, i) => ({ e, cursor: rpcCursor(e.ledger, i) }));
+    // A cursor at the end of a ledger continues with the next one.
+    const fromLedger =
+      request.cursor !== undefined
+        ? Number(BigInt(request.cursor.split("-")[0]!) >> 32n) + (request.cursor.endsWith("-4294967295") ? 1 : 0)
+        : (request.startLedger ?? 0);
+    const scanTo = this.scanWindow === undefined ? this.latestLedger : Math.min(this.latestLedger, fromLedger + this.scanWindow - 1);
+    const matching = indexed.filter(({ e, cursor }) => (request.cursor !== undefined ? cursor > request.cursor : e.ledger >= fromLedger) && e.ledger <= scanTo);
     const page = matching.slice(0, limit);
-    const lastIndex = page.length > 0 ? this.events.indexOf(page.at(-1)!) : Math.max(after, this.events.length - 1);
     return {
-      events: page.map((e) => ({
+      events: page.map(({ e }) => ({
         id: e.id,
         type: "contract",
         ledger: e.ledger,
-        ledgerClosedAt: "2026-12-01T00:00:00Z",
+        ledgerClosedAt: e.closedAt ?? "2026-12-01T00:00:00Z",
         transactionIndex: 0,
         operationIndex: 0,
-        inSuccessfulContractCall: true,
+        ...(e.inSuccessfulContractCall === null ? {} : { inSuccessfulContractCall: e.inSuccessfulContractCall ?? true }),
         txHash: "ab".repeat(32),
-        topic: [nativeToScVal("deposit", { type: "symbol" })],
-        value: nativeToScVal(e.ledger, { type: "u32" }),
-      })),
-      cursor: String(lastIndex),
+        topic: e.topic ?? [nativeToScVal("deposit", { type: "symbol" })],
+        value: e.value ?? nativeToScVal(e.ledger, { type: "u32" }),
+      })) as rpc.Api.GetEventsResponse["events"],
+      cursor: page.length === limit ? page.at(-1)!.cursor : endCursor(scanTo),
       latestLedger: this.latestLedger,
       oldestLedger: this.oldestLedger,
       latestLedgerCloseTime: "",
@@ -181,6 +216,8 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     alertSink: { kind: "log" },
     chain: loadChainChecks({}),
     relayer: loadRelayerCheck({ WATCHTOWER_RELAYER_ACCOUNT: RELAYER, WATCHTOWER_HORIZON_URL: "https://horizon.example" }),
+    deposits: loadDepositCheck({}),
+    anomaly: loadAnomalyCheck({}),
     ...overrides,
   };
 }

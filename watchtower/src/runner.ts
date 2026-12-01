@@ -60,7 +60,9 @@ export interface RunnerDeps {
  *   interval. Checks on an interval are given no events at all.
  * - The event cursor moves only when every check that ran completed, so a
  *   failing check sees the same events again on the next poll. Repeated
- *   findings are deduplicated, so the replay is silent.
+ *   findings are deduplicated, so the replay is silent. A check that
+ *   declares `storesEvents` has kept the events itself, so its inconclusive
+ *   run does not hold the cursor; its failed run does.
  * - An alert is recorded as delivered only once the sink accepted it; an
  *   undelivered alert is retried on the next poll.
  */
@@ -139,6 +141,7 @@ export class Runner {
     this.lastTick = { at: new Date(started).toISOString(), eventsRead: batch !== null, eventCount: batch?.events.length ?? 0 };
   }
 
+  /** Whether the events of this poll may be left behind: the check completed, or stored them itself. */
   private async runCheck(check: Check, batch: EventBatch | null, started: number): Promise<boolean> {
     const st = this.checkStatus.get(check.id)!;
     this.lastRunMs.set(check.id, started);
@@ -162,7 +165,8 @@ export class Runner {
         return false;
       }
       const lendEvents = batch.events;
-      run = () => check.run({ ...ctx, lendEvents });
+      const lendEventsFromLedger = batch.fromLedger;
+      run = () => check.run({ ...ctx, lendEvents, lendEventsFromLedger });
     } else {
       run = () => check.run(ctx);
     }
@@ -179,7 +183,7 @@ export class Runner {
     if (complete) this.mark(st, findings.length > 0 ? "findings" : "ok", null);
     else this.mark(st, "inconclusive", inconclusive.join("; "));
     st.openFindings = this.deps.store.openFindings(check.id).length;
-    return complete;
+    return complete || (check.readsLendEvents === true && check.storesEvents === true);
   }
 
   private mark(st: CheckStatus, result: CheckResult, reason: string | null): void {

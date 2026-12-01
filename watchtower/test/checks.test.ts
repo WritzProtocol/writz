@@ -2,17 +2,20 @@ import { describe, expect, test } from "bun:test";
 import { buildChecks } from "../src/checks/index.ts";
 import { validateChecks } from "../src/checks/types.ts";
 import { W1_EVERY_MS } from "../src/checks/w1-checkpoint.ts";
+import { StateStore } from "../src/state.ts";
 import { baseConfig, FakeHorizon } from "./helpers.ts";
 
 describe("buildChecks", () => {
-  test("registers the checks with their cadence: W1 hourly, the others every poll", () => {
-    const checks = buildChecks(baseConfig(), { horizon: new FakeHorizon() });
+  test("registers the checks with their cadence: W1 hourly, the others every poll, W9 and W10 on writz-lend events", () => {
+    const checks = buildChecks(baseConfig(), { horizon: new FakeHorizon(), store: new StateStore(":memory:") });
     expect(() => validateChecks(checks)).not.toThrow();
     expect(checks.map((c) => [c.id, c.everyMs, c.readsLendEvents ?? false])).toEqual([
       ["W1", W1_EVERY_MS, false],
       ["W2", undefined, false],
       ["W3", undefined, false],
       ["W7", undefined, false],
+      ["W9", undefined, true],
+      ["W10", undefined, true],
     ]);
   });
 });

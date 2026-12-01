@@ -6,7 +6,7 @@ import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
 import { LendEventFeed } from "../src/stellar/lend-events.ts";
-import { FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+import { endCursor, FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
 
 class RecordingSink implements AlertSink {
   readonly name = "test";
@@ -273,6 +273,34 @@ describe("Runner failure semantics", () => {
     expect(runner.health().checks[0]?.result).toBe("ok");
   });
 
+  test("a check that stores the events itself lets the cursor move after an inconclusive run, not after a failed one", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [{ id: "e1", ledger: 150 }];
+    const storing = Object.assign(new FakeCheck(), { storesEvents: true as const });
+    const { runner, store, advance } = await setup({ checks: [storing], stellar });
+    storing.throws = true;
+    await runner.tick();
+    expect(store.lendCursor()).toBeNull();
+    storing.throws = false;
+    storing.inconclusive = "3 deposits not verified yet";
+    advance(60_000);
+    await runner.tick();
+    expect(runner.health().checks[0]?.result).toBe("inconclusive");
+    expect(store.lendCursor()?.cursor).toBe(endCursor(200));
+  });
+
+  test("event checks are told the first ledger their events were read from", async () => {
+    const stellar = new FakeStellar();
+    const from: number[] = [];
+    const check: EventCheck = { id: "W10", severity: "page", readsLendEvents: true, run: async (ctx) => (from.push(ctx.lendEventsFromLedger), []) };
+    const { runner, advance } = await setup({ checks: [check], stellar });
+    await runner.tick();
+    advance(60_000);
+    stellar.latestLedger = 210;
+    await runner.tick();
+    expect(from).toEqual([100, 200]);
+  });
+
   test("the cursor does not move past events a failing check did not process", async () => {
     const stellar = new FakeStellar();
     stellar.events = [{ id: "e1", ledger: 150 }];
@@ -284,6 +312,6 @@ describe("Runner failure semantics", () => {
     advance(60_000);
     await runner.tick();
     expect(check.seenEvents).toEqual([1, 1]);
-    expect(store.lendCursor()?.cursor).toBe("0");
+    expect(store.lendCursor()?.cursor).toBe(endCursor(200));
   });
 });

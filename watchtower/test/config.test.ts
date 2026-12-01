@@ -133,4 +133,33 @@ describe("loadConfig", () => {
   ])("refuses relayer settings %p", (env, error) => {
     expect(() => load(env)).toThrow(error);
   });
+
+  test("the deposit check verifies 50 deposits per poll by default", () => {
+    expect(load({}).deposits).toEqual({ verifyPerPoll: 50 });
+    expect(load({ WATCHTOWER_W9_VERIFY_PER_POLL: "10" }).deposits).toEqual({ verifyPerPoll: 10 });
+  });
+
+  test("the anomaly thresholds have conservative defaults and are configurable", () => {
+    expect(load({}).anomaly).toEqual({
+      volumeMultiple: 10,
+      volumeFloor: 1_000n * 10_000_000n,
+      capSharePagePercent: 10,
+      capShareCriticalPercent: 25,
+      positionsMultiple: 10,
+      positionsFloor: 5,
+      depositorPositions: 3,
+    });
+    const c = load({ WATCHTOWER_W10_VOLUME_FLOOR_USDC: "250", WATCHTOWER_W10_CAP_SHARE_PAGE_PERCENT: "5", WATCHTOWER_W10_DEPOSITOR_POSITIONS: "4" }).anomaly;
+    expect([c.volumeFloor, c.capSharePagePercent, c.depositorPositions]).toEqual([250n * 10_000_000n, 5, 4]);
+  });
+
+  test.each([
+    [{ WATCHTOWER_W9_VERIFY_PER_POLL: "0" }, /at least 1/],
+    [{ WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT: "101" }, /at most 100/],
+    [{ WATCHTOWER_W10_CAP_SHARE_PAGE_PERCENT: "30" }, /must not exceed WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT/],
+    [{ WATCHTOWER_W10_DEPOSITOR_POSITIONS: "1" }, /at least 2/],
+    [{ WATCHTOWER_W10_VOLUME_MULTIPLE: "2.5" }, /whole number/],
+  ])("refuses deposit and anomaly settings %p", (env, error) => {
+    expect(() => load(env)).toThrow(error);
+  });
 });

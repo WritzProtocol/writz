@@ -26,8 +26,8 @@ async function main(): Promise<void> {
     log,
   });
 
-  const checks = buildChecks(config, { horizon });
   const store = new StateStore(config.statePath);
+  const checks = buildChecks(config, { horizon, store });
   const sink: AlertSink =
     config.alertSink.kind === "webhook" ? new WebhookSink(config.alertSink.url, config.alertSink.format, config.requestTimeoutMs) : new LogSink();
   const runner = new Runner(

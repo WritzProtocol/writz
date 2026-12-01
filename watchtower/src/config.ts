@@ -41,6 +41,31 @@ export interface RelayerCheckConfig {
   healthFailures: number;
 }
 
+export interface DepositCheckConfig {
+  /** W9: deposits verified per poll at most; the rest wait, recorded, for the next poll. */
+  verifyPerPoll: number;
+}
+
+/**
+ * W10 thresholds. The defaults are conservative public placeholders; a
+ * deployment sets its own values in its configuration.
+ */
+export interface AnomalyCheckConfig {
+  /** Page when the last hour's borrows reach this many times the median hourly amount... */
+  volumeMultiple: number;
+  /** ...and at least this much, in USDC stroops. */
+  volumeFloor: bigint;
+  /** Page, then critical, when the last hour's borrows reach this percentage of `max_total_borrowed`. */
+  capSharePagePercent: number;
+  capShareCriticalPercent: number;
+  /** Page when the last hour's new positions reach this many times the median hourly count... */
+  positionsMultiple: number;
+  /** ...and at least this many. */
+  positionsFloor: number;
+  /** Page when one depositor opens this many positions within 24 hours. */
+  depositorPositions: number;
+}
+
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
 
 export interface Config {
@@ -66,6 +91,8 @@ export interface Config {
   alertSink: AlertSinkConfig;
   chain: ChainCheckConfig;
   relayer: RelayerCheckConfig;
+  deposits: DepositCheckConfig;
+  anomaly: AnomalyCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -186,6 +213,30 @@ export function loadRelayerCheck(env: Env): RelayerCheckConfig {
   };
 }
 
+/** W9: the per-poll verification budget. */
+export function loadDepositCheck(env: Env): DepositCheckConfig {
+  return { verifyPerPoll: positiveInt(env, "WATCHTOWER_W9_VERIFY_PER_POLL", 50) };
+}
+
+/** W10 thresholds, with conservative placeholders as defaults. */
+export function loadAnomalyCheck(env: Env): AnomalyCheckConfig {
+  const capSharePagePercent = positiveInt(env, "WATCHTOWER_W10_CAP_SHARE_PAGE_PERCENT", 10);
+  const capShareCriticalPercent = positiveInt(env, "WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT", 25);
+  if (capShareCriticalPercent > 100) throw new ConfigError(`WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT must be at most 100, got: ${capShareCriticalPercent}`);
+  if (capSharePagePercent > capShareCriticalPercent) {
+    throw new ConfigError("WATCHTOWER_W10_CAP_SHARE_PAGE_PERCENT must not exceed WATCHTOWER_W10_CAP_SHARE_CRITICAL_PERCENT");
+  }
+  return {
+    volumeMultiple: positiveInt(env, "WATCHTOWER_W10_VOLUME_MULTIPLE", 10),
+    volumeFloor: BigInt(positiveInt(env, "WATCHTOWER_W10_VOLUME_FLOOR_USDC", 1_000)) * 10_000_000n,
+    capSharePagePercent,
+    capShareCriticalPercent,
+    positionsMultiple: positiveInt(env, "WATCHTOWER_W10_POSITIONS_MULTIPLE", 10),
+    positionsFloor: positiveInt(env, "WATCHTOWER_W10_POSITIONS_FLOOR", 5),
+    depositorPositions: positiveInt(env, "WATCHTOWER_W10_DEPOSITOR_POSITIONS", 3, 2),
+  };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -234,5 +285,7 @@ export function loadConfig(env: Env): Config {
     alertSink,
     chain: loadChainChecks(env),
     relayer: loadRelayerCheck(env),
+    deposits: loadDepositCheck(env),
+    anomaly: loadAnomalyCheck(env),
   };
 }

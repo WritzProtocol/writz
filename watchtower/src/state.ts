@@ -5,8 +5,9 @@ import type { FindingSource, Severity } from "./checks/types.ts";
 
 /**
  * Durable state in one SQLite file: the writz-lend event cursor, recorded
- * event gaps, and open findings with what was last alerted. A restart
- * resumes from here, so it neither replays alerts nor skips events.
+ * event gaps, open findings with what was last alerted, the deposits W9
+ * verifies and the recent activity W10 measures. A restart resumes from
+ * here, so it neither replays alerts nor skips events.
  */
 
 export interface StoredCursor {
@@ -47,6 +48,45 @@ interface FindingRow {
   last_alerted: number | null;
 }
 
+export type DepositVerdict = "pending" | "clean" | "failed";
+
+/** A writz-lend deposit W9 has seen, keyed by its Bitcoin txid (display order). */
+export interface DepositRecord {
+  txid: string;
+  eventId: string;
+  ledger: number;
+  /** Close time of the deposit's ledger. */
+  closedAtMs: number;
+  /** From the position, once read. */
+  depositor: string | null;
+  verdict: DepositVerdict;
+  /** JSON of the last failure while `failed`. */
+  failure: string | null;
+  /** When a verification of it last ran, `null` before the first. */
+  lastCheckedMs: number | null;
+}
+
+/** A `borrow` or `deposit` of writz-lend, kept for W10's rolling windows. */
+export interface ActivityRecord {
+  eventId: string;
+  kind: "borrow" | "deposit";
+  txid: string;
+  /** USDC stroops borrowed; 0 for a deposit. */
+  amount: bigint;
+  atMs: number;
+}
+
+interface DepositRow {
+  txid: string;
+  event_id: string;
+  ledger: number;
+  closed_at_ms: number;
+  depositor: string | null;
+  verdict: string;
+  failure: string | null;
+  last_checked_ms: number | null;
+}
+
 const LEND_CURSOR = "writz-lend.events";
 
 export class StateStore {
@@ -80,6 +120,27 @@ export class StateStore {
         last_seen INTEGER NOT NULL,
         last_alerted INTEGER,
         PRIMARY KEY (source, key)
+      );
+      CREATE TABLE IF NOT EXISTS deposits (
+        txid TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL UNIQUE,
+        ledger INTEGER NOT NULL,
+        closed_at_ms INTEGER NOT NULL,
+        depositor TEXT,
+        verdict TEXT NOT NULL,
+        failure TEXT,
+        last_checked_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS lend_activity (
+        event_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        txid TEXT NOT NULL,
+        amount TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS markers (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
       );
     `);
   }
@@ -139,7 +200,76 @@ export class StateStore {
     this.db.query("DELETE FROM findings WHERE source = ? AND key = ?").run(source, key);
   }
 
+  /** Record a deposit once; a deposit already recorded (by txid or event) is left as it is. */
+  recordDeposit(d: { txid: string; eventId: string; ledger: number; closedAtMs: number }): void {
+    this.db
+      .query("INSERT OR IGNORE INTO deposits (txid, event_id, ledger, closed_at_ms, depositor, verdict, failure, last_checked_ms) VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL)")
+      .run(d.txid, d.eventId, d.ledger, d.closedAtMs);
+  }
+
+  updateDeposit(d: DepositRecord): void {
+    this.db
+      .query("UPDATE deposits SET depositor = ?, verdict = ?, failure = ?, last_checked_ms = ? WHERE txid = ?")
+      .run(d.depositor, d.verdict, d.failure, d.lastCheckedMs, d.txid);
+  }
+
+  deposit(txid: string): DepositRecord | null {
+    const row = this.db.query<DepositRow, [string]>("SELECT * FROM deposits WHERE txid = ?").get(txid);
+    return row ? depositRecord(row) : null;
+  }
+
+  /** Deposits with a verdict, oldest deposit first. */
+  deposits(verdict: DepositVerdict): DepositRecord[] {
+    return this.db.query<DepositRow, [string]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY ledger, event_id").all(verdict).map(depositRecord);
+  }
+
+  /** Deposits with a verdict, least recently verified first (never verified before any). */
+  depositsByLastCheck(verdict: DepositVerdict, limit: number): DepositRecord[] {
+    return this.db
+      .query<DepositRow, [string, number]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY COALESCE(last_checked_ms, -1), ledger, event_id LIMIT ?")
+      .all(verdict, limit)
+      .map(depositRecord);
+  }
+
+  /** Record activity once; returns whether it was new. */
+  recordActivity(a: ActivityRecord): boolean {
+    return this.db.query("INSERT OR IGNORE INTO lend_activity (event_id, kind, txid, amount, at_ms) VALUES (?, ?, ?, ?, ?)").run(a.eventId, a.kind, a.txid, a.amount.toString(), a.atMs).changes > 0;
+  }
+
+  /** Activity at or after `fromMs`, oldest first. */
+  activitySince(fromMs: number): ActivityRecord[] {
+    return this.db
+      .query<{ event_id: string; kind: string; txid: string; amount: string; at_ms: number }, [number]>("SELECT * FROM lend_activity WHERE at_ms >= ? ORDER BY at_ms, event_id")
+      .all(fromMs)
+      .map((r) => ({ eventId: r.event_id, kind: r.kind as ActivityRecord["kind"], txid: r.txid, amount: BigInt(r.amount), atMs: r.at_ms }));
+  }
+
+  pruneActivity(beforeMs: number): void {
+    this.db.query("DELETE FROM lend_activity WHERE at_ms < ?").run(beforeMs);
+  }
+
+  marker(name: string): number | null {
+    return this.db.query<{ value: number }, [string]>("SELECT value FROM markers WHERE name = ?").get(name)?.value ?? null;
+  }
+
+  setMarker(name: string, value: number): void {
+    this.db.query("INSERT INTO markers (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+function depositRecord(r: DepositRow): DepositRecord {
+  return {
+    txid: r.txid,
+    eventId: r.event_id,
+    ledger: r.ledger,
+    closedAtMs: r.closed_at_ms,
+    depositor: r.depositor,
+    verdict: r.verdict as DepositVerdict,
+    failure: r.failure,
+    lastCheckedMs: r.last_checked_ms,
+  };
 }
