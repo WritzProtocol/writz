@@ -1,0 +1,159 @@
+import type { BitcoinNetwork } from "./bitcoin/network.ts";
+import type { SourceKind } from "./bitcoin/source.ts";
+
+export interface SourceConfig {
+  kind: SourceKind;
+  url: string;
+  label: string;
+}
+
+export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
+
+export interface Config {
+  network: BitcoinNetwork;
+  sources: SourceConfig[];
+  /** The relayers' Bitcoin source URLs; no watchtower source may share a host with them. */
+  relayerSources: string[];
+  stellarRpcUrl: string;
+  stellarNetworkPassphrase: string;
+  bitcoinSpvId: string;
+  writzLendId: string;
+  pollIntervalMs: number;
+  /** Per-request timeout for every Bitcoin source and Stellar RPC read. */
+  requestTimeoutMs: number;
+  /** Consecutive error or inconclusive runs of a check before the watchtower pages that it is blind. */
+  blindAfterRuns: number;
+  /** An unchanged open finding is alerted again after this long. */
+  realertAfterMs: number;
+  statePath: string;
+  port: number;
+  /** Ledger to read writz-lend events from when there is no stored cursor. */
+  startLedger: number | undefined;
+  alertSink: AlertSinkConfig;
+}
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+const CONTRACT_ID_RE = /^C[A-Z2-7]{55}$/;
+
+type Env = Record<string, string | undefined>;
+
+function required(env: Env, key: string): string {
+  const value = env[key]?.trim();
+  if (!value) throw new ConfigError(`${key} is not set`);
+  return value;
+}
+
+function optional(env: Env, key: string): string | undefined {
+  const value = env[key]?.trim();
+  return value ? value : undefined;
+}
+
+function positiveInt(env: Env, key: string, fallback: number, min = 1): number {
+  const raw = optional(env, key);
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < min) {
+    throw new ConfigError(`${key} must be a whole number of at least ${min}, got: ${raw}`);
+  }
+  return n;
+}
+
+function httpUrl(raw: string, what: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(`${what} is not a valid URL`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new ConfigError(`${what} must be an http or https URL`);
+  return url;
+}
+
+function contractId(env: Env, key: string): string {
+  const id = required(env, key);
+  if (!CONTRACT_ID_RE.test(id)) throw new ConfigError(`${key} must be a Stellar contract ID (C...)`);
+  return id;
+}
+
+/**
+ * `WATCHTOWER_SOURCES`: a JSON array of `{ kind, url, label }`. Error messages
+ * name the entry by index or label, never by URL: a URL can carry credentials.
+ */
+export function parseSources(raw: string): SourceConfig[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ConfigError("WATCHTOWER_SOURCES must be a JSON array of { kind, url, label }");
+  }
+  if (!Array.isArray(parsed)) throw new ConfigError("WATCHTOWER_SOURCES must be a JSON array of { kind, url, label }");
+  return parsed.map((entry: unknown, i) => {
+    const e = entry as Record<string, unknown> | null;
+    if (typeof e !== "object" || e === null) throw new ConfigError(`WATCHTOWER_SOURCES[${i}] must be an object`);
+    if (e.kind !== "esplora" && e.kind !== "bitcoin-core") {
+      throw new ConfigError(`WATCHTOWER_SOURCES[${i}].kind must be "esplora" or "bitcoin-core"`);
+    }
+    if (typeof e.label !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(e.label)) {
+      throw new ConfigError(`WATCHTOWER_SOURCES[${i}].label must be 1 to 64 letters, digits, dots, dashes or underscores`);
+    }
+    if (typeof e.url !== "string") throw new ConfigError(`WATCHTOWER_SOURCES[${i}] (${e.label}) has no url`);
+    httpUrl(e.url, `WATCHTOWER_SOURCES[${i}] (${e.label}) url`);
+    return { kind: e.kind, url: e.url, label: e.label };
+  });
+}
+
+export function loadConfig(env: Env): Config {
+  const network = required(env, "WATCHTOWER_NETWORK");
+  if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
+
+  const sources = parseSources(required(env, "WATCHTOWER_SOURCES"));
+  const relayerSources = required(env, "WATCHTOWER_RELAYER_SOURCES")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  relayerSources.forEach((u, i) => httpUrl(u, `WATCHTOWER_RELAYER_SOURCES entry ${i + 1}`));
+
+  const stellarRpcUrl = required(env, "STELLAR_RPC_URL");
+  httpUrl(stellarRpcUrl, "STELLAR_RPC_URL");
+
+  const sinkKind = optional(env, "WATCHTOWER_ALERT_SINK") ?? "webhook";
+  let alertSink: AlertSinkConfig;
+  if (sinkKind === "log") {
+    if (network === "mainnet") throw new ConfigError("WATCHTOWER_ALERT_SINK=log is for local runs only and is refused on mainnet");
+    alertSink = { kind: "log" };
+  } else if (sinkKind === "webhook") {
+    const url = required(env, "WATCHTOWER_ALERT_WEBHOOK_URL");
+    if (httpUrl(url, "WATCHTOWER_ALERT_WEBHOOK_URL").protocol !== "https:") throw new ConfigError("WATCHTOWER_ALERT_WEBHOOK_URL must be https");
+    const format = optional(env, "WATCHTOWER_ALERT_FORMAT") ?? "discord";
+    if (format !== "discord" && format !== "slack") throw new ConfigError(`WATCHTOWER_ALERT_FORMAT must be "discord" or "slack", got: ${format}`);
+    alertSink = { kind: "webhook", url, format };
+  } else {
+    throw new ConfigError(`WATCHTOWER_ALERT_SINK must be "webhook" or "log", got: ${sinkKind}`);
+  }
+
+  const startLedgerRaw = optional(env, "WATCHTOWER_START_LEDGER");
+  return {
+    network,
+    sources,
+    relayerSources,
+    stellarRpcUrl,
+    stellarNetworkPassphrase: optional(env, "STELLAR_NETWORK_PASSPHRASE") ?? TESTNET_PASSPHRASE,
+    bitcoinSpvId: contractId(env, "WATCHTOWER_BITCOIN_SPV_ID"),
+    writzLendId: contractId(env, "WATCHTOWER_WRITZ_LEND_ID"),
+    pollIntervalMs: positiveInt(env, "WATCHTOWER_POLL_INTERVAL_MS", 60_000, 5_000),
+    requestTimeoutMs: positiveInt(env, "WATCHTOWER_REQUEST_TIMEOUT_MS", 10_000, 100),
+    blindAfterRuns: positiveInt(env, "WATCHTOWER_BLIND_AFTER_RUNS", 3),
+    realertAfterMs: positiveInt(env, "WATCHTOWER_REALERT_AFTER_MS", 3_600_000, 60_000),
+    statePath: optional(env, "WATCHTOWER_STATE_PATH") ?? "./data/watchtower.sqlite",
+    port: positiveInt(env, "WATCHTOWER_PORT", 8080),
+    startLedger: startLedgerRaw === undefined ? undefined : positiveInt(env, "WATCHTOWER_START_LEDGER", 1),
+    alertSink,
+  };
+}

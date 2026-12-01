@@ -352,6 +352,8 @@ writz/
 │   ├── writz-lend/           # Generated TypeScript bindings for writz-lend
 │   └── brand/                # Design tokens
 │
+├── watchtower/               # Read-only watchtower: checks the light client and writz-lend against independent Bitcoin sources
+│
 ├── examples/                 # Runnable integration examples
 ├── scripts/deploy/           # deploy_stack.mjs, e2e_local.mjs
 └── docs/                     # Documentation source, published at docs.writz.xyz
@@ -394,6 +396,9 @@ Each module has its own toolchain and there is no root build. The relayer import
 
 # Relayer: Jest suite, then the Bun suite
 (cd relayer && bun install && bun run test && bun run test:bun)
+
+# Watchtower (imports packages/writz-lend, installed above)
+(cd watchtower && bun install && bun run typecheck && bun run lint && bun run test)
 
 # SDK and frontends
 (cd packages/sdk && bun install && bun test)

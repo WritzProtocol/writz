@@ -1,0 +1,264 @@
+import { describe, expect, test } from "bun:test";
+import type { Alert, AlertSink } from "../src/alerts/types.ts";
+import { QuorumReads } from "../src/bitcoin/reads.ts";
+import type { Check, CheckContext, CheckId, Finding, Severity } from "../src/checks/types.ts";
+import { silentLogger } from "../src/log.ts";
+import { Runner } from "../src/runner.ts";
+import { StateStore } from "../src/state.ts";
+import { LendEventFeed } from "../src/stellar/lend-events.ts";
+import { FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+
+class RecordingSink implements AlertSink {
+  readonly name = "test";
+  sent: Alert[] = [];
+  failing = false;
+  async send(alert: Alert) {
+    if (this.failing) throw new Error("webhook answered HTTP 500");
+    this.sent.push(alert);
+  }
+}
+
+/** A check whose findings and behaviour each test sets. */
+class FakeCheck implements Check {
+  constructor(
+    readonly id: CheckId = "W9",
+    readonly severity: Severity = "critical",
+  ) {}
+  findings: Finding[] = [];
+  throws = false;
+  inconclusive: string | null = null;
+  runs = 0;
+  seenEvents: number[] = [];
+  everyMs?: number;
+  async run(ctx: CheckContext) {
+    this.runs++;
+    this.seenEvents.push(ctx.lendEvents.length);
+    if (this.throws) throw new Error("boom");
+    if (this.inconclusive) ctx.inconclusive(this.inconclusive);
+    return this.findings;
+  }
+}
+
+const finding = (values: Record<string, unknown> = { expected: 1000n, onBitcoin: 999n }): Finding => ({
+  key: "deposit:abc",
+  summary: "Deposit amount differs from Bitcoin",
+  values,
+  sources: ["a", "b"],
+});
+
+async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStellar } = {}) {
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const sources = [new FakeSource("a"), new FakeSource("b"), new FakeSource("c")];
+  const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger);
+  await bitcoin.verifyNetworks();
+  const stellar = opts.stellar ?? new FakeStellar();
+  const store = new StateStore(opts.file ?? ":memory:");
+  const sink = new RecordingSink();
+  const check = new FakeCheck();
+  const runner = new Runner(
+    { network: "signet", contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID }, blindAfterRuns: 3, realertAfterMs: 3_600_000 },
+    { checks: opts.checks ?? [check], bitcoin, stellar, feed: new LendEventFeed(stellar, LEND_ID, undefined), store, sink, log: silentLogger, now: () => now },
+  );
+  return { runner, sink, check, store, stellar, advance: (ms: number) => (now += ms) };
+}
+
+describe("Runner alerts", () => {
+  test("a finding produces exactly one webhook call, and none on the next run while unchanged", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({ kind: "open", source: "W9", key: "deposit:abc", severity: "critical", sources: ["a", "b"] });
+    expect(sink.sent[0]!.values).toEqual({ expected: 1000n, onBitcoin: 999n });
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  test("alerts again when the values change", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    advance(60_000);
+    check.findings = [finding({ expected: 1000n, onBitcoin: 0n })];
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "changed"]);
+  });
+
+  test("alerts again when the severity changes", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    advance(60_000);
+    check.findings = [{ ...finding(), severity: "page" }];
+    await runner.tick();
+    expect(sink.sent.map((a) => [a.kind, a.severity])).toEqual([
+      ["open", "critical"],
+      ["changed", "page"],
+    ]);
+  });
+
+  test("a source dropping out of the agreeing set is not a change", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    advance(60_000);
+    check.findings = [{ ...finding(), sources: ["a", "c"] }];
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  test("an ongoing finding is re-alerted every hour", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    advance(59 * 60_000);
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "reminder"]);
+  });
+
+  test("a cleared finding sends one resolved notice and is closed", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    check.findings = [];
+    advance(60_000);
+    await runner.tick();
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "resolved"]);
+    expect(store.openFindings("W9")).toHaveLength(0);
+  });
+
+  test("an undelivered alert is retried on the next poll, once", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    sink.failing = true;
+    await runner.tick();
+    expect(sink.sent).toHaveLength(0);
+    expect(runner.health().alerts.lastError).toBe("webhook answered HTTP 500");
+    sink.failing = false;
+    advance(60_000);
+    await runner.tick();
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open"]);
+    expect(runner.health().alerts.lastError).toBeNull();
+  });
+
+  test("an undelivered change is retried as a change", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    check.findings = [finding({ changed: true })];
+    sink.failing = true;
+    advance(60_000);
+    await runner.tick();
+    sink.failing = false;
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "changed"]);
+  });
+
+  test("a resolved notice that fails is retried, and the finding stays open until it is delivered", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    check.findings = [];
+    sink.failing = true;
+    advance(60_000);
+    await runner.tick();
+    expect(store.openFindings("W9")).toHaveLength(1);
+    sink.failing = false;
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "resolved"]);
+    expect(store.openFindings("W9")).toHaveLength(0);
+  });
+});
+
+describe("Runner failure semantics", () => {
+  test("a check that throws does not stop the others", async () => {
+    const broken = new FakeCheck();
+    broken.throws = true;
+    const healthy = new FakeCheck("W10", "page");
+    healthy.findings = [finding()];
+    const { runner, sink } = await setup({ checks: [broken, healthy] });
+    await runner.tick();
+    expect(sink.sent.map((a) => a.source)).toEqual(["W10"]);
+    expect(runner.health().checks.map((c) => [c.id, c.result])).toEqual([
+      ["W9", "error"],
+      ["W10", "findings"],
+    ]);
+  });
+
+  test("an inconclusive run keeps open findings open and sends no resolved notice", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [finding()];
+    await runner.tick();
+    check.findings = [];
+    check.inconclusive = "no quorum on the block hash";
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open"]);
+    expect(store.openFindings("W9")).toHaveLength(1);
+    expect(runner.health().checks[0]).toMatchObject({ result: "inconclusive", reason: "no quorum on the block hash" });
+  });
+
+  test("a check that cannot complete three times in a row pages that the watchtower is blind, then resolves", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.inconclusive = "no quorum";
+    for (let i = 0; i < 3; i++) {
+      await runner.tick();
+      advance(60_000);
+    }
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({ kind: "open", source: "watchtower", key: "blind:W9", severity: "page" });
+    check.inconclusive = null;
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["open", "resolved"]);
+  });
+
+  test("a check with an interval runs only when due", async () => {
+    const { runner, check, advance } = await setup();
+    check.everyMs = 3_600_000;
+    await runner.tick();
+    advance(60_000);
+    await runner.tick();
+    expect(check.runs).toBe(1);
+    advance(3_600_000);
+    await runner.tick();
+    expect(check.runs).toBe(2);
+  });
+
+  test("when the events cannot be read, checks are inconclusive, the cursor stays and the watchtower pages", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [{ id: "e1", ledger: 150 }];
+    const { runner, sink, check, store, advance } = await setup({ stellar });
+    await runner.tick();
+    const cursor = store.lendCursor();
+    stellar.failEvents = true;
+    advance(60_000);
+    await runner.tick();
+    expect(check.runs).toBe(1);
+    expect(store.lendCursor()).toEqual(cursor);
+    expect(sink.sent.map((a) => [a.source, a.key])).toEqual([["watchtower", "lend-events"]]);
+  });
+
+  test("the cursor does not move past events a failing check did not process", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [{ id: "e1", ledger: 150 }];
+    const { runner, check, store, advance } = await setup({ stellar });
+    check.throws = true;
+    await runner.tick();
+    expect(store.lendCursor()).toBeNull();
+    check.throws = false;
+    advance(60_000);
+    await runner.tick();
+    expect(check.seenEvents).toEqual([1, 1]);
+    expect(store.lendCursor()?.cursor).toBe("0");
+  });
+});

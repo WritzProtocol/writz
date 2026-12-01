@@ -1,0 +1,24 @@
+{
+  "name": "@writz/watchtower",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only watchtower that checks the Bitcoin light client and writz-lend against independent Bitcoin sources",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^16.4.1",
+    "writz-lend": "file:../packages/writz-lend"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9",
+    "@types/bun": "^1.3.14",
+    "eslint": "^9",
+    "typescript": "^5.5.4",
+    "typescript-eslint": "^8"
+  }
+}

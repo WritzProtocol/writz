@@ -1,0 +1,247 @@
+import type { Alert, AlertSink } from "./alerts/types.ts";
+import type { BitcoinNetwork } from "./bitcoin/network.ts";
+import type { QuorumReads } from "./bitcoin/reads.ts";
+import { type Check, type CheckContext, type CheckId, type Finding, type FindingSource, SELF_ID, type Severity } from "./checks/types.ts";
+import { alertFor, fingerprint } from "./findings.ts";
+import { errorMessage, type Logger } from "./log.ts";
+import type { StateStore } from "./state.ts";
+import type { EventBatch, LendEventFeed } from "./stellar/lend-events.ts";
+import type { StellarReader } from "./stellar/rpc.ts";
+
+export type CheckResult = "ok" | "findings" | "inconclusive" | "error";
+
+export interface CheckStatus {
+  id: CheckId;
+  lastRunAt: string | null;
+  result: CheckResult | null;
+  /** Why the last run was inconclusive or failed. */
+  reason: string | null;
+  openFindings: number;
+  /** Consecutive inconclusive or failed runs. */
+  consecutiveBad: number;
+}
+
+export interface TickStatus {
+  at: string;
+  /** False when the writz-lend events could not be read; checks still ran. */
+  eventsRead: boolean;
+  eventCount: number;
+}
+
+export interface RunnerOptions {
+  network: BitcoinNetwork;
+  contracts: { bitcoinSpv: string; writzLend: string };
+  blindAfterRuns: number;
+  realertAfterMs: number;
+}
+
+export interface RunnerDeps {
+  checks: readonly Check[];
+  bitcoin: QuorumReads;
+  stellar: StellarReader;
+  feed: LendEventFeed;
+  store: StateStore;
+  sink: AlertSink;
+  log: Logger;
+  now?: () => number;
+}
+
+/**
+ * One poll of the watchtower: read new writz-lend events, run every due
+ * check, turn findings into deduplicated alerts, and move the event cursor.
+ *
+ * - A check that throws is isolated: the others still run.
+ * - A check that cannot reach a quorum is inconclusive, never clean, and its
+ *   open findings stay open.
+ * - A check that is inconclusive or fails `blindAfterRuns` times in a row
+ *   raises a `page` finding about the watchtower itself.
+ * - The event cursor moves only when every check that ran completed, so a
+ *   failing check sees the same events again on the next poll. Repeated
+ *   findings are deduplicated, so the replay is silent.
+ * - An alert is recorded as delivered only once the sink accepted it; an
+ *   undelivered alert is retried on the next poll.
+ */
+export class Runner {
+  private readonly now: () => number;
+  private readonly checkStatus = new Map<CheckId, CheckStatus>();
+  private lastRunMs = new Map<CheckId, number>();
+  private lastTick: TickStatus | null = null;
+  private lastDelivery: { at: string | null; error: string | null } = { at: null, error: null };
+
+  constructor(
+    private readonly opts: RunnerOptions,
+    private readonly deps: RunnerDeps,
+  ) {
+    this.now = deps.now ?? Date.now;
+    for (const c of deps.checks) {
+      this.checkStatus.set(c.id, { id: c.id, lastRunAt: null, result: null, reason: null, openFindings: 0, consecutiveBad: 0 });
+    }
+  }
+
+  async tick(): Promise<void> {
+    const { store, log } = this.deps;
+    const started = this.now();
+    const self: Finding[] = [];
+
+    // Sources that were unreachable at startup are verified as soon as they answer.
+    const mismatches = await this.deps.bitcoin.verifyNetworks();
+    for (const m of mismatches) {
+      self.push({ key: `network:${m.label}`, severity: "critical", summary: `Source ${m.label} is on another Bitcoin network and never votes`, values: { reason: m.reason }, sources: [m.label] });
+    }
+
+    let batch: EventBatch | null = null;
+    try {
+      batch = await this.deps.feed.read(store.lendCursor());
+      if (batch.gap) {
+        store.addEventGap(batch.gap, started);
+        log.error("writz-lend events no longer available from Stellar RPC", { ...batch.gap });
+      }
+    } catch (err) {
+      log.error("could not read writz-lend events", { error: errorMessage(err) });
+      self.push({ key: "lend-events", severity: "page", summary: "Cannot read writz-lend events from Stellar RPC", values: { error: errorMessage(err) }, sources: [] });
+    }
+    for (const gap of store.eventGaps()) {
+      self.push({
+        key: `lend-events-gap:${gap.fromLedger}-${gap.toLedger}`,
+        severity: "page",
+        summary: `writz-lend events of ledgers ${gap.fromLedger} to ${gap.toLedger} were never read: they are past the Stellar RPC retention window`,
+        values: { ...gap },
+        sources: [],
+      });
+    }
+
+    let allCompleted = true;
+    for (const check of this.deps.checks) {
+      if (check.everyMs !== undefined && started - (this.lastRunMs.get(check.id) ?? -Infinity) < check.everyMs) continue;
+      const completed = await this.runCheck(check, batch, started);
+      allCompleted &&= completed;
+    }
+    for (const st of this.checkStatus.values()) {
+      if (st.consecutiveBad < this.opts.blindAfterRuns) continue;
+      self.push({
+        key: `blind:${st.id}`,
+        severity: "page",
+        summary: `Check ${st.id} has not completed for ${st.consecutiveBad} runs in a row`,
+        values: { check: st.id, consecutiveRuns: st.consecutiveBad, lastResult: st.result, reason: st.reason },
+        sources: [],
+      });
+    }
+
+    // Every watchtower finding is evaluated on each poll, so the absent ones are resolved.
+    await this.reconcile(SELF_ID, "page", self, true, started);
+
+    if (batch !== null && allCompleted) store.setLendCursor(batch.next, started);
+    this.lastTick = { at: new Date(started).toISOString(), eventsRead: batch !== null, eventCount: batch?.events.length ?? 0 };
+  }
+
+  private async runCheck(check: Check, batch: EventBatch | null, started: number): Promise<boolean> {
+    const st = this.checkStatus.get(check.id)!;
+    this.lastRunMs.set(check.id, started);
+    st.lastRunAt = new Date(started).toISOString();
+
+    if (batch === null) {
+      // Without the new events a check would believe nothing happened.
+      this.mark(st, "inconclusive", "writz-lend events could not be read");
+      return false;
+    }
+
+    const inconclusive: string[] = [];
+    const ctx: CheckContext = {
+      now: new Date(started),
+      network: this.opts.network,
+      bitcoin: this.deps.bitcoin,
+      stellar: this.deps.stellar,
+      contracts: this.opts.contracts,
+      lendEvents: batch.events,
+      log: this.deps.log,
+      inconclusive: (reason) => void inconclusive.push(reason),
+    };
+    let findings: Finding[];
+    try {
+      findings = await check.run(ctx);
+    } catch (err) {
+      this.deps.log.error("check failed", { check: check.id, error: errorMessage(err) });
+      this.mark(st, "error", errorMessage(err));
+      return false;
+    }
+    const complete = inconclusive.length === 0;
+    await this.reconcile(check.id, check.severity, findings, complete, started);
+    if (complete) this.mark(st, findings.length > 0 ? "findings" : "ok", null);
+    else this.mark(st, "inconclusive", inconclusive.join("; "));
+    st.openFindings = this.deps.store.openFindings(check.id).length;
+    return complete;
+  }
+
+  private mark(st: CheckStatus, result: CheckResult, reason: string | null): void {
+    st.result = result;
+    st.reason = reason;
+    st.consecutiveBad = result === "ok" || result === "findings" ? 0 : st.consecutiveBad + 1;
+  }
+
+  /**
+   * Store this run's findings and alert on what is new, changed or due a
+   * reminder. When `complete`, open findings absent from this run are
+   * resolved: a resolution notice is sent and the finding is closed once the
+   * notice is delivered.
+   */
+  private async reconcile(source: FindingSource, defaultSeverity: Severity, findings: Finding[], complete: boolean, now: number): Promise<void> {
+    const { store } = this.deps;
+    const stored = new Map(store.openFindings(source).map((f) => [f.key, f]));
+    const seen = new Set<string>();
+
+    for (const f of findings) {
+      if (seen.has(f.key)) continue;
+      seen.add(f.key);
+      const severity = f.severity ?? defaultSeverity;
+      const fp = fingerprint(severity, f.values);
+      const prev = stored.get(f.key);
+      const kind = alertFor(prev, fp, now, this.opts.realertAfterMs);
+      const payload = JSON.stringify({ values: f.values, sources: f.sources }, bigintReplacer);
+      const record = { source, key: f.key, severity, fingerprint: fp, summary: f.summary, payload, firstSeen: prev?.firstSeen ?? now, lastSeen: now, lastAlerted: prev?.lastAlerted ?? null };
+      if (kind === null) {
+        store.upsertFinding(record);
+        continue;
+      }
+      const delivered = await this.deliver({ kind, source, key: f.key, severity, summary: f.summary, values: f.values, sources: f.sources, at: new Date(now).toISOString() });
+      if (delivered) store.upsertFinding({ ...record, lastAlerted: now });
+      // Keep what was last delivered, so the same alert is retried next poll.
+      else store.upsertFinding(prev ? { ...prev, lastSeen: now } : record);
+    }
+
+    if (!complete) return;
+    for (const [key, prev] of stored) {
+      if (seen.has(key)) continue;
+      const { values, sources } = JSON.parse(prev.payload) as { values: Record<string, unknown>; sources: string[] };
+      const delivered =
+        prev.lastAlerted === null ||
+        (await this.deliver({ kind: "resolved", source, key, severity: prev.severity, summary: prev.summary, values, sources, at: new Date(now).toISOString() }));
+      if (delivered) store.closeFinding(source, key);
+    }
+  }
+
+  private async deliver(alert: Alert): Promise<boolean> {
+    const { sink, log } = this.deps;
+    log.warn("alert", { alert });
+    try {
+      await sink.send(alert);
+      this.lastDelivery = { at: new Date(this.now()).toISOString(), error: null };
+      return true;
+    } catch (err) {
+      log.error("alert delivery failed; retrying on the next poll", { sink: sink.name, source: alert.source, key: alert.key, error: errorMessage(err) });
+      this.lastDelivery = { at: this.lastDelivery.at, error: errorMessage(err) };
+      return false;
+    }
+  }
+
+  health(): { lastTick: TickStatus | null; checks: CheckStatus[]; alerts: { sink: string; lastDeliveredAt: string | null; lastError: string | null } } {
+    return {
+      lastTick: this.lastTick,
+      checks: [...this.checkStatus.values()].map((c) => ({ ...c })),
+      alerts: { sink: this.deps.sink.name, lastDeliveredAt: this.lastDelivery.at, lastError: this.lastDelivery.error },
+    };
+  }
+}
+
+function bigintReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
+}

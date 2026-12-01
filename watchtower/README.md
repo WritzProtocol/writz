@@ -1,0 +1,57 @@
+# Writz watchtower
+
+A read-only service that compares what the Bitcoin light client (`bitcoin-spv`) and `writz-lend` believe with what Bitcoin shows on several independent sources, and alerts when they differ. It holds no key, signs nothing and writes to no contract.
+
+This package is the service base: Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`.
+
+## Independence
+
+The watchtower exists to catch failures of the relayer and of the verification code, so it shares neither:
+
+- It never imports from `relayer/`, `bitcoin-script/`, the `spv-types` crate, `@writz/sdk` or a Bitcoin parsing library. ESLint refuses those imports and `test/independence.test.ts` checks them again.
+- It never parses Bitcoin bytes. Every Bitcoin value comes from a source's own decoding: Esplora JSON, or Bitcoin Core's verbose RPC.
+- It reads Stellar through plain RPC simulation and through the generated `writz-lend` bindings (`packages/writz-lend`).
+- It refuses to start if one of its Bitcoin sources shares a host with a source the relayers read (`WATCHTOWER_RELAYER_SOURCES`), or with another of its own sources.
+
+## How it decides
+
+- **Quorum.** A Bitcoin value counts only when a strict majority of the configured sources report it. With three sources two must agree, even when the third is down. A source that answers differently is logged and counted in `/health`, never trusted. Without a majority the value is unknown, and the check reporting it is inconclusive, never clean.
+- **Not found.** A source votes that a block or transaction does not exist only when it can say so: Esplora's own "not found" answer, or Bitcoin Core with a synced transaction index (or the block named). Anything else makes the source unavailable for that read.
+- **Network.** At startup every source must show the configured network's blocks: the genesis block, and on signet block 1 as well, since every signet shares the genesis block. A source on another network stops the service. A source that cannot be reached stays unverified and never votes until it answers, and a majority must be verified to start.
+- **Contracts.** At startup the Stellar RPC must serve the configured network, `writz-lend` must answer `get_pool_totals`, and `bitcoin-spv` must have a checkpoint.
+
+## Findings and alerts
+
+A check returns findings, each with a key, a severity (`info`, `warning`, `page`, `critical`), the values compared and the labels of the sources they came from.
+
+- A finding alerts once, again when its severity or values change, and again every hour while it stays open.
+- When a complete run no longer reports it, one resolved notice is sent and it is closed.
+- An alert counts as sent only once the sink accepts it; otherwise it is retried on the next poll.
+- A check that throws or lacks a quorum several polls in a row raises a `page` about the watchtower itself (`blind:<check>`).
+- Alerts go to a Discord or Slack compatible webhook, and always to the structured JSON log on stdout.
+
+## State
+
+A SQLite file keeps the `writz-lend` event cursor, the open findings and any event gaps. The cursor moves only after every check that ran has processed the events, so a restart neither replays alerts nor skips events. Stellar RPC keeps events for a limited window: ledgers older than that are recorded as a gap and alerted, never skipped silently.
+
+## Running locally
+
+```bash
+(cd ../packages/writz-lend && bun install)
+bun install
+cp .env.example .env   # set the sources and the contract IDs of record
+bun run start          # GET http://localhost:8080/health
+```
+
+Every variable is described in [`.env.example`](.env.example). The current contract IDs are in [`contracts/deployments/testnet.md`](../contracts/deployments/testnet.md).
+
+`GET /health` returns the last run and result of every check, the status of each source by label, alert delivery and the event cursor. It answers 503 before the first poll and when no poll has completed for three intervals. It never shows a URL or a credential.
+
+## Tests and image
+
+```bash
+bun run typecheck && bun run lint && bun run test
+docker build -f watchtower/Dockerfile .   # from the repository root
+```
+
+The tests run offline, with fake sources and a fake Stellar RPC. The image is built from the repository root with its own `Dockerfile.dockerignore` (BuildKit), which keeps everything but the watchtower and the `writz-lend` bindings out of the build context.

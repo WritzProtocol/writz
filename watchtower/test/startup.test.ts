@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test";
+import { silentLogger } from "../src/log.ts";
+import { startup, StartupError } from "../src/startup.ts";
+import { baseConfig, fakeFetch, FakeStellar, MAINNET_GENESIS, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
+
+type Net = "signet" | "mainnet" | "custom" | "down";
+
+/** Answers the network probes of the three configured sources (two Esplora, one Bitcoin Core). */
+function networkFetch(nets: { a: Net; b: Net; node: Net; nodeChain?: string }) {
+  const hashes = (net: Net): Record<number, string> =>
+    net === "mainnet" ? { 0: MAINNET_GENESIS } : net === "custom" ? { 0: SIGNET_GENESIS, 1: "11".repeat(32) } : { 0: SIGNET_GENESIS, 1: SIGNET_BLOCK_1 };
+  return fakeFetch(async (url, init) => {
+    const host = new URL(url).hostname;
+    if (host === "10.0.0.5") {
+      if (nets.node === "down") throw new Error("connection refused");
+      const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: number[] };
+      if (method === "getblockchaininfo") return Response.json({ result: { chain: nets.nodeChain ?? (nets.node === "mainnet" ? "main" : "signet") }, error: null });
+      if (method === "getblockhash") return Response.json({ result: hashes(nets.node)[params[0]!], error: null });
+      return Response.json({ result: null, error: { code: -32601, message: "Method not found" } }, { status: 404 });
+    }
+    const net = host === "a.example" ? nets.a : nets.b;
+    if (net === "down") return new Response("bad gateway", { status: 502 });
+    const height = Number(url.split("/block-height/")[1]);
+    const hash = hashes(net)[height];
+    return hash ? new Response(hash) : new Response("Block not found", { status: 404 });
+  });
+}
+
+function stellar() {
+  const s = new FakeStellar();
+  s.reads.set(`${SPV_ID}.get_checkpoint`, { height: 331476 });
+  return s;
+}
+
+const run = (nets: Parameters<typeof networkFetch>[0], overrides: Parameters<typeof baseConfig>[0] = {}, st = stellar(), lendProbe = async () => {}) =>
+  startup(baseConfig(overrides), { stellar: st, lendProbe, log: silentLogger, fetch: networkFetch(nets).fetch });
+
+describe("startup", () => {
+  test("starts when every source is on the configured network", async () => {
+    const reads = await run({ a: "signet", b: "signet", node: "signet" });
+    expect(reads.verifiedCount()).toBe(3);
+  });
+
+  test("fails when a source overlaps a relayer source, before any network call", async () => {
+    const f = networkFetch({ a: "signet", b: "signet", node: "signet" });
+    const config = baseConfig({ relayerSources: ["https://a.example/signet/api"] });
+    await expect(startup(config, { stellar: stellar(), lendProbe: async () => {}, log: silentLogger, fetch: f.fetch })).rejects.toThrow(
+      /source "a" shares host a\.example with a relayer source/,
+    );
+    expect(f.calls).toHaveLength(0);
+  });
+
+  test("fails with fewer than three sources", async () => {
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, { sources: baseConfig().sources.slice(0, 2) })).rejects.toThrow(/at least 3 are required/);
+  });
+
+  test("fails when a source is on another network", async () => {
+    await expect(run({ a: "signet", b: "mainnet", node: "signet" })).rejects.toThrow(/sources disagree on the Bitcoin network: .*block 0 is 000000000019d6/);
+  });
+
+  test("fails when a source is on a custom signet", async () => {
+    await expect(run({ a: "signet", b: "custom", node: "signet" })).rejects.toThrow(/block 1 is 1111/);
+  });
+
+  test("fails when Bitcoin Core reports another chain", async () => {
+    await expect(run({ a: "signet", b: "signet", node: "signet", nodeChain: "main" })).rejects.toThrow(/reports chain "main", expected "signet"/);
+  });
+
+  test("fails when the sources are on mainnet and the watchtower is configured for signet", async () => {
+    await expect(run({ a: "mainnet", b: "mainnet", node: "mainnet" })).rejects.toThrow(StartupError);
+  });
+
+  test("starts with one source unreachable, which stays unverified", async () => {
+    const reads = await run({ a: "signet", b: "signet", node: "down" });
+    expect(reads.verifiedCount()).toBe(2);
+    expect(reads.statuses().find((s) => s.label === "own-node")?.networkVerified).toBe(false);
+  });
+
+  test("fails when fewer than a majority of sources can be verified", async () => {
+    await expect(run({ a: "signet", b: "down", node: "down" })).rejects.toThrow(/only 1 of 3 sources confirmed the signet network/);
+  });
+
+  test("fails when the Stellar RPC serves another network", async () => {
+    const st = stellar();
+    st.passphrase = "Public Global Stellar Network ; September 2015";
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, st)).rejects.toThrow(/Stellar RPC serves the network/);
+  });
+
+  test("fails when the writz-lend ID does not answer as writz-lend", async () => {
+    const probe = async () => {
+      throw new Error("contract not found");
+    };
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), probe)).rejects.toThrow(/WATCHTOWER_WRITZ_LEND_ID does not answer as writz-lend/);
+  });
+
+  test("fails when the bitcoin-spv ID does not answer or has no checkpoint", async () => {
+    const missing = new FakeStellar();
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, missing)).rejects.toThrow(/WATCHTOWER_BITCOIN_SPV_ID does not answer as bitcoin-spv/);
+    const unset = new FakeStellar();
+    unset.reads.set(`${SPV_ID}.get_checkpoint`, null);
+    await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, unset)).rejects.toThrow(/no checkpoint set/);
+  });
+});
