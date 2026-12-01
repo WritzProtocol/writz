@@ -23,6 +23,8 @@ export interface HorizonTx {
   feeChargedStroops: bigint;
   /** The account that paid the fee (the fee-bump payer, if any). */
   feeAccount: string;
+  /** The transaction's source account (the inner transaction's, for a fee bump). */
+  sourceAccount: string;
   envelopeXdr: string;
 }
 
@@ -123,6 +125,7 @@ export class HttpHorizon implements HorizonReader {
         successful: r.successful,
         feeChargedStroops: stroops(r.fee_charged, `${what} fee_charged`),
         feeAccount: str(r.fee_account, `${what} fee_account`),
+        sourceAccount: str(r.source_account, `${what} source_account`),
         envelopeXdr: str(r.envelope_xdr, `${what} envelope_xdr`),
       };
     });

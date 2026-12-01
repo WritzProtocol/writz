@@ -56,6 +56,8 @@ export interface RelayerHealthDeps {
  *
  * A Horizon read that fails is not a W7 finding: the run is inconclusive, and
  * after several runs the runner pages that the watchtower itself is blind.
+ * So is a poll that could not read up to the newest transaction because a
+ * third party flooded the account past the page bound.
  * Transactions refused before reaching a ledger never show on chain; W2 and
  * the /health poll cover a relayer that stops that way.
  */
@@ -99,6 +101,12 @@ export function relayerHealthCheck(config: RelayerCheckConfig, deps: RelayerHeal
         ctx.inconclusive(`Horizon: ${errorMessage(err)}`);
         return findings;
       }
+      if (history.behind()) {
+        // The newest transactions are still unread: the last call and the failures are not known yet.
+        ctx.log.warn("W7 relayer history behind the page bound", { transactionsRead: history.transactions().length });
+        ctx.inconclusive("more relayer account transactions than one poll reads: catching up");
+        return findings;
+      }
       if (account === null) {
         findings.push({ key: "account", summary: "The relayer account does not exist on Stellar", values: { account: config.account }, sources: ["horizon"] });
         return findings;
@@ -109,7 +117,11 @@ export function relayerHealthCheck(config: RelayerCheckConfig, deps: RelayerHeal
       const spendable = account.balanceStroops - minimumReserve - account.sellingLiabilitiesStroops;
       const available = spendable > 0n ? spendable : 0n;
       const spent = txs.reduce((sum, t) => sum + t.feeStroops + t.nativeSentStroops, 0n);
-      const coveredMs = Math.max(DAY_MS, history.coveredMs(now));
+      const coverage = history.coverage(now);
+      // A new account is measured over at least a day; a read cut short by the
+      // page bound only over what it covered, which can only overstate the spend.
+      const coveredMs = coverage.truncated ? Math.max(1_000, coverage.ms) : Math.max(DAY_MS, coverage.ms);
+      if (coverage.truncated) ctx.log.warn("W7 spend measured over the transactions read, short of the window", { coveredMs, transactionsRead: history.transactions().length });
       const runwayDays = spent === 0n ? null : Number((available * BigInt(coveredMs)) / (spent * BigInt(DAY_MS)));
       const dailySpend = (spent * BigInt(DAY_MS)) / BigInt(coveredMs);
 
@@ -124,6 +136,7 @@ export function relayerHealthCheck(config: RelayerCheckConfig, deps: RelayerHeal
         availableXlm: xlm(available),
         spentXlm: xlm(spent),
         coveredDays: Math.round((coveredMs / DAY_MS) * 100) / 100,
+        coverageTruncated: coverage.truncated,
         dailySpendXlm: xlm(dailySpend),
         runwayDays,
         transactions: txs.length,

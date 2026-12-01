@@ -9,7 +9,7 @@ import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
 import { HttpHorizon } from "../src/stellar/horizon.ts";
 import { LendEventFeed } from "../src/stellar/lend-events.ts";
-import { SubmitterHistory, submitterTx } from "../src/stellar/submitter-history.ts";
+import { MAX_PAGES, SubmitterHistory, submitterTx } from "../src/stellar/submitter-history.ts";
 import { checkContext, fakeFetch, FakeSource, FakeStellar, LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 import account from "./fixtures/horizon/account.json";
 import ledgers from "./fixtures/horizon/ledgers.json";
@@ -183,11 +183,11 @@ describe("W7 header relayer health", () => {
     h.txs.forEach((t, i) => (t.created_at = new Date(NOW - 2 * DAY - i * 60_000).toISOString()));
     const history = new SubmitterHistory(h.horizon, RELAYER, SPV_ID, Networks.TESTNET, 7 * DAY);
     await history.refresh(NOW);
-    expect(history.coveredMs(NOW)).toBe(2 * DAY + 11 * 60_000);
+    expect(history.coverage(NOW)).toEqual({ ms: 2 * DAY + 11 * 60_000, truncated: false });
     h.txs = [];
     const empty = new SubmitterHistory(h.horizon, RELAYER, SPV_ID, Networks.TESTNET, 7 * DAY);
     await empty.refresh(NOW);
-    expect(empty.coveredMs(NOW)).toBe(7 * DAY);
+    expect(empty.coverage(NOW)).toEqual({ ms: 7 * DAY, truncated: false });
   });
 
   test("later polls read only newer transactions and drop those out of the window", async () => {
@@ -216,7 +216,7 @@ describe("W7 header relayer health", () => {
     h.txs = all;
     await history.refresh(NOW);
     expect(history.transactions()).toHaveLength(12);
-    expect(history.coveredMs(NOW)).toBe(NOW - Date.parse(all.at(-1)!.created_at));
+    expect(history.coverage(NOW).ms).toBe(NOW - Date.parse(all.at(-1)!.created_at));
   });
 
   test("a Horizon error is not a W7 finding: the run is inconclusive and the watchtower pages that it is blind", async () => {
@@ -264,12 +264,87 @@ describe("W7 header relayer health", () => {
     expect(inconclusive).toHaveLength(1);
   });
 
-  test("more transactions than the page bound is inconclusive", async () => {
-    const h = new RecordedHorizon();
-    const template = h.txs[0]!;
-    h.txs = Array.from({ length: 50 * 200 + 1 }, (_, i) => ({ ...template, paging_token: String(10_000_000 - i), created_at: new Date(NOW - i).toISOString() }));
-    const { inconclusive } = await run(h);
-    expect(inconclusive).toEqual(["Horizon: more than 10000 relayer transactions in the window"]);
+  describe("a flooded account", () => {
+    const OTHER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+    const newestToken = BigInt(recorded._embedded.records[0]!.paging_token);
+    /** `count` incoming transactions from another account, newest first, after the recorded ones, with envelopes no SDK can decode. */
+    const spam = (count: number, offset = 0): TxRecord[] =>
+      Array.from({ length: count }, (_, i) => {
+        const n = offset + count - i;
+        return {
+          ...recorded._embedded.records[0]!,
+          id: `spam${n}`,
+          hash: n.toString(16).padStart(64, "0"),
+          paging_token: String(newestToken + BigInt(n)),
+          created_at: new Date(NOW - 60_000 + n).toISOString(),
+          source_account: OTHER,
+          fee_account: OTHER,
+          fee_charged: "100",
+          envelope_xdr: "not an envelope",
+        };
+      });
+
+    test("transactions the relayer neither sent nor paid for are skipped without being decoded", async () => {
+      const h = new RecordedHorizon();
+      h.txs = [...spam(300), ...h.txs];
+      const { findings, inconclusive } = await run(h);
+      expect(findings).toEqual([]);
+      expect(inconclusive).toEqual([]);
+      const history = new SubmitterHistory(h.horizon, RELAYER, SPV_ID, Networks.TESTNET, 7 * DAY);
+      await history.refresh(NOW);
+      expect(history.transactions()).toHaveLength(12);
+    });
+
+    test("a transaction the relayer sent that cannot be decoded still fails the read", async () => {
+      const h = new RecordedHorizon();
+      h.txs[3]!.envelope_xdr = "not an envelope";
+      const { findings, inconclusive } = await run(h);
+      expect(findings).toEqual([]);
+      expect(inconclusive).toHaveLength(1);
+      expect(inconclusive[0]).toStartWith("Horizon: ");
+    });
+
+    test("past the page bound the first read keeps what it read and measures over that span only", async () => {
+      const h = new RecordedHorizon();
+      // The relayer's own transactions sit among the flood, all within the first pages read.
+      const flood = spam(MAX_PAGES * 200 + 1);
+      h.txs = [...flood.slice(0, 100), ...h.txs, ...flood.slice(100)].map((t, i) => ({ ...t, paging_token: String(newestToken + 1_000_000n - BigInt(i)) }));
+      const history = new SubmitterHistory(h.horizon, RELAYER, SPV_ID, Networks.TESTNET, 7 * DAY);
+      await history.refresh(NOW);
+      expect(history.transactions()).toHaveLength(12);
+      const oldestRead = Date.parse(h.txs[MAX_PAGES * 200 - 1]!.created_at);
+      expect(history.coverage(NOW)).toEqual({ ms: NOW - oldestRead, truncated: true });
+      expect(history.behind()).toBe(false);
+    });
+
+    test("a truncated read is measured without the one-day floor, so the spend is never understated", async () => {
+      const h = new RecordedHorizon();
+      // Twelve relayer calls inside an hour of a flood: over the hour the spend is 24 times its daily floor rate.
+      const flood = spam(MAX_PAGES * 200 + 1).map((t) => ({ ...t, created_at: new Date(NOW - 59 * 60_000).toISOString() }));
+      h.txs = [...h.txs.map((t) => ({ ...t, created_at: new Date(NOW - 30 * 60_000).toISOString() })), ...flood].map((t, i) => ({ ...t, paging_token: String(newestToken + 1_000_000n - BigInt(i)) }));
+      const spent = spentStroops(h.txs.slice(0, 12));
+      // Enough for 30 days at the one-day floor rate, far from 30 days at the rate over 59 minutes.
+      h.balance = xlm(2n * BASE_RESERVE + 31n * spent);
+      const { findings, inconclusive } = await run(h);
+      expect(inconclusive).toEqual([]);
+      expect(findings.map((f) => f.key)).toEqual(["runway"]);
+    });
+
+    test("a later poll past the page bound keeps what it read, is inconclusive, and catches up on the next", async () => {
+      const h = new RecordedHorizon();
+      const check = relayerHealthCheck(CONFIG, { horizon: h.horizon, networkPassphrase: Networks.TESTNET }, SPV_ID);
+      expect((await run(h, { check })).inconclusive).toEqual([]);
+      h.txs = [...spam(MAX_PAGES * 200 + 1), ...h.txs];
+      const flooded = await run(h, { check });
+      expect(flooded.findings).toEqual([]);
+      expect(flooded.inconclusive).toEqual(["more relayer account transactions than one poll reads: catching up"]);
+      // A failed call made after the flood is read once the poll catches up.
+      const failed = { ...copy(recorded._embedded.records[0]!), paging_token: String(newestToken + 99_999n), successful: false };
+      h.txs = [failed, failed, failed].map((t, i) => ({ ...t, paging_token: String(newestToken + 99_999n - BigInt(i)) })).concat(h.txs);
+      const caughtUp = await run(h, { check });
+      expect(caughtUp.inconclusive).toEqual([]);
+      expect(caughtUp.findings.map((f) => f.key)).toEqual(["submit-failures"]);
+    });
   });
 
   test("a relayer account that no longer exists pages", async () => {
@@ -301,6 +376,7 @@ describe("submitterTx", () => {
     successful: over.successful ?? true,
     feeChargedStroops: 300n,
     feeAccount: over.feeAccount ?? relayer,
+    sourceAccount: relayer,
     envelopeXdr,
   });
 
