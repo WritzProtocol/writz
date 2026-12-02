@@ -359,6 +359,15 @@ const RULES: Rule[] = [
     }),
   },
   {
+    match: /^InvalidBorrowAmount$/,
+    contract: "writz-lend",
+    build: () => ({
+      headline: "Enter an amount above zero to borrow.",
+      safety: "No USDC moved.",
+      action: "Enter the amount you want to borrow and try again.",
+    }),
+  },
+  {
     match: /^NotPositionOwner$/,
     contract: "writz-lend",
     build: () => ({

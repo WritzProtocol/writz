@@ -432,6 +432,8 @@ impl WritzLendContract {
     /// `max_tip_age_secs`. Otherwise it fails with `TimelockTooSoon`, or with
     /// `StaleBitcoinTip` when the tip is missing or too old. This keeps the
     /// borrower's unilateral exit at least the margin away from any loan.
+    ///
+    /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`.
     pub fn borrow(
         env: Env,
         borrower: Address,
@@ -439,6 +441,9 @@ impl WritzLendContract {
         usdc_amount: i128,
     ) -> Result<(), WritzLendError> {
         borrower.require_auth();
+        if usdc_amount <= 0 {
+            return Err(WritzLendError::InvalidBorrowAmount);
+        }
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         if config.paused {
             return Err(WritzLendError::Paused);
