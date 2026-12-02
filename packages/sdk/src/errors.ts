@@ -113,6 +113,7 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = {
   33: "InvalidTimelockParams",
   34: "InvalidRepayAmount",
   35: "NotPositionOwner",
+  36: "InvalidBorrowAmount",
 };
 
 export type ContractName = "bitcoin-spv" | "writz-lend";

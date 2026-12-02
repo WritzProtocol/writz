@@ -205,7 +205,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 
 ### `borrow`
 
-Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs` (6 hours by default); else `TimelockTooSoon`, or `StaleBitcoinTip` when the tip is missing or too old.
+Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs` (6 hours by default); else `TimelockTooSoon`, or `StaleBitcoinTip` when the tip is missing or too old. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`.
 
 ```rust
 pub fn borrow(borrower: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<(), WritzLendError>
@@ -518,3 +518,4 @@ Topic fields are in **bold**.
 | 33 | `InvalidTimelockParams` | A `set_borrow_timelock_margin` or `set_max_tip_age` value is outside its allowed range. |
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
+| 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |

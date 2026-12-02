@@ -44,4 +44,5 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = Object.freeze
   33: "InvalidTimelockParams",
   34: "InvalidRepayAmount",
   35: "NotPositionOwner",
+  36: "InvalidBorrowAmount",
 });

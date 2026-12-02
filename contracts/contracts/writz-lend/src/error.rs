@@ -98,4 +98,6 @@ pub enum WritzLendError {
     /// A zero-amount `repay`, which closes a position that owes nothing, was
     /// called by an account other than the position's depositor.
     NotPositionOwner = 35,
+    /// The `borrow` amount is zero or negative.
+    InvalidBorrowAmount = 36,
 }

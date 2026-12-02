@@ -1055,6 +1055,40 @@ fn borrow_within_ratio_succeeds() {
 }
 
 #[test]
+fn zero_or_negative_borrow_is_rejected() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let token = TokenClient::new(&s.env, &s.usdc);
+    let balance = token.balance(&s.depositor);
+    for amount in [0_i128, -1_i128, -1_000_000_i128, i128::MIN] {
+        let r = s.client.try_borrow(&s.depositor, &txid, &amount);
+        assert_eq!(r, Err(Ok(WritzLendError::InvalidBorrowAmount)));
+    }
+    let pos: Position = s.client.get_position(&txid).unwrap();
+    assert_eq!(pos.usdc_debt, 0);
+    assert_eq!(s.client.get_protocol_state().total_borrowed, 0);
+    assert_eq!(token.balance(&s.depositor), balance);
+}
+
+#[test]
+fn zero_or_negative_borrow_on_an_indebted_position_is_rejected() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let debt = 1_000_000_000_i128;
+    s.client.borrow(&s.depositor, &txid, &debt);
+    let token = TokenClient::new(&s.env, &s.usdc);
+    let balance = token.balance(&s.depositor);
+    for amount in [0_i128, -1_i128, -500_000_000_i128, i128::MIN] {
+        let r = s.client.try_borrow(&s.depositor, &txid, &amount);
+        assert_eq!(r, Err(Ok(WritzLendError::InvalidBorrowAmount)));
+    }
+    let pos: Position = s.client.get_position(&txid).unwrap();
+    assert_eq!(pos.usdc_debt, debt);
+    assert_eq!(s.client.get_protocol_state().total_borrowed, debt);
+    assert_eq!(token.balance(&s.depositor), balance);
+}
+
+#[test]
 fn borrow_transfers_usdc_to_borrower() {
     let s = setup();
     let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
