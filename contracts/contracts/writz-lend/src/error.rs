@@ -107,4 +107,8 @@ pub enum WritzLendError {
     /// release already stored for the position. A stored release is never
     /// replaced; publishing the same bytes again succeeds.
     ReleaseAlreadyPublished = 81,
+    /// `borrow` was refused because the `bitcoin-spv` tip last changed more
+    /// than `max_tip_age_secs` of ledger time ago: the light client has
+    /// stopped receiving headers, whatever time its tip header claims.
+    BitcoinTipNotUpdated = 82,
 }

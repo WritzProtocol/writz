@@ -122,6 +122,7 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = {
   36: "InvalidBorrowAmount",
   80: "PositionNotClosed",
   81: "ReleaseAlreadyPublished",
+  82: "BitcoinTipNotUpdated",
 };
 
 export type ContractName = "bitcoin-spv" | "writz-lend";

@@ -2641,3 +2641,175 @@ fn block_depth_call_resources() {
     let r = report("verify_transaction, depth recorded");
     assert_eq!(r.write_entries, 0);
 }
+
+// ── Tip freshness and configuration events ───────────────────────────────────
+
+/// The last event the light client published. The test environment keeps
+/// only the events of the most recent invocation, so read it right after.
+fn last_spv_event(env: &Env, spv: &Address) -> soroban_sdk::xdr::ContractEvent {
+    use soroban_sdk::testutils::Events as _;
+    env.events().all().filter_by_contract(spv).events().last().unwrap().clone()
+}
+
+#[test]
+fn tip_status_is_none_before_the_checkpoint() {
+    let env = Env::default();
+    let (client, _) = new_client(&env);
+    assert_eq!(client.get_tip_status(), None);
+}
+
+/// `updated_at` is the ledger time of the last tip change, and the header
+/// time is the tip header's own timestamp.
+#[test]
+fn tip_status_reports_both_clocks() {
+    let env = Env::default();
+    let light = new_light(&env);
+    let cp = BytesN::<32>::from_array(&env, &CP_HASH);
+    assert_eq!(
+        light.client.get_tip_status(),
+        Some(crate::TipStatus { height: CP_HEIGHT, hash: cp, header_time: T0, updated_at: LEDGER_NOW })
+    );
+
+    env.ledger().set_timestamp(LEDGER_NOW + 600);
+    let chain = mine_chain(&env, &CP_HASH, &roots_tagged(0xa0, 3), T0 + 1);
+    light.client.submit_headers(&to_sdk_headers(&env, &chain));
+    assert_eq!(
+        light.client.get_tip_status(),
+        Some(crate::TipStatus {
+            height: CP_HEIGHT + 3,
+            hash: hash_header(&env, &chain[2]),
+            header_time: T0 + 3,
+            updated_at: LEDGER_NOW + 600,
+        })
+    );
+}
+
+/// Only a change of the tip moves `updated_at`: headers already stored, or a
+/// fork with no more work than the tip, leave it where it was; a heavier
+/// fork moves it.
+#[test]
+fn tip_update_time_moves_only_when_the_tip_changes() {
+    let env = Env::default();
+    let light = new_light(&env);
+    let a = mine_chain(&env, &CP_HASH, &roots_tagged(0xa0, 2), T0 + 1);
+    light.client.submit_headers(&to_sdk_headers(&env, &a));
+    let updated_at = |l: &Light<'_>| l.client.get_tip_status().unwrap().updated_at;
+    assert_eq!(updated_at(&light), LEDGER_NOW);
+
+    env.ledger().set_timestamp(LEDGER_NOW + 100);
+    light.client.submit_headers(&to_sdk_headers(&env, &a));
+    let b = mine_chain(&env, &CP_HASH, &roots_tagged(0xb0, 3), T0 + 100);
+    light.client.submit_headers(&to_sdk_headers(&env, &b[..2]));
+    assert_eq!(light.client.get_best_tip().unwrap().hash, hash_header(&env, &a[1]));
+    assert_eq!(updated_at(&light), LEDGER_NOW);
+
+    env.ledger().set_timestamp(LEDGER_NOW + 200);
+    light.client.submit_headers(&to_sdk_headers(&env, &b[2..]));
+    assert_eq!(light.client.get_best_tip().unwrap().hash, hash_header(&env, &b[2]));
+    assert_eq!(updated_at(&light), LEDGER_NOW + 200);
+}
+
+/// A chain switch too long for one call names its new tip at once, so
+/// `updated_at` moves then; finishing the index rewrite does not move it
+/// again, and a heavier tip adopted once the switch completes does.
+#[test]
+fn tip_update_time_follows_a_pending_reorg() {
+    let env = Env::default();
+    let light = new_light(&env);
+    let a = mine_chain(&env, &CP_HASH, &roots_tagged(0xa0, 60), T0 + 1);
+    for c in a.chunks(16) {
+        light.client.submit_headers(&to_sdk_headers(&env, c));
+    }
+    let b = mine_chain(&env, &CP_HASH, &roots_tagged(0xb0, 80), T0 + 10_000);
+    for c in b[..48].chunks(16) {
+        light.client.submit_headers(&to_sdk_headers(&env, c));
+    }
+    env.ledger().set_timestamp(LEDGER_NOW + 100);
+    light.client.submit_headers(&to_sdk_headers(&env, &b[48..64]));
+    assert!(light.client.get_pending_reorg().is_some());
+    assert_eq!(light.client.get_tip_status().unwrap().updated_at, LEDGER_NOW + 100);
+
+    env.ledger().set_timestamp(LEDGER_NOW + 200);
+    light.client.continue_reorg();
+    assert_eq!(light.client.get_tip_status().unwrap().updated_at, LEDGER_NOW + 100);
+
+    // A heavier tip arrives while the switch is pending, and is adopted
+    // when it completes.
+    light.client.submit_headers(&to_sdk_headers(&env, &b[64..80]));
+    assert_eq!(light.client.get_tip_status().unwrap().updated_at, LEDGER_NOW + 100);
+    env.ledger().set_timestamp(LEDGER_NOW + 300);
+    finish_reorg(&light);
+    let status = light.client.get_tip_status().unwrap();
+    assert_eq!(status.hash, hash_header(&env, &b[79]));
+    assert_eq!(status.updated_at, LEDGER_NOW + 300);
+}
+
+/// A contract that reads the tip the way the lending contract deployed
+/// before `get_tip_status` existed does: `get_best_tip` decoded as the
+/// three-field `BestTip`, then `get_header` for the tip's time.
+#[soroban_sdk::contract]
+struct BestTipReader;
+
+#[soroban_sdk::contractimpl]
+impl BestTipReader {
+    pub fn tip_height_and_time(env: Env, spv: Address) -> Option<(u32, u32)> {
+        use soroban_sdk::{IntoVal as _, Symbol};
+        let tip: Option<spv_types::BestTip> =
+            env.invoke_contract(&spv, &Symbol::new(&env, "get_best_tip"), Vec::new(&env));
+        let tip = tip?;
+        let header: Option<HeaderEntry> =
+            env.invoke_contract(&spv, &Symbol::new(&env, "get_header"), (tip.hash,).into_val(&env));
+        Some((tip.height, header?.time))
+    }
+}
+
+/// The best-tip entry now carries `updated_at`, and a consumer that decodes
+/// `get_best_tip` as the three-field `BestTip` keeps working.
+#[test]
+fn a_best_tip_reader_still_decodes_the_tip() {
+    let env = Env::default();
+    let light = new_light(&env);
+    let reader = BestTipReaderClient::new(&env, &env.register(BestTipReader, ()));
+    assert_eq!(reader.tip_height_and_time(&light.client.address), Some((CP_HEIGHT, T0)));
+
+    let chain = mine_chain(&env, &CP_HASH, &roots_tagged(0xa0, 2), T0 + 1);
+    light.client.submit_headers(&to_sdk_headers(&env, &chain));
+    assert_eq!(reader.tip_height_and_time(&light.client.address), Some((CP_HEIGHT + 2, T0 + 2)));
+}
+
+#[test]
+fn set_submitter_emits_submitter_set() {
+    use soroban_sdk::Event as _;
+    let env = Env::default();
+    let light = new_light(&env);
+    let submitter = Address::generate(&env);
+    for value in [Some(submitter), None] {
+        light.client.set_submitter(&light.admin, &value);
+        let expected = crate::SubmitterSetEvent { admin: light.admin.clone(), submitter: value };
+        assert_eq!(last_spv_event(&env, &light.client.address), expected.to_xdr(&env, &light.client.address));
+    }
+}
+
+#[test]
+fn set_consumer_emits_consumer_set() {
+    use soroban_sdk::Event as _;
+    let env = Env::default();
+    let light = new_light(&env);
+    let consumer = Address::generate(&env);
+    for allowed in [true, false] {
+        light.client.set_consumer(&light.admin, &consumer, &allowed);
+        let expected = crate::ConsumerSetEvent { admin: light.admin.clone(), consumer: consumer.clone(), allowed };
+        assert_eq!(last_spv_event(&env, &light.client.address), expected.to_xdr(&env, &light.client.address));
+    }
+}
+
+#[test]
+fn set_admin_emits_admin_set() {
+    use soroban_sdk::Event as _;
+    let env = Env::default();
+    let light = new_light(&env);
+    let new_admin = Address::generate(&env);
+    light.client.set_admin(&light.admin, &new_admin);
+    let expected = crate::AdminSetEvent { admin: light.admin.clone(), new_admin };
+    assert_eq!(last_spv_event(&env, &light.client.address), expected.to_xdr(&env, &light.client.address));
+}

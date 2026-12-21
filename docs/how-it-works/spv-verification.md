@@ -170,7 +170,7 @@ The SPV contract's tests cover:
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
 - Confirmation depth, blocks at or before the checkpoint, and the consumed-deposit registry
 
-All 114 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
+All 122 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
 
 ---
 

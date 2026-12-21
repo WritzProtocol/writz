@@ -315,7 +315,7 @@ const RULES: Rule[] = [
     }),
   },
   {
-    match: /^StaleBitcoinTip$/,
+    match: /^(StaleBitcoinTip|BitcoinTipNotUpdated)$/,
     contract: "writz-lend",
     build: () => ({
       headline: "Writz can't confirm the latest Bitcoin block right now.",

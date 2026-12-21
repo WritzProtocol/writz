@@ -47,4 +47,5 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = Object.freeze
   36: "InvalidBorrowAmount",
   80: "PositionNotClosed",
   81: "ReleaseAlreadyPublished",
+  82: "BitcoinTipNotUpdated",
 });

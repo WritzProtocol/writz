@@ -56,6 +56,20 @@ pub struct BestTip {
     pub chainwork: U256,
 }
 
+/// How fresh the light client's tip is, by both clocks.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TipStatus {
+    pub height: u32,
+    pub hash: BytesN<32>,
+    /// Timestamp in the tip's Bitcoin header, set by its miner: it can be up
+    /// to two hours ahead of the ledger time.
+    pub header_time: u32,
+    /// Ledger timestamp of the last change of the tip. A tip that has not
+    /// changed for long means the light client stopped receiving headers.
+    pub updated_at: u64,
+}
+
 /// A stored block header, keyed by its block hash.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +209,11 @@ pub trait BitcoinSpvInterface {
 
     /// The tip of the most-work chain, or `None` before the checkpoint is set.
     fn get_best_tip(env: Env) -> Option<BestTip>;
+
+    /// The tip's height and hash, its header time and the ledger time it
+    /// last changed, or `None` before the checkpoint is set. Check both
+    /// times before measuring anything against the tip.
+    fn get_tip_status(env: Env) -> Option<TipStatus>;
 
     /// The stored header for `block_hash`, if any.
     fn get_header(env: Env, block_hash: BytesN<32>) -> Option<HeaderEntry>;

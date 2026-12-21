@@ -67,6 +67,7 @@ fn verify_transaction(block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_
                       raw_tx: Bytes, min_confirmations: u32) -> Result<SpvVerificationResult, SPVError>;
 
 fn get_best_tip() -> Option<BestTip>;                       // { hash: BytesN<32>, height: u32, chainwork: U256 }
+fn get_tip_status() -> Option<TipStatus>;                   // { height: u32, hash: BytesN<32>, header_time: u32, updated_at: u64 }
 fn get_header(block_hash: BytesN<32>) -> Option<HeaderEntry>;
     // { prev: BytesN<32>, merkle_root: BytesN<32>, height: u32, bits: u32, time: u32, period_start_time: u32, chainwork: U256 }
 fn get_canonical_hash(height: u32) -> Option<BytesN<32>>;

@@ -87,7 +87,7 @@ Positions, amounts and collateral are public on chain, as in any open lending ma
 
 ### Time ordering
 
-Every loan has a maturity in Bitcoin blocks, set well before the vault's timelock H. A borrow is refused unless H is at least 4,320 blocks above the light client's tip, liquidation is refused within 288 blocks of H, and borrows and liquidations fail when the light client's tip is older than six hours. An unpaid loan therefore becomes liquidatable at maturity, long before the borrower can reclaim the Bitcoin alone. The timelock margins and the tip-age check are live on testnet; maturity is designed.
+Every loan has a maturity in Bitcoin blocks, set well before the vault's timelock H. A borrow is refused unless H is at least 4,320 blocks above the light client's tip, liquidation is refused within 288 blocks of H, and borrows and liquidations fail when the light client's tip header is older than six hours; borrows also fail when the tip has not changed for six hours of ledger time. An unpaid loan therefore becomes liquidatable at maturity, long before the borrower can reclaim the Bitcoin alone. The timelock margins and the header-age check are live on testnet; the testnet instances deployed on 2026-11-19 predate the ledger-time check, and maturity is designed.
 
 ### Price oracles
 

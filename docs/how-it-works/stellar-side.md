@@ -183,6 +183,9 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `oracle_set` | writz-lend | Admin changed the oracle address |
 | `entry_ttl_set` | writz-lend | Admin changed `entry_ttl_ledgers` |
 | `ttls_set` | bitcoin-spv | Admin changed the header and consumed-marker windows |
+| `submitter_set` | bitcoin-spv | Admin restricted header submission to an address, or reopened it to everyone |
+| `consumer_set` | bitcoin-spv | Admin registered or removed a lending contract allowed to consume deposit txids |
+| `admin_set` | bitcoin-spv | Admin handed the role to a new address |
 
 `supply`/`withdraw` carry `supplier`, `usdc_amount`, the `scaled_amount` minted or burned, the `supply_index` it was scaled at and the resulting `total_supply_assets` - enough to enumerate every lender and rebuild each scaled balance from events alone, the same way `deposit` events let you enumerate borrowers (see the [Contract migration runbook](/architecture/contract-migration-runbook)).
 
