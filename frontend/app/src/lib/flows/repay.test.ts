@@ -3,8 +3,14 @@ import type { ChainPosition } from "@/lib/contracts/writzLend";
 import type { Position } from "@/lib/position";
 import { parseUsdcAmount, toExactFieldValue, toFieldValue } from "@/lib/loan/model";
 
+// mock.module replaces a module for the whole test process, so each mock keeps
+// the real exports: test files that run later import other names from them.
+const realWritzLend = { ...(await import("@/lib/contracts/writzLend")) };
+const realPositionTx = { ...(await import("./positionTx")) };
+
 const repayCalls: bigint[] = [];
 mock.module("@/lib/contracts/writzLend", () => ({
+  ...realWritzLend,
   internalTxid: (hex: string) => Buffer.from(hex, "hex").reverse(),
   readPosition: async () => null,
   writzLendClient: () => ({
@@ -16,6 +22,7 @@ mock.module("@/lib/contracts/writzLend", () => ({
 }));
 let ledger = 100;
 mock.module("./positionTx", () => ({
+  ...realPositionTx,
   submitPositionTx: async () => ({ hash: `h${++ledger}`, ledger }),
 }));
 const { repay, repayPlan } = await import("./repay");

@@ -1,3 +1,5 @@
+import { env } from "@/config/env";
+import { getBtcPrice } from "../btcPrice";
 import { APP_ROUTE } from "../constants";
 import { BorrowCalculator } from "./BorrowCalculator";
 import * as l from "../styles";
@@ -8,7 +10,8 @@ const FACTS = [
   { k: "Your way out", v: "If Writz stops, you reclaim your BTC after the timelock." },
 ];
 
-export function Hero() {
+export async function Hero() {
+  const price = await getBtcPrice(env.stellarMainnetRpcUrl);
   return (
     <>
       <section className={l.hero} aria-labelledby="hero-h">
@@ -37,7 +40,7 @@ export function Hero() {
             <p className={l.heroNote}>Testnet only: test BTC and test USDC, no real funds.</p>
           </div>
           <div className={l.heroVis}>
-            <BorrowCalculator />
+            <BorrowCalculator price={price} />
           </div>
         </div>
       </section>
