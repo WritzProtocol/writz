@@ -32,6 +32,13 @@ export interface Finding {
   values: Record<string, unknown>;
   /** Labels of the sources the values came from. */
   sources: string[];
+  /**
+   * A one-off event (a reorg, a configuration change) rather than a
+   * condition that holds until it clears. It is alerted once, retried until
+   * delivered, never reminded and never resolved: once delivered, it is
+   * closed silently when a run no longer reports it.
+   */
+  notice?: true;
 }
 
 export interface BitcoinReads {

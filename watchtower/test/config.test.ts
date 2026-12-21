@@ -86,6 +86,11 @@ describe("loadConfig", () => {
       tipLag: { warning: { blocks: 2, minutes: 30 }, page: { blocks: 3, minutes: 60 }, critical: { blocks: 6, minutes: 120 } },
       canonicalHeights: 12,
       canonicalCriticalDepth: 3,
+      sourceToleranceBlocks: 2,
+      workHeadersPerPoll: 50,
+      reorgHeights: 12,
+      reorgPageDepth: 3,
+      reorgCriticalDepth: 6,
     });
   });
 
@@ -95,6 +100,8 @@ describe("loadConfig", () => {
     expect(c.tipLag.warning.minutes).toBe(20);
     expect(c.canonicalHeights).toBe(20);
     expect(c.canonicalCriticalDepth).toBe(4);
+    const d = load({ WATCHTOWER_W4_TOLERANCE_BLOCKS: "3", WATCHTOWER_W5_HEADERS_PER_POLL: "10", WATCHTOWER_W6_HEIGHTS: "20", WATCHTOWER_W6_PAGE_DEPTH: "2", WATCHTOWER_W6_CRITICAL_DEPTH: "8" }).chain;
+    expect([d.sourceToleranceBlocks, d.workHeadersPerPoll, d.reorgHeights, d.reorgPageDepth, d.reorgCriticalDepth]).toEqual([3, 10, 20, 2, 8]);
   });
 
   test.each([
@@ -103,6 +110,11 @@ describe("loadConfig", () => {
     [{ WATCHTOWER_W2_PAGE_BLOCKS: "0" }, /WATCHTOWER_W2_PAGE_BLOCKS must be a whole number of at least 1/],
     [{ WATCHTOWER_W3_HEIGHTS: "101" }, /at most 100/],
     [{ WATCHTOWER_W3_CRITICAL_DEPTH: "13" }, /must not exceed WATCHTOWER_W3_HEIGHTS/],
+    [{ WATCHTOWER_W4_TOLERANCE_BLOCKS: "0" }, /WATCHTOWER_W4_TOLERANCE_BLOCKS must be a whole number of at least 1/],
+    [{ WATCHTOWER_W5_HEADERS_PER_POLL: "1001" }, /at most 1000/],
+    [{ WATCHTOWER_W6_HEIGHTS: "101" }, /at most 100/],
+    [{ WATCHTOWER_W6_PAGE_DEPTH: "7" }, /WATCHTOWER_W6_PAGE_DEPTH must not exceed WATCHTOWER_W6_CRITICAL_DEPTH/],
+    [{ WATCHTOWER_W6_CRITICAL_DEPTH: "13" }, /must not exceed WATCHTOWER_W6_HEIGHTS/],
   ])("refuses chain thresholds %p", (env, error) => {
     expect(() => load(env)).toThrow(error);
   });

@@ -21,6 +21,16 @@ export interface ChainCheckConfig {
   canonicalHeights: number;
   /** W3: a mismatch at this depth or deeper (the tip is depth 1) is critical; shallower ones are a warning. */
   canonicalCriticalDepth: number;
+  /** W4: a source disagreeing with the others this many blocks below their tip, or deeper, is an outlier. */
+  sourceToleranceBlocks: number;
+  /** W5: contract headers walked and checked per poll at most; a longer backlog continues on the next polls. */
+  workHeadersPerPoll: number;
+  /** W6: how many heights, the contract tip and those below it, are kept and compared between polls. */
+  reorgHeights: number;
+  /** W6: a reorg this deep or deeper is a page; shallower ones are info. */
+  reorgPageDepth: number;
+  /** W6: a reorg this deep or deeper is critical. */
+  reorgCriticalDepth: number;
 }
 
 export interface RelayerCheckConfig {
@@ -172,7 +182,7 @@ export function parseSources(raw: string): SourceConfig[] {
   });
 }
 
-/** W2 and W3 thresholds, with the values of the specification as defaults. */
+/** W2 to W6 thresholds, with the values of the specification as defaults. */
 export function loadChainChecks(env: Env): ChainCheckConfig {
   const tier = (name: string, blocks: number, minutes: number): LagTier => ({
     blocks: positiveInt(env, `WATCHTOWER_W2_${name}_BLOCKS`, blocks),
@@ -188,7 +198,18 @@ export function loadChainChecks(env: Env): ChainCheckConfig {
   if (canonicalHeights > 100) throw new ConfigError(`WATCHTOWER_W3_HEIGHTS must be at most 100, got: ${canonicalHeights}`);
   const canonicalCriticalDepth = positiveInt(env, "WATCHTOWER_W3_CRITICAL_DEPTH", 3);
   if (canonicalCriticalDepth > canonicalHeights) throw new ConfigError("WATCHTOWER_W3_CRITICAL_DEPTH must not exceed WATCHTOWER_W3_HEIGHTS");
-  return { tipLag, canonicalHeights, canonicalCriticalDepth };
+  const sourceToleranceBlocks = positiveInt(env, "WATCHTOWER_W4_TOLERANCE_BLOCKS", 2);
+  if (sourceToleranceBlocks > 100) throw new ConfigError(`WATCHTOWER_W4_TOLERANCE_BLOCKS must be at most 100, got: ${sourceToleranceBlocks}`);
+  const workHeadersPerPoll = positiveInt(env, "WATCHTOWER_W5_HEADERS_PER_POLL", 50);
+  if (workHeadersPerPoll > 1_000) throw new ConfigError(`WATCHTOWER_W5_HEADERS_PER_POLL must be at most 1000, got: ${workHeadersPerPoll}`);
+  const reorgHeights = positiveInt(env, "WATCHTOWER_W6_HEIGHTS", 12);
+  if (reorgHeights > 100) throw new ConfigError(`WATCHTOWER_W6_HEIGHTS must be at most 100, got: ${reorgHeights}`);
+  const reorgPageDepth = positiveInt(env, "WATCHTOWER_W6_PAGE_DEPTH", 3);
+  const reorgCriticalDepth = positiveInt(env, "WATCHTOWER_W6_CRITICAL_DEPTH", 6);
+  if (reorgPageDepth > reorgCriticalDepth) throw new ConfigError("WATCHTOWER_W6_PAGE_DEPTH must not exceed WATCHTOWER_W6_CRITICAL_DEPTH");
+  // A reorg reaching every height kept is reported as "at least" that deep, so the window must reach critical depth.
+  if (reorgCriticalDepth > reorgHeights) throw new ConfigError("WATCHTOWER_W6_CRITICAL_DEPTH must not exceed WATCHTOWER_W6_HEIGHTS");
+  return { tipLag, canonicalHeights, canonicalCriticalDepth, sourceToleranceBlocks, workHeadersPerPoll, reorgHeights, reorgPageDepth, reorgCriticalDepth };
 }
 
 /** W7: the relayer account, where to read it, and thresholds with the values of the specification as defaults. */

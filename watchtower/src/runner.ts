@@ -65,6 +65,8 @@ export interface RunnerDeps {
  *   run does not hold the cursor; its failed run does.
  * - An alert is recorded as delivered only once the sink accepted it; an
  *   undelivered alert is retried on the next poll.
+ * - A notice (a one-off event such as a reorg) is alerted once, never
+ *   reminded and never resolved.
  */
 export class Runner {
   private readonly now: () => number;
@@ -199,6 +201,10 @@ export class Runner {
    * reminder. When `complete`, open findings absent from this run are
    * resolved: a resolution notice is sent and the finding is closed once the
    * notice is delivered.
+   *
+   * A notice (`Finding.notice`) is sent once and never reminded. Absent from
+   * a run, complete or not, it is closed silently once delivered, and sent
+   * first if it never was: it reports an event, not a condition that clears.
    */
   private async reconcile(source: FindingSource, defaultSeverity: Severity, findings: Finding[], complete: boolean, now: number): Promise<void> {
     const { store } = this.deps;
@@ -211,8 +217,9 @@ export class Runner {
       const severity = f.severity ?? defaultSeverity;
       const fp = fingerprint(severity, f.values);
       const prev = stored.get(f.key);
-      const kind = alertFor(prev, fp, now, this.opts.realertAfterMs);
-      const payload = JSON.stringify({ values: f.values, sources: f.sources }, bigintReplacer);
+      let kind: Alert["kind"] | null = alertFor(prev, fp, now, this.opts.realertAfterMs);
+      if (f.notice) kind = kind === "reminder" ? null : kind && "notice";
+      const payload = JSON.stringify({ values: f.values, sources: f.sources, ...(f.notice ? { notice: true } : {}) }, bigintReplacer);
       const record = { source, key: f.key, severity, fingerprint: fp, summary: f.summary, payload, firstSeen: prev?.firstSeen ?? now, lastSeen: now, lastAlerted: prev?.lastAlerted ?? null };
       if (kind === null) {
         store.upsertFinding(record);
@@ -224,13 +231,14 @@ export class Runner {
       else store.upsertFinding(prev ? { ...prev, lastSeen: now } : record);
     }
 
-    if (!complete) return;
     for (const [key, prev] of stored) {
       if (seen.has(key)) continue;
-      const { values, sources } = JSON.parse(prev.payload) as { values: Record<string, unknown>; sources: string[] };
+      const { values, sources, notice } = JSON.parse(prev.payload) as { values: Record<string, unknown>; sources: string[]; notice?: true };
+      if (!notice && !complete) continue;
       const delivered =
-        prev.lastAlerted === null ||
-        (await this.deliver({ kind: "resolved", source, key, severity: prev.severity, summary: prev.summary, values, sources, at: new Date(now).toISOString() }));
+        (notice === true && prev.lastAlerted !== null) ||
+        (!notice && prev.lastAlerted === null) ||
+        (await this.deliver({ kind: notice ? "notice" : "resolved", source, key, severity: prev.severity, summary: prev.summary, values, sources, at: new Date(now).toISOString() }));
       if (delivered) store.closeFinding(source, key);
     }
   }
