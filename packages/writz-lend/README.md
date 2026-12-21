@@ -18,10 +18,10 @@ scripts/writz-lend-bindings.sh           # rebuild the wasm and rewrite both fil
 scripts/writz-lend-bindings.sh --check   # fail if either file is out of date
 ```
 
-The script runs, with stellar-cli 28.1.0:
+The script runs, with stellar-cli 30.1.0:
 
 ```bash
-(cd contracts && cargo build --release --target wasm32v1-none --locked -p writz-lend)
+(cd contracts && stellar contract build --locked --package writz-lend)
 stellar contract bindings typescript \
   --wasm contracts/target/wasm32v1-none/release/writz_lend.wasm \
   --output-dir <tmp>/writz-lend --overwrite

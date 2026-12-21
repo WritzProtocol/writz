@@ -31,7 +31,8 @@
  * contract call.
  *
  * Usage:
- *   (cd contracts && cargo build --release --target wasm32v1-none --locked)
+ *   (cd contracts && stellar contract build --locked --package bitcoin-spv \
+ *     && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
  *   RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... ORACLE=C... \
  *   PROTOCOL_PUBKEY=02... \
@@ -40,7 +41,7 @@
  *     node deploy_stack.mjs [--execute]
  *
  *   # writz-lend alone, against the bitcoin-spv already deployed:
- *   (cd contracts && cargo build --release --target wasm32v1-none --locked -p writz-lend)
+ *   (cd contracts && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
  *   SPV_CONTRACT=C... RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... \
  *   ORACLE=C... PROTOCOL_PUBKEY=02... \

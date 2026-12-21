@@ -15,7 +15,7 @@
 # CI. STELLAR overrides which binary runs (default: `stellar` on PATH).
 set -euo pipefail
 
-STELLAR_CLI_VERSION="28.1.0"
+STELLAR_CLI_VERSION="30.1.0"
 STELLAR="${STELLAR:-stellar}"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,13 +32,13 @@ case "${1:-}" in
   *) echo "usage: $0 [--check]" >&2; exit 2 ;;
 esac
 
-version="$("$STELLAR" --version | head -n1 | awk '{print $2}')"
+version="$("$STELLAR" --version 2>/dev/null | head -n1 | awk '{print $2}')"
 if [ "$version" != "$STELLAR_CLI_VERSION" ]; then
   echo "error: stellar CLI $STELLAR_CLI_VERSION is required, found $version ($STELLAR)" >&2
   exit 1
 fi
 
-(cd "$root/contracts" && cargo build --release --target wasm32v1-none --locked -p writz-lend)
+(cd "$root/contracts" && "$STELLAR" contract build --locked --package writz-lend >/dev/null)
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

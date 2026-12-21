@@ -17,7 +17,7 @@ Install the following before proceeding:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup target add wasm32v1-none
 
-# Stellar CLI (CI uses 28.1.0)
+# Stellar CLI 30+ (CI uses 30.1.0), needed to build the contracts
 # macOS
 brew install stellar-cli
 # Linux
@@ -145,7 +145,7 @@ local Stellar network (`stellar/quickstart --local`). The inputs are listed in
 `scripts/deploy/.env.example`.
 
 ```bash
-(cd contracts && cargo build --release --target wasm32v1-none --locked)
+(cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend)
 cd scripts/deploy
 node deploy_stack.mjs             # validate and print the plan
 node deploy_stack.mjs --execute   # deploy
