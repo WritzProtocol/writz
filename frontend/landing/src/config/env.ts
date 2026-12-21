@@ -1,6 +1,7 @@
 /**
  * Environment access for the landing site. The landing has a single
- * deployment and no chain config, so every value has a writz.xyz default.
+ * deployment, so every value has a default. Its only chain access is a
+ * read-only oracle price over a public Stellar mainnet RPC.
  */
 
 export function readUrl(name: string, raw: string | undefined, fallback: string): string {
@@ -15,5 +16,7 @@ export function readUrl(name: string, raw: string | undefined, fallback: string)
 export const env = {
   siteUrl: readUrl("NEXT_PUBLIC_SITE_URL", process.env.NEXT_PUBLIC_SITE_URL, "https://writz.xyz"),
   appUrl: readUrl("NEXT_PUBLIC_APP_URL", process.env.NEXT_PUBLIC_APP_URL, "https://testnet.writz.xyz"),
+  /** Server only: the Soroban RPC the borrow calculator reads the BTC price through. */
+  stellarMainnetRpcUrl: readUrl("STELLAR_MAINNET_RPC_URL", process.env.STELLAR_MAINNET_RPC_URL, "https://mainnet.sorobanrpc.com"),
   umamiWebsiteId: process.env.NEXT_PUBLIC_UMAMI_WEBSITE_ID ?? "",
 } as const;

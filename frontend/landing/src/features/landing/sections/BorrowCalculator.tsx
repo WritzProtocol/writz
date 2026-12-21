@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import type { BtcPrice } from "../btcPrice";
 import * as l from "../styles";
 
+/** Shown only when the oracle cannot be read, and labelled as an example. */
 const EXAMPLE_PRICE = 100_000;
 // writz-lend config: 150% minimum collateral, liquidation below 120%.
 const MIN_COLLATERAL = 1.5;
@@ -17,17 +19,20 @@ const SHARES = [
 const usdc = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
+const utcTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+
 const MIN_BTC = 0.05;
 const MAX_BTC = 2;
 
-export function BorrowCalculator() {
+export function BorrowCalculator({ price }: { price: BtcPrice | null }) {
+  const btcPrice = price?.usd ?? EXAMPLE_PRICE;
   const [btc, setBtc] = useState(0.5);
   const [ratio, setRatio] = useState(MIN_COLLATERAL);
   const radios = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const borrow = Math.floor(((btc * EXAMPLE_PRICE) / ratio) * 100) / 100;
-  const liqPrice = (EXAMPLE_PRICE * LIQUIDATION) / ratio;
-  const fall = Math.round((1 - liqPrice / EXAMPLE_PRICE) * 100);
+  const borrow = Math.floor(((btc * btcPrice) / ratio) * 100) / 100;
+  const liqPrice = (btcPrice * LIQUIDATION) / ratio;
+  const fall = Math.round((1 - liqPrice / btcPrice) * 100);
   const btcLabel = `${btc.toFixed(8)} BTC`;
 
   const onKey = (e: KeyboardEvent, i: number) => {
@@ -96,7 +101,14 @@ export function BorrowCalculator() {
         </span>
         <span>BTC can fall {fall}%</span>
       </div>
-      <p className={l.sub}>Example at {usd.format(EXAMPLE_PRICE)} per BTC. The app uses the live price.</p>
+      {price ? (
+        <p className={l.sub}>
+          At {usd.format(price.usd)} per BTC, the Reflector oracle price at{" "}
+          <time dateTime={new Date(price.timestamp * 1000).toISOString()}>{utcTime.format(price.timestamp * 1000)} UTC</time>.
+        </p>
+      ) : (
+        <p className={l.sub}>Example at {usd.format(EXAMPLE_PRICE)} per BTC. The app uses the live price.</p>
+      )}
     </form>
   );
 }

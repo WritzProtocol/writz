@@ -2,7 +2,10 @@
 
 The marketing site, the brand page and the whitepaper, served at writz.xyz.
 Next.js (App Router), React, TypeScript. It has no wallet, chain or ZK
-dependencies: the dApp lives in `../app`.
+dependencies: the dApp lives in `../app`. Its one chain read is the BTC/USD
+price in the hero's borrow calculator, taken on the server from Reflector's
+mainnet oracle over Soroban RPC every five minutes (`src/features/landing/btcPrice.ts`),
+with a labelled example price if the read fails.
 
 ## Setup
 
