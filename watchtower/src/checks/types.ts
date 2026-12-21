@@ -15,7 +15,10 @@ export type CheckId = "W1" | "W2" | "W3" | "W4" | "W5" | "W6" | "W7" | "W8" | "W
 /** Findings about the watchtower itself (blind checks, event gaps) use this id. */
 export const SELF_ID = "watchtower";
 
-export type FindingSource = CheckId | typeof SELF_ID;
+/** Findings about the guardian pause (a pause sent, a pause failing) use this id. */
+export const GUARDIAN_ID = "guardian";
+
+export type FindingSource = CheckId | typeof SELF_ID | typeof GUARDIAN_ID;
 
 export interface Finding {
   /**

@@ -6,7 +6,7 @@ import type { FindingSource, Severity } from "../checks/types.ts";
  */
 export interface Alert {
   kind: "open" | "changed" | "reminder" | "resolved" | "notice";
-  /** The check id (W1 to W11) or `watchtower` for the service itself. */
+  /** The check id (W1 to W11), `watchtower` for the service itself, or `guardian` for the guardian pause. */
   source: FindingSource;
   key: string;
   severity: Severity;

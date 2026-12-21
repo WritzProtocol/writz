@@ -230,6 +230,8 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     anomaly: loadAnomalyCheck({}),
     configChanges: loadConfigCheck({}),
     collateral: loadCollateralCheck({}),
+    guardian: { pauseMode: false, keyIgnored: false },
+    heartbeat: undefined,
     ...overrides,
   };
 }

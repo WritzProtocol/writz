@@ -1,6 +1,6 @@
 # Writz watchtower
 
-A read-only service that compares what the Bitcoin light client (`bitcoin-spv`) and `writz-lend` believe with what Bitcoin shows on several independent sources, and alerts when they differ. It holds no key, signs nothing and writes to no contract.
+A service that compares what the Bitcoin light client (`bitcoin-spv`) and `writz-lend` believe with what Bitcoin shows on several independent sources, and alerts when they differ. By default it is read-only: it holds no key, signs nothing and writes to no contract. In pause mode it also holds the `writz-lend` guardian key and uses it for one thing, calling `guardian_pause` when a critical check fires (see [Guardian pause](#guardian-pause)).
 
 This package is the service base (Bitcoin sources, quorum, configuration, startup guards, the event cursor, alerting and health) and its checks. Each check (W1 to W11) is its own module under `src/checks/`, registered in `src/checks/index.ts`. A check either reads `writz-lend` events (`readsLendEvents: true`) and runs on every poll, or reads no events and may run on an interval (`everyMs`); the runner refuses a check that asks for both.
 
@@ -10,7 +10,7 @@ The watchtower exists to catch failures of the relayer and of the verification c
 
 - It never imports from `relayer/`, `bitcoin-script/`, the `spv-types` crate, `@writz/sdk` or a Bitcoin parsing library. ESLint refuses those imports and `test/independence.test.ts` checks them again.
 - It never parses Bitcoin bytes. Every Bitcoin value comes from a source's own decoding: Esplora JSON, or Bitcoin Core's verbose RPC.
-- It reads Stellar through plain RPC reads (simulated calls, ledger entries, ledgers) and through the generated `writz-lend` bindings (`packages/writz-lend`).
+- It reads Stellar through plain RPC reads (simulated calls, ledger entries, ledgers) and through the generated `writz-lend` bindings (`packages/writz-lend`). In pause mode the same bindings build and send `guardian_pause`; nothing else is ever signed.
 - It refuses to start if one of its Bitcoin sources shares a host with a source the relayers read (`WATCHTOWER_RELAYER_SOURCES`), or with another of its own sources.
 
 ## How it decides
@@ -20,6 +20,7 @@ The watchtower exists to catch failures of the relayer and of the verification c
 - **Network.** At startup every source must show the configured network's blocks: the genesis block, and on signet block 1 as well, since every signet shares the genesis block. A source on another network stops the service. A source that cannot be reached stays unverified and never votes until it answers, and a majority must be verified to start.
 - **Contracts.** At startup the Stellar RPC must serve the configured network, `writz-lend` must answer `get_pool_totals`, and `bitcoin-spv` must have a checkpoint.
 - **Horizon.** At startup Horizon must serve the same network, and the relayer account must exist on it.
+- **Guardian.** In pause mode only, at startup the guardian key's account must be `writz-lend`'s `get_guardian`, must be neither the relayer account nor the `writz-lend` admin, and must exist on the network. Read-only mode reads nothing about the guardian.
 
 ## Checks
 
@@ -74,9 +75,26 @@ A check returns findings, each with a key, a severity (`info`, `warning`, `page`
 - A check that throws or lacks a quorum several polls in a row raises a `page` about the watchtower itself (`blind:<check>`).
 - Alerts go to a Discord or Slack compatible webhook, and always to the structured JSON log on stdout.
 
+## Guardian pause
+
+Pause mode (`WATCHTOWER_PAUSE_MODE=on`, off by default) turns the watchtower from an alarm into a circuit breaker. It holds the key of the `writz-lend` guardian, a dedicated account funded for fees only, and uses it to call `guardian_pause`, which stops new deposits, borrows and USDC supply. Repay, withdraw, liquidation and BTC release keep working, and only the admin unpauses, with `set_paused`.
+
+- **Triggers.** Any `critical` finding of W1, W2 (6 blocks or 2 hours), W3, W5, W6 (6 blocks or more), W9, W10 (its critical cap share) and W11 (spent below the time lock). A `page` finding never pauses, and neither do the watchtower's own findings: a source on another network is a misconfiguration, not a reason to stop the pool.
+- **One call per incident.** An incident is a critical finding, identified by its check, its key and when it was first seen; it is stored before anything is sent. A repeat of the finding, a reminder or a change of its values is the same incident and sends nothing. A finding that resolves and opens again is a new incident. One transaction pauses the whole pool, so the incidents of one poll share it.
+- **Before the alert.** The pause is sent as soon as the incident is recorded, before the finding's own alert and before the remaining checks run.
+- **Already paused.** The pool's `paused` flag is read from its configuration entry first: already paused, no transaction is sent. A read that fails or does not decode never blocks the pause, which is sent anyway: on a paused pool `guardian_pause` changes nothing.
+- **Alerts.** Each pause is a `critical` notice from `guardian` with the transaction hash, its stellar.expert link and the incidents it covers; a pool found already paused is a `page` notice. A pause that fails (an RPC error, a refusal, too little XLM for the fee) keeps its incidents pending, raises a `critical` `guardian pause-failed` finding, marks `/health` degraded and is retried on every poll until it is sent. Incidents survive a restart, so a restart neither pauses twice nor drops a pending pause.
+- **Turning it on.** Turning pause mode on while a `critical` finding of a trigger check is open pauses `writz-lend` on the first poll. Read the open findings in `/health` before turning it on.
+- **The key.** `WATCHTOWER_GUARDIAN_SECRET_KEY` is read from the host's secret store, removed from the process environment at once, and held in memory only; it is never logged, shown in `/health` or included in an error. The host's secret store remains the control that matters: removing the variable does not erase it from the process's original environment block.
+- **What it signs.** The key signs only a transaction from the guardian account holding exactly one call, `guardian_pause` of that account on the configured `writz-lend`. Its fee must stay within the bid `WATCHTOWER_GUARDIAN_FEE_STROOPS` (default 100,000 stroops, 0.01 XLM) plus `WATCHTOWER_GUARDIAN_MAX_RESOURCE_FEE_STROOPS` (default 10,000,000 stroops, 1 XLM) for the simulated resource fee. A faulty Stellar RPC can therefore neither have it sign anything else nor drain the account through an inflated fee; such a transaction is refused and counts as a failed pause.
+
+## Dead-man switch
+
+A silent watchtower looks the same as a healthy system. When `WATCHTOWER_HEARTBEAT_URL` is set, the watchtower pings it (GET by default, or POST) after every poll that completes. The URL belongs to a heartbeat monitor hosted on another provider than the watchtower, set to page the team after 10 minutes without a ping. A poll that fails sends no ping, so a watchtower that keeps failing goes silent too. A failed ping is logged and shown in `/health`, never stops a poll, and is reported by its HTTP status only: the URL carries the monitor's token and is never logged or shown.
+
 ## State
 
-A SQLite file keeps the `writz-lend` event cursor, the open findings, any event gaps, the deposits W9 has recorded with their verdicts and, for clean ones, their block and outputs, 8 days of borrows and deposits for W10, the headers W5 has checked with where to resume, the canonical hashes W6 last saw, and for W8 the configuration entry hashes last seen, the ledgers of configuration events and the planned changes already used, and what W11 last found for each position's collateral. The bitcoin-spv events are read in the same stream. The cursor moves only after every check that ran has processed the events, or recorded them itself (W9 and W10), so a restart neither replays alerts nor skips events. RPC scans a bounded range of ledgers per request, so an empty page is read on until the cursor reaches the latest ledger. Stellar RPC keeps events for a limited window: ledgers older than that are recorded as a gap and alerted, never skipped silently.
+A SQLite file keeps the `writz-lend` event cursor, the open findings, any event gaps, the deposits W9 has recorded with their verdicts and, for clean ones, their block and outputs, 8 days of borrows and deposits for W10, the headers W5 has checked with where to resume, the canonical hashes W6 last saw, and for W8 the configuration entry hashes last seen, the ledgers of configuration events and the planned changes already used, and what W11 last found for each position's collateral; in pause mode, also every guardian incident with its pause transaction. The bitcoin-spv events are read in the same stream. The cursor moves only after every check that ran has processed the events, or recorded them itself (W9 and W10), so a restart neither replays alerts nor skips events. RPC scans a bounded range of ledgers per request, so an empty page is read on until the cursor reaches the latest ledger. Stellar RPC keeps events for a limited window: ledgers older than that are recorded as a gap and alerted, never skipped silently.
 
 ## Own Bitcoin node
 
@@ -115,7 +133,7 @@ bun run start          # GET http://localhost:8080/health
 
 Every variable is described in [`.env.example`](.env.example). The current contract IDs are in [`contracts/deployments/testnet.md`](../contracts/deployments/testnet.md).
 
-`GET /health` returns the last run and result of every check, the status of each source by label, alert delivery and the event cursor. It answers 200 only when the status is `ok`, and 503 when it is `starting` (before the first poll), `stale` (no poll completed for three intervals) or `degraded` (the last alert delivery failed and none has succeeded since, or a check has been blind for `WATCHTOWER_BLIND_AFTER_RUNS` polls). It never shows a URL or a credential.
+`GET /health` returns the last run and result of every check, the status of each source by label, alert delivery, the event cursor, the guardian's mode (`read-only` or `pause`, with its account and last pause attempt) and the heartbeat. It answers 200 only when the status is `ok`, and 503 when it is `starting` (before the first poll), `stale` (no poll completed for three intervals) or `degraded` (the last alert delivery failed and none has succeeded since, a check has been blind for `WATCHTOWER_BLIND_AFTER_RUNS` polls, a guardian pause is failing, or the last heartbeat ping failed). It never shows a URL or a credential.
 
 ## Tests and image
 

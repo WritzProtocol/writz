@@ -1,6 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
+import { GuardianSigner } from "./guardian/signer.ts";
 import { CONFIG_EVENTS, WATCHED_CONTRACTS, type WatchedContract } from "./stellar/config-events.ts";
 
 export interface SourceConfig {
@@ -105,6 +106,27 @@ export interface ConfigCheckConfig {
   planned: PlannedChange[];
 }
 
+/**
+ * Pause mode: off by default, when the watchtower holds no key. On, it holds
+ * the guardian key and pauses writz-lend on critical findings.
+ */
+export type GuardianConfig =
+  | { pauseMode: false; /** A guardian key was set but is not used. */ keyIgnored: boolean }
+  | {
+      pauseMode: true;
+      signer: GuardianSigner;
+      /** Inclusion fee bid of `guardian_pause`, in stroops. */
+      feeStroops: number;
+      /** The most the simulated resource fee may add, in stroops: the signer refuses a costlier transaction. */
+      maxResourceFeeStroops: number;
+    };
+
+/** The dead-man switch ping. Its URL usually embeds a token: it is never logged or shown. */
+export interface HeartbeatConfig {
+  url: string;
+  method: "GET" | "POST";
+}
+
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
 
 export interface Config {
@@ -134,6 +156,8 @@ export interface Config {
   anomaly: AnomalyCheckConfig;
   configChanges: ConfigCheckConfig;
   collateral: CollateralCheckConfig;
+  guardian: GuardianConfig;
+  heartbeat: HeartbeatConfig | undefined;
 }
 
 export class ConfigError extends Error {
@@ -356,7 +380,54 @@ export function loadCollateralCheck(env: Env): CollateralCheckConfig {
   return { everyMs: minutes * 60_000, checkPerRun };
 }
 
+export const GUARDIAN_KEY_VAR = "WATCHTOWER_GUARDIAN_SECRET_KEY";
+const DEFAULT_GUARDIAN_FEE_STROOPS = 100_000;
+const MAX_GUARDIAN_FEE_STROOPS = 10_000_000;
+const DEFAULT_GUARDIAN_MAX_RESOURCE_FEE_STROOPS = 10_000_000;
+const MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS = 100_000_000;
+
+/**
+ * Pause mode and the guardian key. The key is removed from `env` as soon as
+ * it is read, in either mode, and parsed only in pause mode. No error names
+ * or echoes its value.
+ */
+export function loadGuardian(env: Env): GuardianConfig {
+  const secret = env[GUARDIAN_KEY_VAR]?.trim();
+  delete env[GUARDIAN_KEY_VAR];
+  const mode = optional(env, "WATCHTOWER_PAUSE_MODE") ?? "off";
+  if (mode !== "on" && mode !== "off") throw new ConfigError(`WATCHTOWER_PAUSE_MODE must be "on" or "off", got: ${mode}`);
+  if (mode === "off") return { pauseMode: false, keyIgnored: Boolean(secret) };
+  if (!secret) throw new ConfigError(`${GUARDIAN_KEY_VAR} is not set: pause mode needs the guardian key`);
+  const signer = GuardianSigner.fromSecret(secret);
+  if (signer === null) throw new ConfigError(`${GUARDIAN_KEY_VAR} is not a Stellar secret key (S...)`);
+  const feeStroops = positiveInt(env, "WATCHTOWER_GUARDIAN_FEE_STROOPS", DEFAULT_GUARDIAN_FEE_STROOPS, 100);
+  if (feeStroops > MAX_GUARDIAN_FEE_STROOPS) throw new ConfigError(`WATCHTOWER_GUARDIAN_FEE_STROOPS must be at most ${MAX_GUARDIAN_FEE_STROOPS}, got: ${feeStroops}`);
+  const maxResourceFeeStroops = positiveInt(env, "WATCHTOWER_GUARDIAN_MAX_RESOURCE_FEE_STROOPS", DEFAULT_GUARDIAN_MAX_RESOURCE_FEE_STROOPS, 10_000);
+  if (maxResourceFeeStroops > MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS) {
+    throw new ConfigError(`WATCHTOWER_GUARDIAN_MAX_RESOURCE_FEE_STROOPS must be at most ${MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS}, got: ${maxResourceFeeStroops}`);
+  }
+  return { pauseMode: true, signer, feeStroops, maxResourceFeeStroops };
+}
+
+/**
+ * The dead-man switch heartbeat, off when no URL is set. The URL is removed
+ * from `env` once read, as it carries the monitor's token; errors never
+ * show it.
+ */
+export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
+  const url = optional(env, "WATCHTOWER_HEARTBEAT_URL");
+  delete env.WATCHTOWER_HEARTBEAT_URL;
+  const method = (optional(env, "WATCHTOWER_HEARTBEAT_METHOD") ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "POST") throw new ConfigError(`WATCHTOWER_HEARTBEAT_METHOD must be "GET" or "POST", got: ${method}`);
+  if (url === undefined) return undefined;
+  if (httpUrl(url, "WATCHTOWER_HEARTBEAT_URL").protocol !== "https:") throw new ConfigError("WATCHTOWER_HEARTBEAT_URL must be https");
+  return { url, method };
+}
+
 export function loadConfig(env: Env): Config {
+  // First, so the key and the token leave the environment even when another value is invalid.
+  const guardian = loadGuardian(env);
+  const heartbeat = loadHeartbeat(env);
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
 
@@ -408,5 +479,7 @@ export function loadConfig(env: Env): Config {
     anomaly: loadAnomalyCheck(env),
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
+    guardian,
+    heartbeat,
   };
 }

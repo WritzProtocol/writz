@@ -8,6 +8,7 @@ import { LendEventFeed } from "../src/stellar/lend-events.ts";
 import { BitcoinCoreSource } from "../src/bitcoin/core-rpc.ts";
 import { WebhookSink } from "../src/alerts/webhook.ts";
 import type { Check, Finding } from "../src/checks/types.ts";
+import { Heartbeat } from "../src/heartbeat.ts";
 import { FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
 
 const WEBHOOK = "https://discord.com/api/webhooks/123/very-secret-token";
@@ -108,5 +109,32 @@ describe("/health", () => {
     advance(60_000);
     await runner.tick();
     expect(healthReport(deps).status).toBe(200);
+  });
+
+  test("reports read-only mode and no heartbeat by default", async () => {
+    const { runner, deps } = await setup();
+    await runner.tick();
+    const { body } = healthReport(deps);
+    expect(body.guardian).toEqual({ mode: "read-only" });
+    expect(body.heartbeat).toEqual({ configured: false, lastOkAt: null, lastError: null });
+  });
+
+  test("is 503 degraded while the dead-man switch ping fails, and never shows its URL", async () => {
+    const { runner, deps, advance } = await setup();
+    const hb = { status: 500 };
+    const heartbeat = new Heartbeat("https://hc.example/ping/very-secret-token", "GET", 100, silentLogger, (async () => new Response(null, { status: hb.status })) as unknown as typeof fetch);
+    const withHeartbeat = { ...deps, heartbeat };
+    await runner.tick();
+    await heartbeat.ping();
+    const res = handleHealth(new Request("http://localhost/health"), withHeartbeat);
+    expect(res.status).toBe(503);
+    const text = await res.text();
+    expect(text).toContain("dead-man switch heartbeat failing: heartbeat answered HTTP 500");
+    expect(text).not.toContain("very-secret-token");
+    hb.status = 200;
+    advance(60_000);
+    await runner.tick();
+    await heartbeat.ping();
+    expect(healthReport(withHeartbeat)).toMatchObject({ status: 200, body: { status: "ok", heartbeat: { configured: true, lastError: null } } });
   });
 });
