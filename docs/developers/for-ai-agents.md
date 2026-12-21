@@ -39,7 +39,7 @@ The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Any othe
 ## Packages
 
 ```text
-NPM_PACKAGE     @writz/sdk         0.1.4   source packages/sdk                         npm install @writz/sdk
+NPM_PACKAGE     @writz/sdk         0.2.0   source packages/sdk                         npm install @writz/sdk
 CRATE           writz-spv-client   0.1.1   source contracts/contracts/writz-spv-client cargo add writz-spv-client
 ```
 
