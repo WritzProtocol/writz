@@ -74,6 +74,11 @@ export const SPV_ERRORS: Readonly<Record<number, string>> = {
   28: "InvalidEntryTtl",
   29: "ReorgPending",
   30: "TimestampNotAfterMedianTimePast",
+  31: "MerkleProofTooLong",
+  32: "TxIndexOutOfRange",
+  33: "BlockDepthUnknown",
+  34: "MerkleDepthMismatch",
+  35: "CoinbaseMalformed",
 };
 
 /** Error names of `writz-lend`, by code. Codes are stable. */
