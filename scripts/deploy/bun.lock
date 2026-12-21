@@ -5,15 +5,12 @@
     "": {
       "name": "@writz/deploy",
       "dependencies": {
-        "@defindex/sdk": "^0.3.0",
         "@noble/curves": "1.9.7",
         "@stellar/stellar-sdk": "^16.0.1",
       },
     },
   },
   "packages": {
-    "@defindex/sdk": ["@defindex/sdk@0.3.0", "", { "dependencies": { "axios": "^1.10.0" } }, "sha512-44l8wHOvKiiS4oWqKJkC9SI7j/CSvphZLUA4DfjNauH2qIWLcfxovN6nFfIToSUrWw863iR2xmJn48jxG1CwDw=="],
-
     "@noble/curves": ["@noble/curves@1.9.7", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-gbKGcRUYIjA3/zCCNaWDciTMFI0dCkvou3TL8Zmy5Nc7sJ47a0jtOeZoTaMxkuqRo9cRhjOdZJXegxYE5FN/xw=="],
 
     "@noble/ed25519": ["@noble/ed25519@3.2.0", "", {}, "sha512-criDgRlnUA09hchYrTy/JUWPIEap5rZxQe6wDWzRx51oWWpDRcUpuNzlgPxDJaOK6AsW9c0wKcj3rKRv6t+bPQ=="],
