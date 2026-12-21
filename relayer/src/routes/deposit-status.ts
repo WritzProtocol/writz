@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { EsploraClient, EsploraError, isUpstreamUnavailable, type TxStatus } from "../bitcoin/esplora.js";
 import { cachedTipReader, readLightClientTipHeight } from "../bitcoin/light-client.js";
+import { BLOCK_DEPTH_RETRY_AFTER_SECONDS, defaultEnsureBlockDepth } from "../bitcoin/block-depth.js";
 import { positionExists, readMinConfirmations, type DepositRecord } from "../lend/deposit-reads.js";
 import { checkDepositSubmission, type SubmissionCheck } from "../lend/deposit-submission.js";
 import { lendRpcServer as rpcServer, positionEventIndex as depositIndex } from "../lend/from-config.js";
@@ -81,6 +82,8 @@ export interface DepositStatusRouterDeps {
   submission: (txidInternal: string, stellarTxHash: string) => Promise<SubmissionCheck>;
   /** bitcoin-spv's best-tip height; undefined when unknown. */
   lightClientTip: () => Promise<number | undefined>;
+  /** As in the proof route: records the block's tree depth (internal byte order) when missing; rejects when it could not. */
+  ensureBlockDepth: (blockHashInternal: string) => Promise<number | undefined>;
   /** Builds the deposit index ahead of the first request; see `warm` on the router. */
   warm: () => Promise<void>;
   /** Null when lending is not configured on this relayer; the route then answers 503. */
@@ -141,6 +144,7 @@ function defaultDeps(): DepositStatusRouterDeps {
     submission: (txidInternal, stellarTxHash) =>
       checkDepositSubmission(rpcServer(), contractId, txidInternal, stellarTxHash),
     lightClientTip: cachedTipReader(readLightClientTipHeight, LIGHT_CLIENT_TIP_TTL_MS),
+    ensureBlockDepth: defaultEnsureBlockDepth(),
     warm: () => (contractId ? depositIndex().refresh() : Promise.resolve()),
     notConfiguredReason: contractId ? null : "WRITZ_LEND_ID is not set on this relayer",
     rateLimit: config.depositStatusRateLimit,
@@ -154,6 +158,13 @@ class StellarTxMismatchError extends Error {
   constructor() {
     super("stellarTx is not a writz-lend deposit call for this txid");
     this.name = "StellarTxMismatchError";
+  }
+}
+
+class BlockDepthPendingError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "BlockDepthPendingError";
   }
 }
 
@@ -266,6 +277,16 @@ async function computeStatus(
     // stored in bitcoin-spv. Unknown (unset or unreadable) is treated as the
     // proof route treats it: the proof is served and the contract decides.
     proofReady = lcTip === undefined || lcTip >= blockHeight + required - 1;
+  }
+  // A deposit is only ready once bitcoin-spv has the block's tree depth, which
+  // the relayer records here when missing. Not needed once it is registered.
+  if (proofReady && !registration.registered && tx?.block_hash) {
+    const blockHashInternal = toInternalTxid(tx.block_hash);
+    try {
+      await deps.ensureBlockDepth(blockHashInternal);
+    } catch (err) {
+      throw new BlockDepthPendingError(err);
+    }
   }
 
   let stage: DepositStage;
@@ -422,6 +443,15 @@ export function createDepositStatusRouter(
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof StellarTxMismatchError) {
         res.status(400).json({ error: "stellar_tx_mismatch", message });
+        return;
+      }
+      if (err instanceof BlockDepthPendingError) {
+        res.setHeader("Retry-After", String(BLOCK_DEPTH_RETRY_AFTER_SECONDS));
+        res.status(503).json({
+          error: "block_depth_unavailable",
+          message: `${message}; retry shortly`,
+          retryAfterSeconds: BLOCK_DEPTH_RETRY_AFTER_SECONDS,
+        });
         return;
       }
       if (err instanceof StellarUnavailableError) {

@@ -193,6 +193,14 @@ export class EsploraClient {
   }
 
   /**
+   * Returns the txid (display hex) of the transaction at `index` in the block
+   * `blockHash` (display hex). Index 0 is the coinbase.
+   */
+  async getBlockTxid(blockHash: string, index: number): Promise<string> {
+    return (await this.request(`/block/${blockHash}/txid/${index}`, (r) => r.text())).trim();
+  }
+
+  /**
    * Returns the block hash (display/reversed hex) at the given block height.
    */
   async getBlockHashAtHeight(height: number): Promise<string> {

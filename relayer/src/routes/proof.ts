@@ -8,6 +8,7 @@ import {
   type SPVProofBundle,
 } from "../bitcoin/spv.js";
 import { cachedTipReader, readLightClientTipHeight } from "../bitcoin/light-client.js";
+import { BLOCK_DEPTH_RETRY_AFTER_SECONDS, defaultEnsureBlockDepth } from "../bitcoin/block-depth.js";
 import { REORG_RESUBMIT_DEPTH } from "../bitcoin/header-sync.js";
 import { TtlCache } from "../proof-cache.js";
 import { rateLimit } from "../rate-limit.js";
@@ -39,6 +40,12 @@ export interface ProofRouterDeps {
   build: (txid: string, confirmations: number) => Promise<SPVProofBundle>;
   /** bitcoin-spv's best-tip height; undefined skips the light-client check. */
   lightClientTip: () => Promise<number | undefined>;
+  /**
+   * Makes sure bitcoin-spv has recorded the tree depth of the block (hash in
+   * internal byte order), registering it when missing. Rejects when it could
+   * not; resolves to undefined when the check does not apply.
+   */
+  ensureBlockDepth: (blockHashInternal: string) => Promise<number | undefined>;
   rateLimit: number;
   rateWindowMs: number;
   cacheMaxEntries: number;
@@ -56,6 +63,7 @@ function defaultDeps(): ProofRouterDeps {
   return {
     build: (txid, confirmations) => buildSPVProof(txid, confirmations, esplora),
     lightClientTip: cachedTipReader(readLightClientTipHeight, LIGHT_CLIENT_TIP_TTL_MS),
+    ensureBlockDepth: defaultEnsureBlockDepth(),
     rateLimit: config.spvProofRateLimit,
     rateWindowMs: config.spvProofRateWindowMs,
     cacheMaxEntries: config.spvProofCacheMaxEntries,
@@ -165,7 +173,11 @@ async function computeProof(
  * optional fallback host (503 when both are unavailable), and a 409
  * `light_client_behind` when bitcoin-spv does not hold the block yet, or not
  * deep enough, which on-chain would fail with HeaderNotFound (#22) or
- * InsufficientConfirmations.
+ * InsufficientConfirmations. Before a 200 the block's tree depth is recorded
+ * in bitcoin-spv when it is not yet (`register_block_depth`, sent from the
+ * relayer account), since a proof for a block without one fails with
+ * BlockDepthUnknown (#33); a 503 `block_depth_unavailable` asks the caller to
+ * retry when that fails.
  */
 export function createProofRouter(
   overrides: Partial<ProofRouterDeps> = {},
@@ -260,6 +272,18 @@ export function createProofRouter(
           blockHeight,
           lightClientTipHeight: lcTip,
           retryAfterSeconds,
+        });
+        return;
+      }
+
+      try {
+        await deps.ensureBlockDepth(result.body["blockHash"] as string);
+      } catch (err) {
+        res.setHeader("Retry-After", String(BLOCK_DEPTH_RETRY_AFTER_SECONDS));
+        res.status(503).json({
+          error: "block_depth_unavailable",
+          message: `${err instanceof Error ? err.message : String(err)}; retry shortly`,
+          retryAfterSeconds: BLOCK_DEPTH_RETRY_AFTER_SECONDS,
         });
         return;
       }

@@ -75,9 +75,9 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install && bun run test
 ```
 
-Expected output: 434 tests pass.
+Expected output: 451 tests pass.
 
-### All together: 875 tests, all passing.
+### All together: 892 tests, all passing.
 
 ---
 

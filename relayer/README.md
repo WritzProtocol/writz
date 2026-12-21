@@ -27,10 +27,13 @@ Returns an SPV proof bundle for the given Bitcoin transaction ID.
 | `429` | `rate_limited` | Per-IP budget spent (`SPV_PROOF_RATE_LIMIT` per `SPV_PROOF_RATE_WINDOW_MS`). `retryAfterSeconds` and `Retry-After` say when to retry |
 | `502` | `upstream_error` | Unexpected Esplora answer |
 | `503` | `upstream_unavailable` | Esplora rate limited or unavailable after retries (and after the fallback host, when one is set), or its answers for this proof describe different blocks (a reorg between calls, or two hosts that disagree). `retryAfterSeconds` and `Retry-After` say when to retry |
+| `503` | `block_depth_unavailable` | The block's transaction tree depth is not recorded in `bitcoin-spv` and the relayer could not record it (see **Block tree depth**). `retryAfterSeconds` and `Retry-After` say when to retry |
 
 **Consistency.** Every part of a proof describes one block. The confirming header is fetched by the block hash in the transaction's status and must hash to it, the Merkle proof must be for that block's height, and each confirmation header must build on the one below it. Any mismatch answers `503 upstream_unavailable` and is never cached.
 
 **Caching.** Proofs are cached in memory per `txid` and `confirmations`. A proof whose block is at least 6 deep below the Bitcoin tip is kept for `SPV_PROOF_CACHE_TTL_MS` (default 1 hour); a shallower proof, and the `unconfirmed`, `tx_not_found` and `insufficient_confirmations` answers, for 15 seconds. Upstream failures are never cached. Identical requests that arrive while a proof is being built share that one build. The light-client check runs on every request, cached or not, against the `bitcoin-spv` tip read at most every 5 seconds; it is skipped when `BITCOIN_SPV_ID` is unset or the read fails.
+
+**Block tree depth.** `bitcoin-spv` accepts a Merkle proof only when its length equals the block's transaction tree depth, which it records once per block from the block's coinbase (`register_block_depth`); a proof for a block without one fails with `BlockDepthUnknown` (#33). Before answering `200`, the route reads `get_block_depth` for the proof's block and, when it is missing, fetches the coinbase from Esplora (`/block/:hash/txid/0`, its raw transaction with the witness stripped, and its Merkle branch in internal byte order) and sends `register_block_depth` from the relayer account, the same account and signer as header sync. Concurrent requests for one block share one registration, a recorded depth is remembered for the life of the process, and a registration that loses a race to another sender resolves to the depth already recorded. If the depth cannot be read or recorded the answer is `503 block_depth_unavailable`; the proof itself stays cached. The step is skipped when `BITCOIN_SPV_ID` or `RELAYER_SECRET` is unset, or when the deployed `bitcoin-spv` has no `get_block_depth`.
 
 **200 body**
 
@@ -88,7 +91,7 @@ Where a `writz-lend` deposit is, from the Bitcoin transaction to its registratio
 | `unseen` | The Esplora indexer does not know the txid: not broadcast yet, not propagated to it yet, or the wrong network |
 | `mempool` | Broadcast, not in a block. `confirmations` is 0 |
 | `confirming` | In a block, and either `confirmations < required`, or the confirmations are there but `bitcoin-spv` does not hold the confirming headers yet (`proofReady: false`; the header sync submits them every `SPV_SYNC_INTERVAL_MS`) |
-| `ready` | `GET /spv-proof/:txid?confirmations=<required>` will serve a proof that `bitcoin-spv` can verify now. Nothing on Stellar has registered the deposit yet |
+| `ready` | `GET /spv-proof/:txid?confirmations=<required>` will serve a proof that `bitcoin-spv` can verify now, and the block's tree depth is recorded (the relayer records it first when missing). Nothing on Stellar has registered the deposit yet |
 | `submitted` | Only with `stellarTx`. The deposit call succeeded and the registration read has not caught up yet (`submission.status: "success"`), or Stellar RPC does not hold the transaction yet (`"not_found"`) while it could still land: the Bitcoin transaction is in a block and less than 6 minutes passed since this relayer first saw the hash named for this txid |
 | `verified` | `writz-lend` registered the deposit. `stellarTxHash`, `ledger` and `verifiedAt` come from its `deposit` event, or from a successful `stellarTx` when the event is not indexed |
 | `failed` | Only with `stellarTx`. The deposit call is in a ledger and failed; `submission.reason` says why. Nothing was registered, and a new submission is needed |
@@ -148,6 +151,7 @@ Where a `writz-lend` deposit is, from the Bitcoin transaction to its registratio
 | `503` | `upstream_unavailable` | Esplora rate limited or unavailable, for a deposit not verified on Stellar |
 | `503` | `stellar_unavailable` | Stellar RPC could not be read, so `required`, the registration or the named `stellarTx` is not known; no stage is guessed |
 | `503` | `lending_not_configured` | `WRITZ_LEND_ID` is not set on this relayer |
+| `503` | `block_depth_unavailable` | The deposit would be `ready`, but the block's tree depth is not recorded in `bitcoin-spv` and the relayer could not record it; the same step as on `/spv-proof` |
 
 `429` and the `503` answers carry `retryAfterSeconds` and a `Retry-After` header, except `lending_not_configured`.
 

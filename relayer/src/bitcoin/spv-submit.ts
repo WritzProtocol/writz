@@ -193,7 +193,7 @@ async function isStoredInContract(displayHash: string): Promise<boolean> {
 }
 
 /** Simulates a read-only bitcoin-spv call and returns its decoded result. Throws when the read fails. */
-async function simulateRead(
+export async function simulateRead(
   method: string,
   args: import("@stellar/stellar-sdk").xdr.ScVal[] = [],
 ): Promise<unknown> {
@@ -227,7 +227,7 @@ async function submitHeadersOnChain(headersHex: string[]): Promise<void> {
 }
 
 /** Signs and sends one bitcoin-spv call with the relayer key; resolves to its decoded return value. */
-async function sendSpvCall(method: string, args: import("@stellar/stellar-sdk").xdr.ScVal[]): Promise<unknown> {
+export async function sendSpvCall(method: string, args: import("@stellar/stellar-sdk").xdr.ScVal[]): Promise<unknown> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- see top-of-file comment.
   const sdk = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
   const keypair = sdk.Keypair.fromSecret(config.relayerSecret!);
