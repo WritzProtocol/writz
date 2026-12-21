@@ -1,6 +1,6 @@
 <!--
 Title: type(scope): summary, imperative mood, no trailing period.
-  e.g. feat(relayer): add DeFindex vault event indexer
+  e.g. feat(relayer): add writz-lend event archive
 Types: feat, fix, docs, chore, refactor, test, ci
 -->
 

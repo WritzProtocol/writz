@@ -174,7 +174,7 @@ The liquidator pays the full outstanding USDC debt and receives a 10% USDC bonus
 
 ## For USDC Lenders: Earn
 
-Lending USDC on Writz means supplying the Writz Lend pool. The USDC lenders supply is what Bitcoin borrowers draw against, and the interest those borrowers pay is the lenders' yield. Nothing else is in between: no vault, no strategy, no second protocol. This is separate from the [Earn vault](/products/earn), a DeFindex vault that lends through Blend. On testnet, use the **Lend** tab at [testnet.writz.xyz](https://testnet.writz.xyz), or call the contract directly.
+Lending USDC on Writz means supplying the Writz Lend pool. The USDC lenders supply is what Bitcoin borrowers draw against, and the interest those borrowers pay is the lenders' yield. Nothing else is in between: no vault, no strategy, no second protocol. On testnet, use the **Lend** tab at [testnet.writz.xyz](https://testnet.writz.xyz), or call the contract directly.
 
 **How your balance grows**
 
