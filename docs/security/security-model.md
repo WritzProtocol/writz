@@ -91,7 +91,7 @@ The P2WSH cooperative-release path requires the protocol's co-signature; the fal
 
 ### Protocol co-signing key
 
-The relayer's repay watcher co-signs a Bitcoin release in response to a `repay_full` event recorded on Stellar, and publishes the half-signed transaction on `writz-lend` so it can be read even if Writz is down. `publish_release_psbt` accepts only the configured relayer account and requires the position to exist; it does not check that the position is closed, so the rule "release only after full repayment" is enforced by the relayer, not by the contract.
+The relayer's repay watcher co-signs a Bitcoin release in response to a `repay_full` event recorded on Stellar, and publishes the half-signed transaction on `writz-lend` so it can be read even if Writz is down. `publish_release_psbt` accepts only the configured relayer account, and in the contract code only for a position that is `Closed`, by full repayment or by the zero-debt close: an `Active` or `Liquidated` position is refused with `PositionNotClosed`. A position holds one release. Publishing the same PSBT again succeeds without a write, so a relayer retry is harmless, and a different one is refused with `ReleaseAlreadyPublished`, so a stored release is never replaced. The relayer checks the same status before it co-signs.
 
 The protocol key cannot move Bitcoin on its own: the cooperative path also requires the user's signature, and the time-lock path needs only the user's key. The planned design replaces the single protocol key with a 2-of-3 protocol side written into the P2WSH script, three keys held separately, so Bitcoin enforces the threshold natively. The signing policy, what the protocol signers can and cannot sign, will be published.
 

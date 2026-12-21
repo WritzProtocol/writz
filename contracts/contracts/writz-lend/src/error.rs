@@ -100,4 +100,11 @@ pub enum WritzLendError {
     NotPositionOwner = 35,
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
+    /// `publish_release_psbt` was called for a position that is not
+    /// `Closed`: it still owes debt, was never closed, or was liquidated.
+    PositionNotClosed = 80,
+    /// `publish_release_psbt` was called with a PSBT that differs from the
+    /// release already stored for the position. A stored release is never
+    /// replaced; publishing the same bytes again succeeds.
+    ReleaseAlreadyPublished = 81,
 }
