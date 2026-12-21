@@ -20,7 +20,7 @@ use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
 use soroban_sdk::{
     contract, contractimpl, panic_with_error, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Vec,
 };
-use spv_types::{btc_parser, key_proof, script, BestTip, HeaderEntry, SpvVerificationResult};
+use spv_types::{btc_parser, key_proof, script, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
                set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
 use types::{Config, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
@@ -47,8 +47,9 @@ pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
 /// liquidation is accepted: `liquidate` requires
 /// `H >= tip + LIQUIDATION_CUTOFF_BLOCKS`.
 pub const LIQUIDATION_CUTOFF_BLOCKS: u32 = 288;
-/// Default oldest age of the `bitcoin-spv` tip header, in seconds, that
-/// `borrow` and `liquidate` will measure a timelock against.
+/// Default oldest age, in seconds, of the `bitcoin-spv` tip that `borrow`
+/// and `liquidate` will measure a timelock against: of its header time for
+/// both, and for `borrow` also of the ledger time the tip last changed.
 pub const DEFAULT_MAX_TIP_AGE_SECS: u64 = 6 * 60 * 60;
 /// Bounds of `set_max_tip_age`: 1 to 48 hours.
 pub const MIN_MAX_TIP_AGE_SECS: u64 = 60 * 60;
@@ -428,10 +429,12 @@ impl WritzLendContract {
     /// Every borrow, including a top-up of an existing loan, also requires
     /// the position's timelock height H to be at least
     /// `borrow_timelock_margin_blocks` (4,320 by default) above the
-    /// `bitcoin-spv` tip, read from a tip header no older than
-    /// `max_tip_age_secs`. Otherwise it fails with `TimelockTooSoon`, or with
-    /// `StaleBitcoinTip` when the tip is missing or too old. This keeps the
-    /// borrower's unilateral exit at least the margin away from any loan.
+    /// `bitcoin-spv` tip, and the tip to be at most `max_tip_age_secs` old
+    /// by its header time and by the ledger time it last changed. Otherwise
+    /// it fails with `TimelockTooSoon`, `StaleBitcoinTip` (no tip, or an old
+    /// header) or `BitcoinTipNotUpdated` (no new tip for too long). This
+    /// keeps the borrower's unilateral exit at least the margin away from
+    /// any loan.
     ///
     /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`.
     pub fn borrow(
@@ -459,10 +462,13 @@ impl WritzLendContract {
         }
 
         // The borrower's unilateral exit must stay at least the margin away.
-        let tip_height = fresh_tip_height(&env, &config)?;
+        let tip = fresh_tip(&env, &config)?;
+        if env.ledger().timestamp() > tip.updated_at.saturating_add(config.max_tip_age_secs) {
+            return Err(WritzLendError::BitcoinTipNotUpdated);
+        }
         if !timelock_clears(
             pos.timelock_height,
-            tip_height,
+            tip.height,
             config.borrow_timelock_margin_blocks,
         ) {
             return Err(WritzLendError::TimelockTooSoon);
@@ -643,7 +649,7 @@ impl WritzLendContract {
         }
 
         // No liquidation once the borrower's unilateral exit is this close.
-        let tip_height = fresh_tip_height(&env, &config)?;
+        let tip_height = fresh_tip(&env, &config)?.height;
         if !timelock_clears(pos.timelock_height, tip_height, LIQUIDATION_CUTOFF_BLOCKS) {
             return Err(WritzLendError::LiquidationWindowClosed);
         }
@@ -784,8 +790,10 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Sets how old the `bitcoin-spv` tip header may be, in seconds, for
-    /// `borrow` and `liquidate` to rely on it. Admin only; 1 to 48 hours.
+    /// Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`
+    /// and `liquidate` to rely on it: its header time for both, and for
+    /// `borrow` also the ledger time it last changed. Admin only; 1 to 48
+    /// hours.
     pub fn set_max_tip_age(env: Env, caller: Address, secs: u64) -> Result<(), WritzLendError> {
         caller.require_auth();
         let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1006,8 +1014,8 @@ impl WritzLendContract {
             .borrow_timelock_margin_blocks)
     }
 
-    /// Oldest the `bitcoin-spv` tip header may be, in seconds, for `borrow`
-    /// and `liquidate` to rely on it.
+    /// Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow` and
+    /// `liquidate` to rely on it (see `set_max_tip_age`).
     pub fn get_max_tip_age(env: Env) -> Result<u64, WritzLendError> {
         Ok(get_config(&env)
             .ok_or(WritzLendError::NotInitialized)?
@@ -1122,27 +1130,22 @@ impl WritzLendContract {
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-/// Height of the `bitcoin-spv` best tip, if its header is recent enough to
-/// measure a timelock against. Fails closed: no tip, a tip whose header is
-/// not stored, or a header time more than `max_tip_age_secs` behind the
-/// ledger time is `StaleBitcoinTip`.
-fn fresh_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
-    let tip: Option<BestTip> = env.invoke_contract(
+/// The `bitcoin-spv` tip, if its header is recent enough to measure a
+/// timelock against. Fails closed: no tip, a tip whose header is not stored,
+/// or a header time more than `max_tip_age_secs` behind the ledger time is
+/// `StaleBitcoinTip`. The ledger time of the tip's last change is returned
+/// for the caller to check: `borrow` does, `liquidate` does not.
+fn fresh_tip(env: &Env, config: &Config) -> Result<TipStatus, WritzLendError> {
+    let tip: Option<TipStatus> = env.invoke_contract(
         &config.spv_contract,
-        &Symbol::new(env, "get_best_tip"),
+        &Symbol::new(env, "get_tip_status"),
         Vec::new(env),
     );
     let tip = tip.ok_or(WritzLendError::StaleBitcoinTip)?;
-    let header: Option<HeaderEntry> = env.invoke_contract(
-        &config.spv_contract,
-        &Symbol::new(env, "get_header"),
-        (tip.hash,).into_val(env),
-    );
-    let header = header.ok_or(WritzLendError::StaleBitcoinTip)?;
-    if env.ledger().timestamp() > (header.time as u64).saturating_add(config.max_tip_age_secs) {
+    if env.ledger().timestamp() > (tip.header_time as u64).saturating_add(config.max_tip_age_secs) {
         return Err(WritzLendError::StaleBitcoinTip);
     }
-    Ok(tip.height)
+    Ok(tip)
 }
 
 /// True when the timelock height lies at least `blocks` above the tip.

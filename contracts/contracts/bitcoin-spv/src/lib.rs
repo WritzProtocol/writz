@@ -14,7 +14,7 @@ mod test;
 
 pub use error::SPVError;
 pub use spv_types::SpvVerificationResult;
-pub use types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg};
+pub use types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg, TipStatus};
 
 use soroban_sdk::{
     contract, contractevent, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Vec, U256,
@@ -29,7 +29,7 @@ use crate::header::{bits_of, hash_header, merkle_root_of, prev_hash_of, time_of}
 use crate::merkle::{check_branch_bounds, verify_merkle_inclusion, MAX_MERKLE_DEPTH};
 use crate::storage::{
     get_best_tip, get_block_depth, get_canonical, get_checkpoint, get_config, get_header, get_pending_reorg,
-    has_pending_reorg, header_ttl, remove_pending_reorg, set_best_tip, set_canonical,
+    get_tip_entry, has_pending_reorg, header_ttl, remove_pending_reorg, set_best_tip, set_canonical,
     set_block_depth, set_checkpoint, set_config, set_header, set_pending_reorg,
 };
 pub use crate::storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS};
@@ -42,6 +42,33 @@ pub struct TtlsSetEvent {
     pub admin: Address,
     pub header_ttl_ledgers: u32,
     pub consumed_ttl_ledgers: u32,
+}
+
+/// Emitted when the admin restricts header submission to an address, or
+/// reopens it to everyone with `None` - see `set_submitter`.
+#[contractevent(topics = ["submitter_set"])]
+pub struct SubmitterSetEvent {
+    #[topic]
+    pub admin: Address,
+    pub submitter: Option<Address>,
+}
+
+/// Emitted when the admin registers or removes a lending contract allowed to
+/// consume deposit txids - see `set_consumer`.
+#[contractevent(topics = ["consumer_set"])]
+pub struct ConsumerSetEvent {
+    #[topic]
+    pub admin: Address,
+    pub consumer: Address,
+    pub allowed: bool,
+}
+
+/// Emitted when the admin hands the role to a new address - see `set_admin`.
+#[contractevent(topics = ["admin_set"])]
+pub struct AdminSetEvent {
+    #[topic]
+    pub admin: Address,
+    pub new_admin: Address,
 }
 
 /// Most headers one `submit_headers` call accepts.
@@ -209,7 +236,7 @@ impl BitcoinSpvContract {
     /// Registers (or removes) a lending contract allowed to consume deposit
     /// txids. Admin-only. Both lending contracts share one txid registry so
     /// the same Bitcoin output cannot back loans from both pools
-    /// (GHSA-2975-ggwh-pxw5).
+    /// (GHSA-2975-ggwh-pxw5). Emits `consumer_set`.
     pub fn set_consumer(
         env: Env,
         caller: Address,
@@ -222,6 +249,7 @@ impl BitcoinSpvContract {
             return Err(SPVError::Unauthorized);
         }
         storage::set_consumer(&env, &consumer, allowed);
+        ConsumerSetEvent { admin: caller, consumer, allowed }.publish(&env);
         Ok(())
     }
 
@@ -251,7 +279,7 @@ impl BitcoinSpvContract {
     ///
     /// Restrict it on signet: signet blocks are authenticated by a block
     /// signature this contract does not verify, so its proof-of-work alone
-    /// does not prove a header is real.
+    /// does not prove a header is real. Emits `submitter_set`.
     pub fn set_submitter(
         env: Env,
         caller: Address,
@@ -262,8 +290,9 @@ impl BitcoinSpvContract {
         if caller != config.admin {
             return Err(SPVError::Unauthorized);
         }
-        config.submitter = submitter;
+        config.submitter = submitter.clone();
         set_config(&env, &config);
+        SubmitterSetEvent { admin: caller, submitter }.publish(&env);
         Ok(())
     }
 
@@ -297,15 +326,16 @@ impl BitcoinSpvContract {
         Ok(())
     }
 
-    /// Rotates the admin address. Admin-gated.
+    /// Rotates the admin address. Admin-gated. Emits `admin_set`.
     pub fn set_admin(env: Env, caller: Address, new_admin: Address) -> Result<(), SPVError> {
         caller.require_auth();
         let mut config = get_config(&env).ok_or(SPVError::NotInitialized)?;
         if caller != config.admin {
             return Err(SPVError::Unauthorized);
         }
-        config.admin = new_admin;
+        config.admin = new_admin.clone();
         set_config(&env, &config);
+        AdminSetEvent { admin: caller, new_admin }.publish(&env);
         Ok(())
     }
 
@@ -320,6 +350,23 @@ impl BitcoinSpvContract {
     /// checkpoint is set.
     pub fn get_best_tip(env: Env) -> Option<BestTip> {
         get_best_tip(&env)
+    }
+
+    /// Returns how fresh the best tip is: its height and hash, the timestamp
+    /// in its Bitcoin header, and the ledger time the tip last changed.
+    /// `None` before the checkpoint is set, or if the tip's header is no
+    /// longer stored. A consumer that measures time against the tip should
+    /// check both clocks: the header time is set by a miner and can be up to
+    /// two hours ahead, while `updated_at` only moves when a new tip lands.
+    pub fn get_tip_status(env: Env) -> Option<TipStatus> {
+        let tip = get_tip_entry(&env)?;
+        let header = get_header(&env, &tip.hash, header_ttl(&env))?;
+        Some(TipStatus {
+            height: tip.height,
+            hash: tip.hash,
+            header_time: header.time,
+            updated_at: tip.updated_at,
+        })
     }
 
     /// Returns the stored header for `block_hash`, if any.

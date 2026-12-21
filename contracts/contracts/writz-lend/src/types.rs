@@ -179,9 +179,10 @@ pub struct Config {
     /// the position's timelock height (4,320, about 30 days, by default;
     /// never lower). Admin-mutable via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
-    /// Oldest the `bitcoin-spv` tip header may be, in seconds of ledger
-    /// time, for `borrow` and `liquidate` to measure a timelock against it
-    /// (6 hours by default). Admin-mutable via `set_max_tip_age`.
+    /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
+    /// `borrow` and `liquidate` to measure a timelock against it (6 hours by
+    /// default): its header time for both, and for `borrow` also the ledger
+    /// time it last changed. Admin-mutable via `set_max_tip_age`.
     pub max_tip_age_secs: u64,
 }
 

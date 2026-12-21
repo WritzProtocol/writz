@@ -99,6 +99,7 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | Function | Returns |
 |---|---|
 | `get_best_tip()` | `Option<BestTip>`: `hash`, `height`, `chainwork` of the most-work chain |
+| `get_tip_status()` | `Option<TipStatus>`: the tip's `height`, `hash`, `header_time` (from its Bitcoin header, which can be up to two hours ahead) and `updated_at` (ledger timestamp of its last change). Check both times before measuring anything against the tip. The testnet instances deployed on 2026-11-19 predate this. |
 | `get_header(block_hash)` | `Option<HeaderEntry>`: `prev`, `merkle_root`, `height`, `bits`, `time`, `period_start_time`, `chainwork` |
 | `get_block_depth(block_hash)` | `Option<u32>`: the block's transaction tree depth, once recorded with `register_block_depth` |
 | `get_canonical_hash(height)` | `Option<BytesN<32>>`: the most-work chain's block hash at that height (`None` above the tip, and at heights a pending chain switch has not rewritten yet) |

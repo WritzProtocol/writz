@@ -6,7 +6,7 @@ extern crate std;
 use super::*;
 use bitcoin_spv::{BitcoinSpvContract, BitcoinSpvContractClient};
 use soroban_sdk::{
-    testutils::{Address as _, BytesN as _},
+    testutils::{Address as _, BytesN as _, Ledger as _},
     Address, Env, IntoVal, TryFromVal, Val,
 };
 
@@ -73,6 +73,20 @@ fn tip_and_header_match_contract_types() {
         (tip.hash, tip.height, tip.chainwork)
     );
 
+    let status = spv_types::TipStatus {
+        height: 327_670,
+        hash: BytesN::random(&env),
+        header_time: 1_700_000_000,
+        updated_at: 1_800_000_000,
+    };
+    let ours: TipStatus = roundtrip(&env, &status);
+    assert_eq!(
+        (ours.height, ours.hash.clone(), ours.header_time, ours.updated_at),
+        (327_670, status.hash.clone(), 1_700_000_000, 1_800_000_000)
+    );
+    let back: spv_types::TipStatus = roundtrip(&env, &ours);
+    assert_eq!(back, status);
+
     let header = spv_types::HeaderEntry {
         prev: BytesN::random(&env),
         merkle_root: BytesN::random(&env),
@@ -118,9 +132,11 @@ fn client_calls_the_real_contract() {
     let spv = BitcoinSpvClient::new(&env, &id);
 
     assert_eq!(spv.get_best_tip(), None);
+    assert_eq!(spv.get_tip_status(), None);
     assert_eq!(spv.get_checkpoint(), None);
 
     let cp_hash = BytesN::<32>::random(&env);
+    env.ledger().set_timestamp(1_800_000_000);
     BitcoinSpvContractClient::new(&env, &id).set_checkpoint(
         &admin,
         &100,
@@ -135,8 +151,18 @@ fn client_calls_the_real_contract() {
         (cp.height, cp.block_hash.clone(), cp.bits),
         (100, cp_hash.clone(), EASY_BITS)
     );
+    // The contract stores the tip with the ledger time it last changed, and
+    // still returns it as this crate's three-field `BestTip`.
     let tip = spv.get_best_tip().unwrap();
-    assert_eq!((tip.hash, tip.height), (cp_hash.clone(), 100));
+    assert_eq!(
+        (tip.hash, tip.height, tip.chainwork),
+        (cp_hash.clone(), 100, U256::from_u32(&env, 0))
+    );
+    let status = spv.get_tip_status().unwrap();
+    assert_eq!(
+        (status.height, status.hash, status.header_time, status.updated_at),
+        (100, cp_hash.clone(), 1_700_000_000, 1_800_000_000)
+    );
     assert_eq!(spv.get_canonical_hash(&100), Some(cp_hash.clone()));
     assert!(spv.get_header(&cp_hash).is_some());
     assert!(!spv.is_deposit_consumed(&BytesN::random(&env)));

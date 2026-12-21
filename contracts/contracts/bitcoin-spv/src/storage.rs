@@ -1,6 +1,6 @@
 use soroban_sdk::{contracttype, BytesN, Env, IntoVal, Val};
 
-use crate::types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg};
+use crate::types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg, TipEntry};
 
 /// Storage keys - each variant maps to an isolated persistent storage entry.
 ///
@@ -13,7 +13,8 @@ pub enum DataKey {
     Config,
     /// Singleton: the admin-set trust-root checkpoint.
     Checkpoint,
-    /// Singleton: tip of the most-work chain.
+    /// Singleton: tip of the most-work chain, with the ledger time it last
+    /// changed (`TipEntry`). Written only when the tip changes.
     BestTip,
     /// Every accepted header, keyed by block hash.
     Header(BytesN<32>),
@@ -185,9 +186,10 @@ pub fn set_canonical(env: &Env, height: u32, hash: &BytesN<32>, ttl: u32) {
     touch(env, &key, ttl);
 }
 
-pub fn get_best_tip(env: &Env) -> Option<BestTip> {
+/// The stored best tip with the ledger time it last changed.
+pub fn get_tip_entry(env: &Env) -> Option<TipEntry> {
     let key = DataKey::BestTip;
-    let result: Option<BestTip> = env.storage().persistent().get(&key);
+    let result: Option<TipEntry> = env.storage().persistent().get(&key);
     if result.is_some() {
         env.storage()
             .persistent()
@@ -196,9 +198,20 @@ pub fn get_best_tip(env: &Env) -> Option<BestTip> {
     result
 }
 
+pub fn get_best_tip(env: &Env) -> Option<BestTip> {
+    get_tip_entry(env).map(|t| BestTip { hash: t.hash, height: t.height, chainwork: t.chainwork })
+}
+
+/// Stores a new best tip, stamped with the current ledger time.
 pub fn set_best_tip(env: &Env, tip: &BestTip) {
     let key = DataKey::BestTip;
-    env.storage().persistent().set(&key, tip);
+    let entry = TipEntry {
+        hash: tip.hash.clone(),
+        height: tip.height,
+        chainwork: tip.chainwork.clone(),
+        updated_at: env.ledger().timestamp(),
+    };
+    env.storage().persistent().set(&key, &entry);
     env.storage()
         .persistent()
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
@@ -251,7 +264,7 @@ pub fn refresh_ttl(env: &Env) {
     if env.storage().persistent().has(&checkpoint_key) {
         refresh(env, &checkpoint_key, PERSISTENT_BUMP);
     }
-    if let Some(tip) = env.storage().persistent().get::<_, BestTip>(&DataKey::BestTip) {
+    if let Some(tip) = env.storage().persistent().get::<_, TipEntry>(&DataKey::BestTip) {
         refresh(env, &DataKey::BestTip, PERSISTENT_BUMP);
         let header_key = DataKey::Header(tip.hash.clone());
         if env.storage().persistent().has(&header_key) {

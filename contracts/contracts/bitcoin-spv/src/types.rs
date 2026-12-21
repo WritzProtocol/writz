@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, BytesN};
+use soroban_sdk::{contracttype, Address, BytesN, U256};
 
 /// Contract configuration, set once at `initialize()`.
 #[contracttype]
@@ -70,10 +70,23 @@ pub struct PendingReorg {
     pub candidate: Option<BytesN<32>>,
 }
 
+/// The stored form of the best tip: the fields `get_best_tip` returns, plus
+/// the ledger time the tip last changed. `get_best_tip` still returns the
+/// three-field `BestTip`, so a contract that decodes that type keeps working.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct TipEntry {
+    pub hash: BytesN<32>,
+    pub height: u32,
+    pub chainwork: U256,
+    /// `env.ledger().timestamp()` when this tip was stored.
+    pub updated_at: u64,
+}
+
 // `HeaderEntry` and `BestTip` live in `spv-types` so the lending contracts can
 // read the tip with the same type this contract stores (#212). Re-exported
 // here so `crate::types::{HeaderEntry, BestTip}` keeps working.
-pub use spv_types::{BestTip, HeaderEntry};
+pub use spv_types::{BestTip, HeaderEntry, TipStatus};
 
 // `verify_transaction`'s return type, `SpvVerificationResult`, lives in the
 // shared `spv-types` crate - see that crate's doc comment for why. Re-exported

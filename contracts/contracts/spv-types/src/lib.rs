@@ -60,6 +60,21 @@ pub struct BestTip {
     pub chainwork: U256,
 }
 
+/// How fresh the best tip of `bitcoin-spv` is, by both clocks. Shared so
+/// `writz-lend` can refuse a borrow on a stale tip with the type this
+/// contract returns.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TipStatus {
+    pub height: u32,
+    pub hash: BytesN<32>,
+    /// Timestamp in the tip's Bitcoin header, set by its miner: it can be up
+    /// to two hours ahead of the ledger time.
+    pub header_time: u32,
+    /// Ledger timestamp of the last change of the tip.
+    pub updated_at: u64,
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpvVerificationResult {

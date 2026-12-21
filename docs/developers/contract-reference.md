@@ -49,7 +49,7 @@ pub fn set_checkpoint(caller: Address, height: u32, block_hash: BytesN<32>, bits
 
 ### `set_consumer`
 
-Registers (or removes) a lending contract allowed to consume deposit txids. Admin-only. Every registered consumer shares one txid registry, so the same Bitcoin output cannot back two loans, even across two `writz-lend` instances (GHSA-2975-ggwh-pxw5).
+Registers (or removes) a lending contract allowed to consume deposit txids. Admin-only. Every registered consumer shares one txid registry, so the same Bitcoin output cannot back two loans, even across two `writz-lend` instances (GHSA-2975-ggwh-pxw5). Emits `consumer_set` with the caller, the consumer and `allowed`.
 
 ```rust
 pub fn set_consumer(caller: Address, consumer: Address, allowed: bool) -> Result<(), SPVError>
@@ -73,7 +73,7 @@ pub fn is_deposit_consumed(txid: BytesN<32>) -> bool
 
 ### `set_submitter`
 
-Restricts `submit_headers` to `submitter`, or reopens it to everyone with `None`. Admin-gated.
+Restricts `submit_headers` to `submitter`, or reopens it to everyone with `None`. Admin-gated. Emits `submitter_set` with the caller and the new value.
 
 ```rust
 pub fn set_submitter(caller: Address, submitter: Option<Address>) -> Result<(), SPVError>
@@ -89,7 +89,7 @@ pub fn set_ttls(caller: Address, header_ttl_ledgers: u32, consumed_ttl_ledgers: 
 
 ### `set_admin`
 
-Rotates the admin address. Admin-gated.
+Rotates the admin address. Admin-gated. Emits `admin_set` with the caller and the new admin.
 
 ```rust
 pub fn set_admin(caller: Address, new_admin: Address) -> Result<(), SPVError>
@@ -109,6 +109,14 @@ Returns the tip of the most-work chain, or `None` before the checkpoint is set.
 
 ```rust
 pub fn get_best_tip() -> Option<BestTip>
+```
+
+### `get_tip_status`
+
+Returns how fresh the best tip is: its `height` and `hash`, the `header_time` in its Bitcoin header, and `updated_at`, the ledger timestamp of the last change of the tip. `None` before the checkpoint is set. A header time is set by its miner and can be up to two hours ahead, so a consumer that measures time against the tip checks both. The testnet instances deployed on 2026-11-19 predate this.
+
+```rust
+pub fn get_tip_status() -> Option<TipStatus>
 ```
 
 ### `get_header`
@@ -221,7 +229,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 
 ### `borrow`
 
-Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs` (6 hours by default); else `TimelockTooSoon`, or `StaleBitcoinTip` when the tip is missing or too old. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`.
+Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`.
 
 ```rust
 pub fn borrow(borrower: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<(), WritzLendError>
@@ -241,7 +249,7 @@ pub fn repay(repayer: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<()
 
 ### `liquidate`
 
-Liquidate an undercollateralized position. Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a fresh tip as for `borrow`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`.
+Liquidate an undercollateralized position. Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
 ```rust
 pub fn liquidate(keeper: Address, txid: BytesN<32>) -> Result<(), WritzLendError>
@@ -289,7 +297,7 @@ pub fn set_borrow_timelock_margin(caller: Address, blocks: u32) -> Result<(), Wr
 
 ### `set_max_tip_age`
 
-Sets how old the `bitcoin-spv` tip header may be, in seconds, for `borrow` and `liquidate` to rely on it. Admin only; 1 to 48 hours, else `InvalidTimelockParams`.
+Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it: its header time for both, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48 hours, else `InvalidTimelockParams`.
 
 ```rust
 pub fn set_max_tip_age(caller: Address, secs: u64) -> Result<(), WritzLendError>
@@ -379,7 +387,7 @@ pub fn get_borrow_timelock_margin() -> Result<u32, WritzLendError>
 
 ### `get_max_tip_age`
 
-Oldest the `bitcoin-spv` tip header may be, in seconds, for `borrow` and `liquidate` to rely on it.
+Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it (see `set_max_tip_age`).
 
 ```rust
 pub fn get_max_tip_age() -> Result<u64, WritzLendError>
@@ -539,3 +547,4 @@ Topic fields are in **bold**.
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |
+| 82 | `BitcoinTipNotUpdated` | `borrow` was refused because the `bitcoin-spv` tip last changed more than `max_tip_age_secs` of ledger time ago: the light client has stopped receiving headers, whatever time its tip header claims. |

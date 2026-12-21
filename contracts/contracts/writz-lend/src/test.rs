@@ -8,7 +8,7 @@ use soroban_sdk::{
     symbol_short, Address, Bytes, BytesN, Env, Vec,
 };
 
-use spv_types::{BestTip, HeaderEntry, SpvVerificationResult};
+use spv_types::{SpvVerificationResult, TipStatus};
 
 use crate::{
     error::WritzLendError,
@@ -61,51 +61,24 @@ impl MockSpv {
     /// The shared registry is tested in bitcoin-spv; this mock only accepts the call.
     pub fn consume_deposit(_env: Env, _consumer: Address, _txid: BytesN<32>) {}
 
-    /// The best tip: `MOCK_TIP_HEIGHT` unless a test moved it with
-    /// `set_tip`, `None` after `clear_tip`.
-    pub fn get_best_tip(env: Env) -> Option<BestTip> {
-        if env
-            .storage()
-            .instance()
-            .get(&symbol_short!("no_tip"))
-            .unwrap_or(false)
-        {
+    /// The tip status: `MOCK_TIP_HEIGHT` unless a test moved it with
+    /// `set_tip`, `None` after `clear_tip`. Its header time is `hdr_age`
+    /// seconds and its last change `upd_age` seconds (both 0 by default)
+    /// before the current ledger time, so the tip stays fresh however far a
+    /// test moves the clock unless it ages one of them on purpose.
+    pub fn get_tip_status(env: Env) -> Option<TipStatus> {
+        let store = env.storage().instance();
+        if store.get(&symbol_short!("no_tip")).unwrap_or(false) {
             return None;
         }
-        let height: u32 = env
-            .storage()
-            .instance()
-            .get(&symbol_short!("tip_h"))
-            .unwrap_or(MOCK_TIP_HEIGHT);
-        Some(BestTip {
+        let now = env.ledger().timestamp();
+        let hdr_age: u64 = store.get(&symbol_short!("hdr_age")).unwrap_or(0);
+        let upd_age: u64 = store.get(&symbol_short!("upd_age")).unwrap_or(0);
+        Some(TipStatus {
+            height: store.get(&symbol_short!("tip_h")).unwrap_or(MOCK_TIP_HEIGHT),
             hash: BytesN::from_array(&env, &[0x7au8; 32]),
-            height,
-            chainwork: soroban_sdk::U256::from_u32(&env, 0),
-        })
-    }
-
-    /// The tip's header, timestamped `hdr_age` seconds (0 by default) before
-    /// the current ledger time, so the tip stays fresh however far a test
-    /// moves the clock unless it ages the header on purpose.
-    pub fn get_header(env: Env, _block_hash: BytesN<32>) -> Option<HeaderEntry> {
-        let age: u64 = env
-            .storage()
-            .instance()
-            .get(&symbol_short!("hdr_age"))
-            .unwrap_or(0);
-        let height: u32 = env
-            .storage()
-            .instance()
-            .get(&symbol_short!("tip_h"))
-            .unwrap_or(MOCK_TIP_HEIGHT);
-        Some(HeaderEntry {
-            prev: BytesN::from_array(&env, &[0u8; 32]),
-            merkle_root: BytesN::from_array(&env, &[0u8; 32]),
-            height,
-            bits: 0x1e03_77ae,
-            time: env.ledger().timestamp().saturating_sub(age) as u32,
-            period_start_time: 0,
-            chainwork: soroban_sdk::U256::from_u32(&env, 0),
+            header_time: now.saturating_sub(hdr_age) as u32,
+            updated_at: now.saturating_sub(upd_age),
         })
     }
 
@@ -125,6 +98,12 @@ impl MockSpv {
         env.storage()
             .instance()
             .set(&symbol_short!("hdr_age"), &secs);
+    }
+
+    pub fn set_upd_age(env: Env, secs: u64) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("upd_age"), &secs);
     }
 }
 
@@ -2552,7 +2531,8 @@ fn borrow_fails_closed_without_a_bitcoin_tip() {
     );
 }
 
-/// A tip header exactly `max_tip_age` old is accepted; one second older is not.
+/// A tip header exactly `max_tip_age` old is accepted; one second older is
+/// not, even though the tip changed in this very ledger.
 #[test]
 fn borrow_fails_closed_on_a_stale_bitcoin_tip() {
     let s = setup();
@@ -2565,6 +2545,78 @@ fn borrow_fails_closed_on_a_stale_bitcoin_tip() {
     );
     spv_mock(&s).set_hdr_age(&(6 * 60 * 60));
     assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+}
+
+/// A tip that last changed exactly `max_tip_age` of ledger time ago is
+/// accepted; one second more is refused with its own error, although the
+/// tip's header time is the current ledger time.
+#[test]
+fn borrow_fails_closed_when_the_tip_stops_changing() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    spv_mock(&s).set_upd_age(&(6 * 60 * 60 + 1));
+    assert_eq!(
+        try_borrow(&s, &txid, 1_000_000_000),
+        Err(WritzLendError::BitcoinTipNotUpdated)
+    );
+    spv_mock(&s).set_upd_age(&(6 * 60 * 60));
+    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+}
+
+/// The ledger-time rule follows `set_max_tip_age`.
+#[test]
+fn tip_update_age_follows_max_tip_age() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    s.client.set_max_tip_age(&s.admin, &3_600);
+    spv_mock(&s).set_upd_age(&3_601);
+    assert_eq!(
+        try_borrow(&s, &txid, 1_000_000_000),
+        Err(WritzLendError::BitcoinTipNotUpdated)
+    );
+    spv_mock(&s).set_upd_age(&3_600);
+    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+}
+
+/// A tip stale by both clocks, or missing, never stops a borrower from
+/// repaying, a lender from withdrawing or the release from being published.
+#[test]
+fn exits_succeed_on_a_stale_tip() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    spv_mock(&s).set_hdr_age(&(48 * 60 * 60));
+    spv_mock(&s).set_upd_age(&(48 * 60 * 60));
+    assert_eq!(
+        try_borrow(&s, &txid, 1),
+        Err(WritzLendError::StaleBitcoinTip)
+    );
+
+    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &txid, &debt);
+    assert_eq!(
+        s.client.get_position(&txid).unwrap().status,
+        PositionStatus::Closed
+    );
+    let psbt = Bytes::from_slice(&s.env, b"release");
+    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+
+    spv_mock(&s).clear_tip();
+    s.client.withdraw_supply(&s.supplier, &1_000_000_000_i128);
+}
+
+/// Liquidation keeps the header-time rule only: a tip that stopped changing
+/// does not block it.
+#[test]
+fn liquidation_ignores_the_tip_update_time() {
+    let s = setup();
+    let txid = undercollateralized_position(&s);
+    spv_mock(&s).set_upd_age(&(48 * 60 * 60));
+    assert_eq!(try_liquidate(&s, &txid), Ok(()));
 }
 
 /// Liquidation is accepted with exactly 288 blocks left before H.
