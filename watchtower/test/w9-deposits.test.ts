@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { Tx } from "../src/bitcoin/source.ts";
 import type { EventCheckContext, Finding } from "../src/checks/types.ts";
 import { DepositVerifier, depositCheck } from "../src/checks/w9-deposits.ts";
@@ -111,6 +114,35 @@ describe("W9 deposit re-verification", () => {
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual([]);
     expect(store.deposit(TXID)).toMatchObject({ verdict: "clean", depositor: RELAYER, closedAtMs: Date.parse(CREDIT_ISO) });
+  });
+
+  test("a clean deposit records its block and the outputs paying the position, for the checks that watch it", async () => {
+    const { check, store } = setup();
+    const tx = goodTx();
+    tx.outputs.push({ index: 2, scriptPubKey: SPK, valueSats: SATS + 1n }, { index: 3, scriptPubKey: SPK, valueSats: SATS });
+    await run(check, stellarWith(), three(tx));
+    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [1, 3] }]);
+    expect(store.depositsInBlocks([hashAt(HEIGHT, "b")])).toEqual([]);
+  });
+
+  test("a deposit found clean before blocks were recorded is verified again after a restart", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
+    const file = path.join(dir, "state.sqlite");
+    const first = new StateStore(file);
+    first.recordDeposit({ txid: TXID, eventId: "ev-old", ledger: 1, closedAtMs: Date.parse(CREDIT_ISO) });
+    first.updateDeposit({ ...first.deposit(TXID)!, verdict: "clean" });
+    first.close();
+    const store = new StateStore(file);
+    expect(store.deposit(TXID)?.verdict).toBe("pending");
+    const { check } = setup({ store });
+    await run(check, stellarWith(), three(), []);
+    expect(store.deposit(TXID)?.verdict).toBe("clean");
+    store.close();
+    // Once its block is recorded, a restart leaves it clean.
+    const again = new StateStore(file);
+    expect(again.deposit(TXID)?.verdict).toBe("clean");
+    again.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   test("a transaction the sources agree does not exist is critical, with the debt against it in the summary", async () => {

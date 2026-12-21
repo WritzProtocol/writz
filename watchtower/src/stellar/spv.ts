@@ -88,3 +88,21 @@ export async function readCanonicalHash(stellar: StellarReader, spvId: string, h
   if (raw === null || raw === undefined) return null;
   return displayHash(raw, `canonical hash at ${height}`);
 }
+
+export interface SpvHeader {
+  /** Display order. */
+  prevHash: string;
+  height: number;
+  bits: number;
+  /** Cumulative work since the checkpoint, whose own entry holds 0. */
+  chainwork: bigint;
+}
+
+/** `get_header(hash)`, or `null` when the contract holds no header with that hash. */
+export async function readHeader(stellar: StellarReader, spvId: string, hash: string): Promise<SpvHeader | null> {
+  const raw = await stellar.simulateRead(spvId, "get_header", [xdr.ScVal.scvBytes(Buffer.from(internalHash(hash)))]);
+  if (raw === null || raw === undefined) return null;
+  const h = struct(raw, "header");
+  if (typeof h.chainwork !== "bigint" || h.chainwork < 0n) throw new TypeError("header chainwork is not a U256");
+  return { prevHash: displayHash(h.prev, "header prev"), height: u32(h.height, "header height"), bits: u32(h.bits, "header bits"), chainwork: h.chainwork };
+}

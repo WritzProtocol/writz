@@ -180,6 +180,67 @@ describe("Runner alerts", () => {
   });
 });
 
+describe("Runner notices", () => {
+  const notice = (): Finding => ({ ...finding(), key: "reorg:100:abc", severity: "info", notice: true });
+
+  test("a notice is delivered once and closed silently when no longer reported", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [notice()];
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({ kind: "notice", key: "reorg:100:abc", severity: "info" });
+    check.findings = [];
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+    expect(store.openFindings("W9")).toHaveLength(0);
+  });
+
+  test("a notice reported on many polls is never reminded", async () => {
+    const { runner, sink, check, advance } = await setup();
+    check.findings = [notice()];
+    for (let i = 0; i < 5; i++) {
+      await runner.tick();
+      advance(3_600_000);
+    }
+    expect(sink.sent.map((a) => a.kind)).toEqual(["notice"]);
+  });
+
+  test("an undelivered notice is sent on a later poll even when no longer reported, then closed", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [notice()];
+    sink.failing = true;
+    await runner.tick();
+    expect(store.openFindings("W9")).toHaveLength(1);
+    check.findings = [];
+    advance(60_000);
+    await runner.tick();
+    expect(store.openFindings("W9")).toHaveLength(1);
+    sink.failing = false;
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => [a.kind, a.key])).toEqual([["notice", "reorg:100:abc"]]);
+    expect(store.openFindings("W9")).toHaveLength(0);
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent).toHaveLength(1);
+  });
+
+  test("an undelivered notice is resent even after an inconclusive run", async () => {
+    const { runner, sink, check, store, advance } = await setup();
+    check.findings = [notice()];
+    sink.failing = true;
+    await runner.tick();
+    check.findings = [];
+    check.inconclusive = "no quorum";
+    sink.failing = false;
+    advance(60_000);
+    await runner.tick();
+    expect(sink.sent.map((a) => a.kind)).toEqual(["notice"]);
+    expect(store.openFindings("W9")).toHaveLength(0);
+  });
+});
+
 describe("Runner failure semantics", () => {
   test("a check that throws does not stop the others", async () => {
     const broken = new FakeCheck();

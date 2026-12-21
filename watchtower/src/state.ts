@@ -6,8 +6,10 @@ import type { FindingSource, Severity } from "./checks/types.ts";
 /**
  * Durable state in one SQLite file: the writz-lend event cursor, recorded
  * event gaps, open findings with what was last alerted, the deposits W9
- * verifies and the recent activity W10 measures. A restart resumes from
- * here, so it neither replays alerts nor skips events.
+ * verifies with the block and outputs each was found in, the recent activity
+ * W10 measures, the headers W5 has checked and the canonical hashes W6 last
+ * saw. A restart resumes from here, so it neither replays alerts nor skips
+ * events.
  */
 
 export interface StoredCursor {
@@ -64,6 +66,23 @@ export interface DepositRecord {
   failure: string | null;
   /** When a verification of it last ran, `null` before the first. */
   lastCheckedMs: number | null;
+}
+
+/** Where W9 found a clean deposit on Bitcoin: its block, and the outputs paying the position. */
+export interface DepositBlock {
+  txid: string;
+  blockHash: string;
+  height: number;
+  /** Indexes of the outputs with exactly the position's script and amount. */
+  vouts: number[];
+}
+
+/** A header W5 has compared with the sources. */
+export interface CheckedHeader {
+  hash: string;
+  height: number;
+  /** JSON of the finding while its chainwork is wrong, `null` when it was right or could not be judged. */
+  failure: string | null;
 }
 
 /** A `borrow` or `deposit` of writz-lend, kept for W10's rolling windows. */
@@ -142,7 +161,29 @@ export class StateStore {
         name TEXT PRIMARY KEY,
         value INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS deposit_blocks (
+        txid TEXT PRIMARY KEY,
+        block_hash TEXT NOT NULL,
+        height INTEGER NOT NULL,
+        vouts TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS checked_headers (
+        hash TEXT PRIMARY KEY,
+        height INTEGER NOT NULL,
+        failure TEXT
+      );
+      CREATE TABLE IF NOT EXISTS canonical_seen (
+        height INTEGER PRIMARY KEY,
+        hash TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS text_markers (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
+    // A deposit found clean before its block was recorded is verified again,
+    // so the checks that need its block (W6) know it.
+    this.db.exec("UPDATE deposits SET verdict = 'pending' WHERE verdict = 'clean' AND txid NOT IN (SELECT txid FROM deposit_blocks)");
   }
 
   lendCursor(): StoredCursor | null {
@@ -229,6 +270,69 @@ export class StateStore {
       .query<DepositRow, [string, number]>("SELECT * FROM deposits WHERE verdict = ? ORDER BY COALESCE(last_checked_ms, -1), ledger, event_id LIMIT ?")
       .all(verdict, limit)
       .map(depositRecord);
+  }
+
+  setDepositBlock(b: DepositBlock): void {
+    this.db
+      .query("INSERT INTO deposit_blocks (txid, block_hash, height, vouts) VALUES (?, ?, ?, ?) ON CONFLICT (txid) DO UPDATE SET block_hash = excluded.block_hash, height = excluded.height, vouts = excluded.vouts")
+      .run(b.txid, b.blockHash, b.height, JSON.stringify(b.vouts));
+  }
+
+  /** Clean deposits W9 found in one of these blocks, oldest deposit first. */
+  depositsInBlocks(blockHashes: readonly string[]): DepositBlock[] {
+    if (blockHashes.length === 0) return [];
+    return this.db
+      .query<{ txid: string; block_hash: string; height: number; vouts: string }, string[]>(
+        `SELECT b.* FROM deposit_blocks b JOIN deposits d ON d.txid = b.txid WHERE b.block_hash IN (${blockHashes.map(() => "?").join(", ")}) ORDER BY d.ledger, d.event_id`,
+      )
+      .all(...blockHashes)
+      .map((r) => ({ txid: r.txid, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[] }));
+  }
+
+  /** Send deposits back to W9: their verdict is pending again until it re-verifies them. */
+  markDepositsPending(txids: readonly string[]): void {
+    const q = this.db.query("UPDATE deposits SET verdict = 'pending' WHERE txid = ?");
+    this.db.transaction(() => txids.forEach((t) => q.run(t)))();
+  }
+
+  checkedHeader(hash: string): CheckedHeader | null {
+    return this.db.query<CheckedHeader, [string]>("SELECT hash, height, failure FROM checked_headers WHERE hash = ?").get(hash);
+  }
+
+  setCheckedHeader(h: CheckedHeader): void {
+    this.db
+      .query("INSERT INTO checked_headers (hash, height, failure) VALUES (?, ?, ?) ON CONFLICT (hash) DO UPDATE SET height = excluded.height, failure = excluded.failure")
+      .run(h.hash, h.height, h.failure);
+  }
+
+  failedHeaders(): CheckedHeader[] {
+    return this.db.query<CheckedHeader, []>("SELECT hash, height, failure FROM checked_headers WHERE failure IS NOT NULL ORDER BY height, hash").all();
+  }
+
+  pruneCheckedHeaders(belowHeight: number): void {
+    this.db.query("DELETE FROM checked_headers WHERE height < ? AND failure IS NULL").run(belowHeight);
+  }
+
+  /** The canonical hashes W6 last saw, by height. */
+  canonicalSeen(): Map<number, string> {
+    return new Map(this.db.query<{ height: number; hash: string }, []>("SELECT height, hash FROM canonical_seen").all().map((r) => [r.height, r.hash]));
+  }
+
+  replaceCanonicalSeen(hashes: ReadonlyMap<number, string>): void {
+    const insert = this.db.query("INSERT INTO canonical_seen (height, hash) VALUES (?, ?)");
+    this.db.transaction(() => {
+      this.db.exec("DELETE FROM canonical_seen");
+      for (const [h, hash] of hashes) insert.run(h, hash);
+    })();
+  }
+
+  textMarker(name: string): string | null {
+    return this.db.query<{ value: string }, [string]>("SELECT value FROM text_markers WHERE name = ?").get(name)?.value ?? null;
+  }
+
+  setTextMarker(name: string, value: string | null): void {
+    if (value === null) this.db.query("DELETE FROM text_markers WHERE name = ?").run(name);
+    else this.db.query("INSERT INTO text_markers (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
   }
 
   /** Record activity once; returns whether it was new. */

@@ -1,8 +1,11 @@
 import type { FindingSource, Severity } from "../checks/types.ts";
 
-/** One notification about a finding: opened, changed, still open, or resolved. */
+/**
+ * One notification about a finding: opened, changed, still open, or
+ * resolved; or a notice, a one-off event sent once and never resolved.
+ */
 export interface Alert {
-  kind: "open" | "changed" | "reminder" | "resolved";
+  kind: "open" | "changed" | "reminder" | "resolved" | "notice";
   /** The check id (W1 to W11) or `watchtower` for the service itself. */
   source: FindingSource;
   key: string;

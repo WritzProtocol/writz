@@ -5,13 +5,16 @@ import type { Check } from "./types.ts";
 import { checkpointCheck } from "./w1-checkpoint.ts";
 import { tipLagCheck } from "./w2-tip-lag.ts";
 import { canonicalCheck } from "./w3-canonical.ts";
+import { sourceDisagreementCheck } from "./w4-source-disagreement.ts";
+import { workCheck } from "./w5-work.ts";
+import { reorgCheck } from "./w6-reorg.ts";
 import { relayerHealthCheck, relayerHealthProbe } from "./w7-header-submitter.ts";
 import { DepositVerifier, depositCheck } from "./w9-deposits.ts";
 import { borrowAnomalyCheck } from "./w10-borrow-anomaly.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
-  /** Durable state, for the checks that keep their own records (W9, W10). */
+  /** Durable state, for the checks that keep their own records (W5, W6, W9, W10). */
   store: StateStore;
   fetch?: typeof fetch;
 }
@@ -28,6 +31,9 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
     checkpointCheck(),
     tipLagCheck(config.chain.tipLag),
     canonicalCheck(config.chain),
+    sourceDisagreementCheck(config.chain),
+    workCheck(config.chain, deps.store),
+    reorgCheck(config.chain, deps.store),
     relayerHealthCheck(
       config.relayer,
       {

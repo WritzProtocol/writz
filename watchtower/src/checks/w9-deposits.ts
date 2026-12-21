@@ -26,11 +26,15 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  *    close time. With `min_confirmations` 1 there is nothing to check, since
  *    step 2 already places the transaction in a block the contract holds.
  *
+ * A clean deposit's block and the outputs paying the position are recorded
+ * for the checks that watch it afterwards (W6).
+ *
  * Deposits are recorded durably before any verification, so the event
  * cursor moves on even while verifications wait. Each poll verifies at most
  * a configured number: pending deposits first, oldest first, then failed
  * ones with what is left of the budget, least recently checked first. A
- * clean deposit is final; a failed one stays a finding, from its record,
+ * clean deposit is final unless W6 sees its block leave the canonical chain
+ * and sends it back here; a failed one stays a finding, from its record,
  * until a later check finds the sources agree it is clean. Without a quorum
  * or a contract read, a deposit stays pending and the run is inconclusive,
  * never clean. Deposits older than the RPC event window are never seen
@@ -57,7 +61,7 @@ const DESCRIPTIONS: Record<DepositFailure, string> = {
 };
 
 export type Verification =
-  | { kind: "clean" }
+  | { kind: "clean"; block: { hash: string; height: number; vouts: number[] } }
   | { kind: "failed"; finding: Finding }
   | { kind: "unknown"; reason: string };
 
@@ -107,7 +111,10 @@ export class DepositVerifier {
     } catch (err) {
       v = { kind: "unknown", reason: errorMessage(err) };
     }
-    if (v.kind === "clean") this.store.updateDeposit({ ...d, verdict: "clean", failure: null });
+    if (v.kind === "clean") {
+      this.store.setDepositBlock({ txid: d.txid, blockHash: v.block.hash, height: v.block.height, vouts: v.block.vouts });
+      this.store.updateDeposit({ ...d, verdict: "clean", failure: null });
+    }
     else if (v.kind === "failed") this.store.updateDeposit({ ...d, verdict: "failed", failure: JSON.stringify(v.finding) });
     else this.store.updateDeposit(d);
     return v;
@@ -154,7 +161,8 @@ export class DepositVerifier {
 
     const paying = tx.outputs.filter((o) => o.scriptPubKey === position.scriptPubKey);
     if (paying.length === 0) return fail("wrong-script", { height, blockHash, scriptPubKey: position.scriptPubKey }, txq.agreeing);
-    if (!paying.some((o) => o.valueSats === position.btcSatoshis)) {
+    const matching = paying.filter((o) => o.valueSats === position.btcSatoshis);
+    if (matching.length === 0) {
       return fail(
         "wrong-amount",
         { height, blockHash, positionSats: position.btcSatoshis.toString(), outputSats: paying.map((o) => o.valueSats.toString()) },
@@ -162,9 +170,10 @@ export class DepositVerifier {
       );
     }
 
+    const clean: Verification = { kind: "clean", block: { hash: blockHash, height, vouts: matching.map((o) => o.index) } };
     const { minConfirmations } = await reads.lendConfig();
     const required = minConfirmations - 1;
-    if (required < 1) return { kind: "clean" };
+    if (required < 1) return clean;
     const needed = height + required - 1;
     const q = await ctx.bitcoin.quorum(`block at ${needed}`, async (s) => {
       const hash = await s.blockHashAt(needed);
@@ -182,7 +191,7 @@ export class DepositVerifier {
         ...new Set([...txq.agreeing, ...q.agreeing]),
       ]);
     }
-    return { kind: "clean" };
+    return clean;
   }
 }
 
