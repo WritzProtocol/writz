@@ -115,3 +115,21 @@ pub struct EntryTtlSetEvent {
     pub admin:             Address,
     pub entry_ttl_ledgers: u32,
 }
+
+/// Emitted when the admin sets, changes or clears (`None`) the guardian -
+/// see `set_guardian`.
+#[contractevent(topics = ["guardian_set"])]
+pub struct GuardianSetEvent {
+    #[topic]
+    pub admin:    Address,
+    pub guardian: Option<Address>,
+}
+
+/// Emitted when the guardian pauses the pool - see `guardian_pause`. Only
+/// emitted when the call actually paused it: a call on an already paused
+/// pool changes nothing and emits nothing.
+#[contractevent(topics = ["guardian_paused"])]
+pub struct GuardianPausedEvent {
+    #[topic]
+    pub guardian: Address,
+}

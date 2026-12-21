@@ -1080,6 +1080,265 @@ fn repay_works_while_paused() {
     s.client.repay(&s.depositor, &txid, &debt);
 }
 
+// ── guardian ─────────────────────────────────────────────────────────────────
+
+/// A pool with a guardian set by the admin.
+fn setup_with_guardian() -> (Setup, Address) {
+    let s = setup();
+    let guardian = Address::generate(&s.env);
+    s.client.set_guardian(&s.admin, &Some(guardian.clone()));
+    (s, guardian)
+}
+
+/// Whether the pool is paused, read from storage: there is no view of it.
+fn is_paused(s: &Setup) -> bool {
+    s.env.as_contract(&s.client.address, || crate::storage::get_config(&s.env).unwrap().paused)
+}
+
+#[test]
+fn there_is_no_guardian_until_the_admin_sets_one() {
+    let s = setup();
+    assert_eq!(s.client.get_guardian(), None);
+    let guardian = Address::generate(&s.env);
+    assert_eq!(s.client.try_guardian_pause(&guardian), Err(Ok(WritzLendError::Unauthorized)));
+    assert!(!is_paused(&s));
+}
+
+#[test]
+fn set_guardian_stores_the_guardian_and_emits_guardian_set() {
+    use crate::events::GuardianSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    let guardian = Address::generate(&s.env);
+    s.client.set_guardian(&s.admin, &Some(guardian.clone()));
+    let expected = GuardianSetEvent { admin: s.admin.clone(), guardian: Some(guardian.clone()) };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+    assert_eq!(s.client.get_guardian(), Some(guardian));
+}
+
+#[test]
+fn set_guardian_by_non_admin_is_unauthorized() {
+    let s = setup();
+    let stranger = Address::generate(&s.env);
+    assert_eq!(
+        s.client.try_set_guardian(&stranger, &Some(stranger.clone())),
+        Err(Ok(WritzLendError::Unauthorized))
+    );
+    assert_eq!(s.client.get_guardian(), None);
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn set_guardian_requires_the_admins_signature() {
+    let s = setup();
+    let guardian = Address::generate(&s.env);
+    s.env.set_auths(&[]);
+    s.client.set_guardian(&s.admin, &Some(guardian));
+}
+
+#[test]
+fn the_guardian_pauses_and_emits_guardian_paused() {
+    use crate::events::GuardianPausedEvent;
+    use soroban_sdk::Event as _;
+
+    let (s, guardian) = setup_with_guardian();
+    s.client.guardian_pause(&guardian);
+    let expected = GuardianPausedEvent { guardian: guardian.clone() };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+    assert!(is_paused(&s));
+}
+
+#[test]
+fn a_guardian_pause_of_a_paused_pool_succeeds_without_an_event() {
+    use soroban_sdk::testutils::Events as _;
+
+    let (s, guardian) = setup_with_guardian();
+    s.client.set_paused(&s.admin, &true);
+    s.client.guardian_pause(&guardian);
+    assert!(s.env.events().all().filter_by_contract(&s.client.address).events().is_empty());
+    assert!(is_paused(&s));
+}
+
+#[test]
+fn guardian_pause_by_a_non_guardian_is_unauthorized() {
+    let (s, _guardian) = setup_with_guardian();
+    let stranger = Address::generate(&s.env);
+    assert_eq!(s.client.try_guardian_pause(&stranger), Err(Ok(WritzLendError::Unauthorized)));
+    assert_eq!(s.client.try_guardian_pause(&s.admin), Err(Ok(WritzLendError::Unauthorized)));
+    assert!(!is_paused(&s));
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn guardian_pause_requires_the_guardians_signature() {
+    let (s, guardian) = setup_with_guardian();
+    s.env.set_auths(&[]);
+    s.client.guardian_pause(&guardian);
+}
+
+#[test]
+fn set_guardian_none_disables_the_role() {
+    let (s, guardian) = setup_with_guardian();
+    s.client.set_guardian(&s.admin, &None);
+    assert_eq!(s.client.get_guardian(), None);
+    assert_eq!(s.client.try_guardian_pause(&guardian), Err(Ok(WritzLendError::Unauthorized)));
+    assert!(!is_paused(&s));
+}
+
+#[test]
+fn a_replaced_guardian_can_no_longer_pause() {
+    let (s, old) = setup_with_guardian();
+    let new = Address::generate(&s.env);
+    s.client.set_guardian(&s.admin, &Some(new.clone()));
+    assert_eq!(s.client.try_guardian_pause(&old), Err(Ok(WritzLendError::Unauthorized)));
+    s.client.guardian_pause(&new);
+    assert!(is_paused(&s));
+}
+
+#[test]
+fn the_admin_unpauses_after_a_guardian_pause() {
+    let (s, guardian) = setup_with_guardian();
+    s.client.guardian_pause(&guardian);
+    s.client.set_paused(&s.admin, &false);
+    assert!(!is_paused(&s));
+}
+
+#[test]
+fn the_guardian_cannot_unpause() {
+    let (s, guardian) = setup_with_guardian();
+    s.client.guardian_pause(&guardian);
+    assert_eq!(s.client.try_set_paused(&guardian, &false), Err(Ok(WritzLendError::Unauthorized)));
+    assert!(is_paused(&s));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_guardian() {
+    let (s, guardian) = setup_with_guardian();
+    let other = Address::generate(&s.env);
+    assert_eq!(s.client.try_set_guardian(&guardian, &Some(other)), Err(Ok(WritzLendError::Unauthorized)));
+    assert_eq!(s.client.try_set_guardian(&guardian, &None), Err(Ok(WritzLendError::Unauthorized)));
+    assert_eq!(s.client.get_guardian(), Some(guardian));
+}
+
+#[test]
+fn the_guardian_cannot_set_max_total_borrowed() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_max_total_borrowed(&guardian, &0_i128), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_keeper() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_keeper(&guardian, &guardian), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_keeper_stale_window() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_keeper_stale_window(&guardian, &1_u64), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_borrow_timelock_margin() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(
+        s.client.try_set_borrow_timelock_margin(&guardian, &crate::DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS),
+        Err(Ok(WritzLendError::Unauthorized))
+    );
+}
+
+#[test]
+fn the_guardian_cannot_set_the_max_tip_age() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_max_tip_age(&guardian, &3_600_u64), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_relayer() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_relayer(&guardian, &guardian), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_oracle() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_oracle(&guardian, &guardian), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn the_guardian_cannot_set_the_entry_ttl() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(
+        s.client.try_set_entry_ttl(&guardian, &crate::MIN_ENTRY_TTL_LEDGERS),
+        Err(Ok(WritzLendError::Unauthorized))
+    );
+}
+
+#[test]
+fn the_guardian_cannot_set_the_spv_contract() {
+    let (s, guardian) = setup_with_guardian();
+    assert_eq!(s.client.try_set_spv_contract(&guardian, &guardian), Err(Ok(WritzLendError::Unauthorized)));
+}
+
+#[test]
+fn new_exposure_is_refused_after_a_guardian_pause() {
+    let (s, guardian) = setup_with_guardian();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.guardian_pause(&guardian);
+    assert_eq!(
+        try_deposit_with(&s, &s.spk, TEST_TIMELOCK, &fake_user_pubkey(&s.env)),
+        Err(WritzLendError::Paused)
+    );
+    assert_eq!(
+        s.client.try_borrow(&s.depositor, &txid, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::Paused))
+    );
+    assert_eq!(
+        s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::Paused))
+    );
+}
+
+#[test]
+fn repay_and_withdraw_work_after_a_guardian_pause() {
+    let (s, guardian) = setup_with_guardian();
+    let supply = 10_000_000_000_i128;
+    let txid = setup_with_supply_and_deposit(&s, supply);
+    let debt = 1_000_000_000_i128;
+    s.client.borrow(&s.depositor, &txid, &debt);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
+    s.client.guardian_pause(&guardian);
+
+    s.client.repay(&s.depositor, &txid, &debt);
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Closed);
+    s.client.withdraw_supply(&s.supplier, &1_000_000_000_i128);
+}
+
+#[test]
+fn publish_release_psbt_works_after_a_guardian_pause() {
+    let (s, guardian) = setup_with_guardian();
+    let txid = closed_position(&s);
+    s.client.guardian_pause(&guardian);
+    let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
+    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+}
+
+#[test]
+fn liquidate_works_after_a_guardian_pause() {
+    let (s, guardian) = setup_with_guardian();
+    // Same position as `liquidation_of_undercollateralized_position`.
+    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 25_000_000);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
+    s.client.guardian_pause(&guardian);
+
+    s.client.liquidate(&s.keeper, &txid);
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Liquidated);
+}
+
 // ── supply_usdc / withdraw_supply ─────────────────────────────────────────────
 
 #[test]
@@ -3366,8 +3625,9 @@ fn lender_yield_invariants_hold_over_random_sequences() {
 
 // ── Contract instance and code TTL ───────────────────────────────────────────
 //
-// All state lives in persistent entries, but the contract instance and its
-// wasm code entry have their own TTLs. If either is archived, every call
+// All state but the guardian lives in persistent entries; the contract
+// instance, which holds the guardian, and its wasm code entry have their own
+// TTLs. If either is archived, every call
 // fails until someone restores it. They are kept on the Config window.
 
 use crate::storage::{PERSISTENT_BUMP, PERSISTENT_THRESHOLD};
@@ -3400,6 +3660,28 @@ fn refresh_protocol_ttl_extends_the_instance_to_the_full_window() {
     assert!(instance_ttl(&s) > PERSISTENT_THRESHOLD);
     s.client.refresh_protocol_ttl();
     assert_eq!(instance_ttl(&s), PERSISTENT_BUMP);
+}
+
+#[test]
+fn the_guardian_stays_live_as_long_as_the_config() {
+    // The guardian lives in instance storage, so its TTL is the instance's,
+    // which every call that reads Config tops back up to the Config window.
+    // The test environment does not archive an expired instance, so the
+    // check is on that TTL: across several windows of ordinary activity it is
+    // refreshed each time, and the guardian is still set and can pause.
+    let s = setup_testnet_ttl();
+    let guardian = Address::generate(&s.env);
+    s.client.set_guardian(&s.admin, &Some(guardian.clone()));
+    assert_eq!(instance_ttl(&s), PERSISTENT_BUMP);
+    for _ in 0..4 {
+        advance(&s, PERSISTENT_BUMP - PERSISTENT_THRESHOLD + 1);
+        assert!(instance_ttl(&s) < PERSISTENT_THRESHOLD);
+        s.client.supply_usdc(&s.supplier, &1_000_i128);
+        assert_eq!(instance_ttl(&s), PERSISTENT_BUMP);
+    }
+    assert_eq!(s.client.get_guardian(), Some(guardian.clone()));
+    s.client.guardian_pause(&guardian);
+    assert!(is_paused(&s));
 }
 
 // ── Position views project accrued interest ──────────────────────────────────

@@ -50,7 +50,7 @@ cd contracts
 cargo test
 ```
 
-Expected output: 324 tests pass across `bitcoin-spv` (122), `writz-lend` (192), and `spv-types` (10).
+Expected output: 351 tests pass across `bitcoin-spv` (122), `writz-lend` (219), and `spv-types` (10).
 
 ### Bitcoin script toolkit (TypeScript, Bun)
 
@@ -77,7 +77,7 @@ cd ../../relayer && bun install && bun run test
 
 Expected output: 434 tests pass.
 
-### All together: 843 tests, all passing.
+### All together: 870 tests, all passing.
 
 ---
 

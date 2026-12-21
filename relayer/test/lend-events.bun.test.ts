@@ -45,6 +45,22 @@ const paused = (n: number): RawLendEvent => ({
   value: map({ paused: xdr.ScVal.scvBool(true) }),
 });
 
+const GUARDIAN = Keypair.random().publicKey();
+const guardianSet = (n: number, guardian: string | null): RawLendEvent => ({
+  id: `event-${String(n).padStart(4, "0")}`,
+  ledger: 100 + n,
+  txHash: `hash${n}`,
+  topic: [sym("guardian_set"), new Address(SUPPLIER).toScVal()],
+  value: map({ guardian: guardian ? new Address(guardian).toScVal() : xdr.ScVal.scvVoid() }),
+});
+const guardianPaused = (n: number): RawLendEvent => ({
+  id: `event-${String(n).padStart(4, "0")}`,
+  ledger: 100 + n,
+  txHash: `hash${n}`,
+  topic: [sym("guardian_paused"), new Address(GUARDIAN).toScVal()],
+  value: map({}),
+});
+
 const pages = (...list: { events: unknown[]; cursor: string; latestLedger?: number }[]) => {
   let i = 0;
   return {
@@ -81,12 +97,29 @@ describe("decodeLendEvent", () => {
     expect(decodeLendEvent(paused(1), CONTRACT)).toBeNull();
   });
 
+  test("guardian_set keeps the admin as its subject and the guardian as its data", () => {
+    const row = decodeLendEvent(guardianSet(1, GUARDIAN), CONTRACT)!;
+    expect(row).toMatchObject({ name: "guardian_set", subject: SUPPLIER, ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({ guardian: GUARDIAN });
+  });
+
+  test("guardian_set clearing the role records a null guardian", () => {
+    const row = decodeLendEvent(guardianSet(1, null), CONTRACT)!;
+    expect(JSON.parse(row.data)).toEqual({ guardian: null });
+  });
+
+  test("guardian_paused keeps the guardian as its subject", () => {
+    const row = decodeLendEvent(guardianPaused(1), CONTRACT)!;
+    expect(row).toMatchObject({ name: "guardian_paused", subject: GUARDIAN, ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({});
+  });
+
   test("an archived event with no subject throws instead of being skipped", () => {
     expect(() => decodeLendEvent({ ...repayFull(1), topic: [sym("repay_full")] }, CONTRACT)).toThrow("no subject");
   });
 
   test("raw_xdr decodes back to the stored columns", () => {
-    for (const event of [repayFull(1), supply(2)]) {
+    for (const event of [repayFull(1), supply(2), guardianSet(3, GUARDIAN), guardianSet(4, null), guardianPaused(5)]) {
       const row = decodeLendEvent(event, CONTRACT)!;
       expect(decodeRawXdr(row.rawXdr)).toEqual({ name: row.name, subject: row.subject, data: row.data });
     }

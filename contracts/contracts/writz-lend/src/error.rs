@@ -7,7 +7,9 @@ pub enum WritzLendError {
     AlreadyInitialized = 1,
     /// Contract has not been initialized yet.
     NotInitialized = 2,
-    /// Caller is not the admin.
+    /// Caller is not the account the entry point is restricted to: the
+    /// admin, the keeper, the relayer, the guardian or the position's
+    /// depositor.
     Unauthorized = 3,
     /// The SPV verification call to the bitcoin-spv contract failed.
     SpvVerificationFailed = 4,
