@@ -12,9 +12,7 @@ export type PendingTxKind =
   | "borrow"
   | "repay"
   | "supply"
-  | "withdraw"
-  | "earn_deposit"
-  | "earn_withdraw";
+  | "withdraw";
 
 export interface PendingTx {
   hash: string;

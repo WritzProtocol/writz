@@ -83,7 +83,7 @@ export interface HeadlineFacts {
   urgent: Urgent | null;
   openLoans: number;
   onlyLoan: PositionStatus | null;
-  lender: "earn" | "lend" | null;
+  lender: "lend" | null;
   findingLoans: boolean;
 }
 
@@ -105,7 +105,6 @@ export function homeHeadline(f: HeadlineFacts): string {
   if (f.openLoans === 1) return "Your loan is open.";
   if (f.openLoans > 1) return "Your loans.";
   if (f.findingLoans) return "Your loans.";
-  if (f.lender === "earn") return "Your USDC is earning.";
   if (f.lender === "lend") return "Your USDC is in the borrow pool.";
   return "Lock Bitcoin. Borrow dollars.";
 }

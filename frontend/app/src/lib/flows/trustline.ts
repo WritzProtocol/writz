@@ -14,12 +14,9 @@ import { AccountUnfundedError } from "@/lib/wallet/precheck";
  * Classic Stellar asset operations: check a trustline, read a balance, add a
  * trustline.
  *
- * Every function takes the asset explicitly. It used to read `config.usdc`
- * internally, which was fine while the app had one USDC and became a bug the
- * moment it had two: the Earn vault runs on Blend's test USDC while the
- * lending pool runs on a different issuer's, and a helper named
- * `getUsdcBalance` cannot tell you which one it meant. In Stellar an asset is
- * its code *and* its issuer, so "USDC" alone names nothing.
+ * Every function takes the asset explicitly: in Stellar an asset is its code
+ * *and* its issuer, so "USDC" alone names nothing, and testnet carries several
+ * USDC issuers.
  */
 
 /** A classic Stellar asset: `code` alone is not an identity, the issuer is half of it. */
@@ -30,9 +27,6 @@ export interface ClassicAsset {
 
 /** The pool's USDC, used by the borrow and lend flows. */
 export const POOL_ASSET: ClassicAsset = config.usdc;
-
-/** The asset the DeFindex vault accepts, used by the Earn flows. */
-export const EARN_ASSET: ClassicAsset = config.earn.asset;
 
 function toSdkAsset(asset: ClassicAsset): Asset {
   if (!asset.issuer) {

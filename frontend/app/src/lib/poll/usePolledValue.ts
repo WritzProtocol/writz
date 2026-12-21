@@ -5,9 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 /**
  * Reads a value on an interval and keeps the last good one.
  *
- * The Earn position and APY are read from the relayer, which reads them from
- * DeFindex, which reads them from chain. Any link can be briefly unavailable,
- * so a failed poll must not blank a number the user is looking at: it keeps
+ * Balances and rates are read from chain through RPC, and any link can be
+ * briefly unavailable, so a failed poll must not blank a number the user is looking at: it keeps
  * the previous value and records the error separately. Blanking is only
  * correct before the first successful read.
  *

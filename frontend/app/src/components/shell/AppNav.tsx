@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState } from "react";
-import { Activity, BookOpen, ChartNoAxesColumn, CircleArrowDown, ExternalLink, House, Landmark, Sprout } from "lucide-react";
+import { Activity, BookOpen, ChartNoAxesColumn, CircleArrowDown, ExternalLink, House, Landmark } from "lucide-react";
 import { BTC_NETWORK_LABEL, config } from "@/config";
 import { networkName } from "@/lib/wallet/precheck";
 import { shortAddress } from "@/lib/borrow/journey";
@@ -13,14 +13,13 @@ import { Sheet } from "@/components/shell/Sheet";
 import { AccountSheetBody } from "@/components/shell/AccountSheet";
 import { ActivityTrayBody, useTray } from "@/components/shell/ActivityTray";
 import * as ui from "@/components/ui/styles";
-import { NAV_INTEGRATIONS, NAV_MAIN, currentNav, type NavId } from "./nav";
+import { NAV_MAIN, currentNav, type NavId } from "./nav";
 
 const STELLAR = networkName(config.networkPassphrase);
 
 const ICONS: Record<NavId, typeof House> = {
   home: House,
   borrow: CircleArrowDown,
-  earn: Sprout,
   lend: Landmark,
   protocol: ChartNoAxesColumn,
 };
@@ -84,23 +83,6 @@ export function AppNav() {
             <ExternalLink size={16} strokeWidth={1.75} className="ml-auto text-muted" aria-hidden="true" />
           </a>
         </nav>
-        {NAV_INTEGRATIONS.length > 0 ? (
-          <nav aria-labelledby="rail-integrations" className={railNav}>
-            <div className={railSep} role="presentation" />
-            <p id="rail-integrations" className="mr-[10px] mb-1.5 ml-[22px] text-[12px] font-medium tracking-[0.06em] uppercase text-muted">
-              Integrations
-            </p>
-            {NAV_INTEGRATIONS.map(({ id, label, href }) => {
-              const Icon = ICONS[id];
-              return (
-                <Link key={id} href={href} className={navLink} aria-current={aria(id)}>
-                  <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
-                  {label}
-                </Link>
-              );
-            })}
-          </nav>
-        ) : null}
         {config.target === "mainnet" ? null : (
           <p className="mt-auto pt-6 px-[10px] text-[13px] leading-normal text-muted">
             {STELLAR} and {BTC_NETWORK_LABEL}. Test funds only.

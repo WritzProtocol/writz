@@ -139,7 +139,7 @@ upright and the hit area stays a rectangle.
 
 Each area keeps its own class strings next to its components:
 `components/home/styles.ts`, `components/borrow/styles.ts`,
-`components/loan/styles.ts`, `components/funds/styles.ts` (Earn and Lend, and
+`components/loan/styles.ts`, `components/funds/styles.ts` (Lend, and
 the page frame Protocol and Reclaim share), `components/protocol/styles.ts`,
 `components/reclaim/styles.ts` and `app/(app)/dev/styles.ts`. Reuse a primitive
 from `ui` before adding a new one, and restyle it in context with `ui.cx`, which
@@ -156,18 +156,18 @@ the gold button reads `--gold-inset`. `ui.panelVars` sets the common set.
 `frontend/app/src/components/shell/` holds the shell, the nav, the Activity
 tray and the account sheet.
 
-- **From 1024px**: a fixed left sidebar (256px) with the lockup, Home, Borrow,
-  Earn and Lend, then Protocol and Docs below a rule, and the network note at
+- **From 1024px**: a fixed left sidebar (256px) with the lockup, Home, Borrow
+  and Lend, then Protocol and Docs below a rule, and the network note at
   the bottom. The network chip, Activity and the wallet chip sit at the top
   right of the content column.
 - **Below 1024px**: a compact header with the mark and the same controls, and
-  four bottom tabs (Home, Borrow, Earn, Lend) that respect the safe area.
+  bottom tabs (Home, Borrow, Lend) that respect the safe area.
 - The content column is at most 1184px wide with a 32px gutter, 16px below
   768px.
 - The active item carries the gold slanted mark and `aria-current="page"`.
   Which item is active comes from `currentNav()` in `components/shell/nav.ts`,
   with its tests next to it: `/` and `/loans/*` mark Home, `/borrow/*` marks
-  Borrow, Earn, Lend and Protocol mark themselves, and any other route (for
+  Borrow, Lend and Protocol mark themselves, and any other route (for
   example `/help/reclaim`) marks nothing.
 - Sheets (Activity, account) slide in from the right on desktop and up from
   the bottom below 760px, and return focus to their trigger on close.
@@ -250,7 +250,7 @@ answer.
 
 The app's UI mock harness renders each screen state from fixtures. Run the app
 with `NEXT_PUBLIC_UI_MOCK=1 bun run dev` and open `/dev/scenarios`: it lists
-every scenario by area (Global, Home, Borrow, Loan, Earn, Lend, Protocol,
+every scenario by area (Global, Home, Borrow, Loan, Lend, Protocol,
 Reclaim, Transactions, Loan status) and opens each on its route. When you build
 or change a feature, review its scenarios there at 1440, 390 and 320, and add
 any new state to `frontend/app/src/lib/mock/scenarios.ts` before shipping it.

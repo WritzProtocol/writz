@@ -3,7 +3,6 @@ import { Buffer } from "buffer";
 import { Account, Address, Asset, FeeBumpTransaction, nativeToScVal, Networks, Operation, scValToBigInt, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { checkSignedEnvelope } from "./sign";
 import { LIVE_BURN, LIVE_BURN_FEE_BUMPED, LIVE_SUPPLY } from "./liveTxFixtures";
-import { LIVE_ASSET, LIVE_CALLER, LIVE_DEPOSIT, LIVE_VAULT, LIVE_WITHDRAW } from "@/lib/earn/vaultTxFixtures";
 import type { SigningIntent } from "./intent";
 import {
   bitcoinTxid,
@@ -309,19 +308,6 @@ describe("checkIntent: trustline", () => {
   });
 });
 
-describe("checkIntent: Earn reuses verifyVaultTx", () => {
-  const env = { ...ENV, earnVault: LIVE_VAULT, earnAsset: LIVE_ASSET };
-  test("accepts the deposit and withdrawal the DeFindex API built", () => {
-    expect(checkIntent(LIVE_DEPOSIT.xdr, { kind: "earn.deposit", amount: LIVE_DEPOSIT.amountStroops }, LIVE_CALLER, env).status).toBe("match");
-    expect(checkIntent(LIVE_WITHDRAW.xdr, { kind: "earn.withdraw", amount: LIVE_WITHDRAW.amountStroops }, LIVE_CALLER, env).status).toBe("match");
-  });
-  test("refuses another amount, the other action and another caller", () => {
-    expect(checkIntent(LIVE_DEPOSIT.xdr, { kind: "earn.deposit", amount: 2n }, LIVE_CALLER, env).status).toBe("mismatch");
-    expect(checkIntent(LIVE_DEPOSIT.xdr, { kind: "earn.withdraw", amount: LIVE_DEPOSIT.amountStroops }, LIVE_CALLER, env).status).toBe("mismatch");
-    expect(checkIntent(LIVE_DEPOSIT.xdr, { kind: "earn.deposit", amount: LIVE_DEPOSIT.amountStroops }, CALLER, env).status).toBe("mismatch");
-  });
-});
-
 describe("checkIntent: unknown", () => {
   test("no intent, or one this build does not know, is unknown rather than a match", () => {
     const envelope = callTx({ call: CASES[0].call });
@@ -366,7 +352,7 @@ describe("describeTx", () => {
 
 describe("describeRequest", () => {
   test("puts the outcome first with the amount", () => {
-    expect(describeRequest({ kind: "earn.deposit", amount: 10_0000000n }, ENV)).toBe("Deposit 10.00 USDC into the Earn vault");
+    expect(describeRequest({ kind: "writz-lend.borrow", txid: TXID, amount: 200_0000000n }, ENV)).toBe("Borrow 200.00 USDC against your loan");
     expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, amount: 0n }, ENV)).toBe("Close your loan so your BTC can be released");
     expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, amount: 5n }, ENV)).toBe("Repay 0.0000005 USDC on your loan");
     expect(describeRequest(CASES.find((c) => c.name === "swap.exact-in")!.intent, ENV)).toBe("Swap 50.00 USDC for at least 45.00 EURC");

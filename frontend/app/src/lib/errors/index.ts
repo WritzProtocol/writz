@@ -20,8 +20,6 @@ export type ErrorFlow =
   | "recover"
   | "lend"
   | "withdraw"
-  | "earn-deposit"
-  | "earn-withdraw"
   | "trustline"
   | "read";
 
@@ -97,9 +95,6 @@ function setupNoun(flow?: ErrorFlow): string {
     case "lend":
     case "withdraw":
       return "the pool";
-    case "earn-deposit":
-    case "earn-withdraw":
-      return "the vault";
     case "trustline":
       return "USDC";
     default:
@@ -109,7 +104,7 @@ function setupNoun(flow?: ErrorFlow): string {
 
 function flowSafety(flow?: ErrorFlow): string {
   if (flow === "deposit" || flow === "release") return "Your BTC is safe in its lock.";
-  if (flow === "lend" || flow === "withdraw" || flow === "earn-deposit" || flow === "earn-withdraw") {
+  if (flow === "lend" || flow === "withdraw") {
     return "No USDC moved.";
   }
   return "Nothing was sent.";
@@ -123,17 +118,6 @@ const RULES: Rule[] = [
       headline: `You declined in ${walletLabel(error)}.`,
       safety: "Nothing was sent.",
       action: "Sign again when you're ready.",
-    }),
-  },
-  {
-    // The app (or the relayer) found that the transaction it was asked to sign
-    // is not the vault call the user requested; it never reached the wallet.
-    match: /^VaultTxMismatch: /,
-    build: () => ({
-      headline: "The vault transaction the app received doesn't match what you asked for, so it was not sent to your wallet.",
-      safety: "Nothing was signed and no USDC moved.",
-      action: "Don't retry for now.",
-      report: "always",
     }),
   },
   {
@@ -565,66 +549,6 @@ const RULES: Rule[] = [
     }),
   },
 
-  // --- Earn: DeFindex vault ContractError (names come from the relayer) ---
-  {
-    match: /AmountNotAllowed/,
-    build: () => ({ headline: "Enter an amount above 0.", safety: "No USDC moved." }),
-  },
-  {
-    match: /InsufficientAmount/,
-    build: (ctx) => ({
-      headline:
-        ctx.flow === "earn-deposit"
-          ? "That amount is too small for the vault."
-          : "That amount is below the vault's minimum.",
-      safety: "No USDC moved.",
-      action: "Enter a larger amount.",
-    }),
-  },
-  {
-    match: /AmountOverTotalSupply/,
-    build: () => ({
-      headline: "That's more than your vault balance.",
-      safety: "No USDC moved.",
-      action: "Refresh to see your current balance, then try again.",
-    }),
-  },
-  {
-    match: /InsufficientOutputAmount/,
-    build: () => ({
-      headline: "The vault's share price moved, and you would have received less than expected.",
-      safety: "Nothing was withdrawn.",
-      action: "Try again.",
-    }),
-  },
-  {
-    match: /StrategyPaused|StrategyPausedOrNotFound/,
-    build: (ctx) => ({
-      headline: `The vault's Blend strategy is paused, so it can't ${
-        ctx.flow === "earn-withdraw" ? "process withdrawals" : "take deposits"
-      } right now.`,
-      safety: "Your balance is safe.",
-      action: "Try again later.",
-    }),
-  },
-  {
-    match: /StrategyWithdrawError|StrategyInvestError/,
-    build: () => ({
-      headline: "Blend couldn't process this.",
-      safety: "Nothing moved.",
-      action: "Try again.",
-      report: "if_repeats",
-    }),
-  },
-  {
-    match: /StrategyDoesNotSupportAsset|WrongAssetAddress/,
-    build: () => ({
-      headline: "This app is set up with the wrong asset for the vault.",
-      safety: "Nothing moved.",
-      report: "always",
-    }),
-  },
-
   {
     match: /Transaction failed on-chain/,
     build: () => ({
@@ -653,8 +577,7 @@ function fallback(ctx: ErrorContext): Parts {
 /** Builds the headline, safety line and next step for a raw error. */
 export function describeError(error: unknown, ctx: ErrorContext = {}): FriendlyError {
   const raw = errorMessage(error);
-  const onVault = ctx.flow === "earn-deposit" || ctx.flow === "earn-withdraw";
-  const contract = onVault ? null : resolveContractError(raw);
+  const contract = resolveContractError(raw);
   const subject = contract?.variant ?? raw;
   for (const rule of RULES) {
     if (rule.contract && contract && rule.contract !== contract.contract) continue;
