@@ -1,9 +1,9 @@
 /**
  * Which deployment this relayer process is for.
  *
- * The relayer holds the half of the Earn configuration the browser never sees -
- * the DeFindex vault id, the API key, the signing keys - so "testnet and
- * mainnet must not share config" is enforced here rather than in the frontend.
+ * The relayer holds the configuration the browser never sees - the contract
+ * ids, the network endpoints, the signing keys - so "testnet and mainnet must
+ * not share config" is enforced here rather than in the frontend.
  * Every value below is otherwise an independently-set variable on a hosting
  * dashboard, where the realistic failure is not a typo but a *copy*: cloning
  * the testnet service to make the mainnet one and forgetting to change three
@@ -27,7 +27,6 @@ export interface RawTargetEnv {
   networkPassphrase?: string | undefined;
   stellarRpcUrl?: string | undefined;
   corsOrigin?: string | undefined;
-  defindexVaultId?: string | undefined;
   kmsKeyId?: string | undefined;
   protocolSigningKeyWif?: string | undefined;
   /** Lending-only settings, by variable name. Must all be unset on mainnet. */
@@ -35,9 +34,9 @@ export interface RawTargetEnv {
 }
 
 /**
- * BTC-collateralized lending stays off on mainnet until the audit (epic #122
- * is Earn-only). It is a property of the target, not a variable, so turning
- * it on is a reviewed code change rather than a dashboard edit.
+ * BTC-collateralized lending stays off on mainnet until the audit. It is a
+ * property of the target, not a variable, so turning it on is a reviewed code
+ * change rather than a dashboard edit.
  */
 export function lendingEnabled(target: DeployTarget): boolean {
   return target !== "mainnet";
@@ -89,15 +88,6 @@ export function findTargetConflicts(env: RawTargetEnv): string[] {
     );
   }
 
-  // The vault id is the one piece of Earn config that is per-network and has
-  // no safe default: a relayer without it serves 500s from every /defindex
-  // route, which on a real deploy target is a broken product, not a warning.
-  if (!env.defindexVaultId?.trim()) {
-    problems.push(
-      `DEFINDEX_VAULT_ID is not set. Each target owns its own vault - the ${target} relayer must name it explicitly.`,
-    );
-  }
-
   if (target !== "mainnet") return problems;
 
   const stellarRpcUrl = env.stellarRpcUrl?.trim();
@@ -107,8 +97,9 @@ export function findTargetConflicts(env: RawTargetEnv): string[] {
     );
   }
 
-  // The mainnet relayer serves Earn only, so it holds no signing key at all:
-  // nothing it runs could use one, and a key it does not hold cannot leak.
+  // Lending is off on the mainnet target, so its relayer holds no signing key
+  // at all: nothing it runs could use one, and a key it does not hold cannot
+  // leak.
   // When lending ships on mainnet this becomes "KMS_KEY_ID required, WIF
   // forbidden" again.
   if (env.protocolSigningKeyWif?.trim()) {
@@ -118,13 +109,13 @@ export function findTargetConflicts(env: RawTargetEnv): string[] {
   }
   if (env.kmsKeyId?.trim()) {
     problems.push(
-      "KMS_KEY_ID is set. The mainnet target serves Earn only and must not hold a Bitcoin co-signing key.",
+      "KMS_KEY_ID is set. Lending is not enabled on the mainnet target, so it must not hold a Bitcoin co-signing key.",
     );
   }
   for (const [name, value] of Object.entries(env.lending ?? {})) {
     if (value?.trim()) {
       problems.push(
-        `${name} is set. Lending is not enabled on the mainnet target (Earn only), so it must be unset.`,
+        `${name} is set. Lending is not enabled on the mainnet target, so it must be unset.`,
       );
     }
   }

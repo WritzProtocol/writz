@@ -114,22 +114,6 @@ export interface Config {
   /** Ledger `writz-lend` was deployed at, where a watcher with no cursor starts. */
   writzLendDeployLedger: number | undefined;
   lendEventsPollIntervalMs: number;
-  // DeFindex (Earn)
-  /** DeFindex API key (`sk_...`), from console.defindex.io. Used by the
-   * `defindex` router for both reads and (eventually) tx-building. */
-  defindexApiKey: string | undefined;
-  /** DeFindex API base URL. */
-  defindexApiUrl: string;
-  /** Writz's own DeFindex vault contract ID (testnet:
-   * CBMHGL7GGGHODEDDJ5H2LKJEFHJWBRSQUKOXMC4FKOFDZK5HBKW6PI2S, see
-   * contracts/deployments/defindex-vault-testnet.md). One vault per
-   * network; reads and writes always target this one - never a request
-   * parameter. Empty until set; routes that need it 500 clearly rather
-   * than the process crashing at boot. */
-  defindexVaultId: string;
-  /** How often (ms) the vault watcher (#114) polls Soroban RPC for new
-   * deposit/withdraw events. */
-  vaultWatcherPollIntervalMs: number;
   /** bitcoin-spv contract id; the header sync feeds it. */
   bitcoinSpvId: string;
   /** Height to start syncing from - the bitcoin-spv checkpoint height. */
@@ -238,18 +222,16 @@ function loadConfig(): Config {
   const corsOrigin = getEnv("CORS_ORIGIN", "*");
   const networkPassphrase = getEnv("STELLAR_NETWORK_PASSPHRASE", TESTNET_PASSPHRASE);
   const stellarRpcUrl = getEnv("STELLAR_RPC_URL", TESTNET_RPC);
-  const defindexVaultId = getEnv("DEFINDEX_VAULT_ID", "");
 
   // Refuse to boot a declared deploy target whose config contradicts it. This
   // runs before anything binds a port, so a mis-copied service fails loudly at
-  // startup instead of serving the wrong network's vault.
+  // startup instead of serving the wrong network.
   const target = assertDeployTarget({
     target: process.env["WRITZ_ENV"],
     bitcoinNetwork: rawNetwork,
     networkPassphrase,
     stellarRpcUrl,
     corsOrigin,
-    defindexVaultId,
     kmsKeyId: process.env["KMS_KEY_ID"],
     protocolSigningKeyWif: process.env["PROTOCOL_SIGNING_KEY"],
     lending: {
@@ -363,10 +345,6 @@ function loadConfig(): Config {
     repayWatcherPollIntervalMs: parseInt(getEnv("REPAY_WATCHER_POLL_INTERVAL_MS", "30000"), 10),
     writzLendDeployLedger: optionalLedger("WRITZ_LEND_DEPLOY_LEDGER"),
     lendEventsPollIntervalMs: parseInt(getEnv("LEND_EVENTS_POLL_INTERVAL_MS", "30000"), 10),
-    defindexApiKey: process.env["DEFINDEX_API_KEY"],
-    defindexApiUrl: getEnv("DEFINDEX_API_URL", "https://api.defindex.io"),
-    defindexVaultId,
-    vaultWatcherPollIntervalMs: parseInt(getEnv("VAULT_WATCHER_POLL_INTERVAL_MS", "30000"), 10),
     bitcoinSpvId: getEnv("BITCOIN_SPV_ID", ""),
     spvSyncFromHeight: process.env["SPV_SYNC_FROM_HEIGHT"] ? parseInt(process.env["SPV_SYNC_FROM_HEIGHT"], 10) : undefined,
     spvSyncIntervalMs: parseInt(getEnv("SPV_SYNC_INTERVAL_MS", "60000"), 10),

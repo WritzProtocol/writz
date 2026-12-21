@@ -5,12 +5,8 @@ import { proofRouter } from "./routes/proof.js";
 import { createDepositStatusRouter } from "./routes/deposit-status.js";
 import { createTimelineRouter, mintFromRelayView } from "./routes/timeline.js";
 import { createLendEventsRouter } from "./routes/lend-events.js";
-import { defindexRouter } from "./routes/defindex.js";
-import { metricsRouter } from "./routes/metrics.js";
-import { vaultMetricsSnapshot } from "./defindex/metrics.js";
 import { releaseStatus, startRepayWatcher } from "./repay-watcher/poller.js";
 import { watcherDbPath } from "./repay-watcher/release-store.js";
-import { startVaultWatcher } from "./vault-watcher/poller.js";
 import { startHeaderSync } from "./bitcoin/spv-submit.js";
 import { headerSyncStatus } from "./bitcoin/header-sync.js";
 import { claimDataDir } from "./data-lock.js";
@@ -26,9 +22,8 @@ import { onboardingFunnelFromConfig } from "./onboarding/from-config.js";
 import type { OnboardingFunnel } from "./onboarding/funnel.js";
 
 const app = express();
-// Earn routes and the vault watcher run everywhere; the lending surface (SPV
-// proofs, header sync, auto-cosign) only where lending
-// is enabled - not on mainnet, which is Earn-only (#122).
+// The lending surface (SPV proofs, header sync, auto-cosign) runs only where
+// lending is enabled, which is not yet the mainnet target.
 const LENDING = lendingEnabled(config.target);
 // The Signet faucet exists only where the Bitcoin side is Signet, never on
 // the mainnet target, and it pays only accounts created through the testnet
@@ -66,12 +61,9 @@ app.use((req, res, next) => {
 // Nothing this API returns is cacheable, and the failure modes of a cache in
 // front of it are silent rather than loud.
 //
-// The read routes (`/defindex/apy`, `/defindex/position`) are live
-// state: a stale hit shows a balance or an APY that is no longer true, with no
-// error anywhere, which defeats the point of reading them live at all. The
-// transaction-building routes are worse - a built envelope carries the source
-// account's sequence number, so a replayed cache hit produces a transaction the
-// network rejects for a reason that points nowhere near the cache.
+// The read routes (`/deposit-status`, `/timeline`) are live state: a stale hit
+// shows a status that is no longer true, with no error anywhere, which defeats
+// the point of reading them live at all.
 //
 // Express sends an ETag but no cache directives, which leaves the decision to
 // whatever sits in front. Stating it here removes that discretion from every
@@ -119,12 +111,6 @@ app.get("/", (_req, res) => {
             cctpRelayTransfer: "GET /cctp/relay/:burnHash",
           }
         : {}),
-      defindexApy: "GET /defindex/apy",
-      defindexPosition: "GET /defindex/position?address=G...",
-      defindexDeposit: "POST /defindex/deposit",
-      defindexWithdraw: "POST /defindex/withdraw",
-      metricsTvl: "GET /metrics/tvl",
-      metricsRetention: "GET /metrics/retention",
       ...(LENDING
         ? {
             metricsOnboarding: "GET /metrics/onboarding",
@@ -150,7 +136,6 @@ app.get("/health", (_req, res) => {
           lendEvents: lendEventsStatus(config.writzLendId),
         } : {}),
     bitcoinNetwork: config.bitcoinNetwork,
-    defindex: vaultMetricsSnapshot(),
   });
 });
 
@@ -177,7 +162,6 @@ if (LENDING) {
     }),
   );
 }
-app.use("/defindex", defindexRouter);
 // The onboarding funnel follows the testnet loop (social sign-in, Signet
 // faucet, writz-lend loans), so it lives with the lending surface.
 let funnel: OnboardingFunnel | undefined;
@@ -192,7 +176,6 @@ if (LENDING) {
     }),
   );
 }
-app.use("/metrics", metricsRouter);
 if (FAUCET) {
   const { faucet, disabledReason } = faucetFromConfig();
   app.use(
@@ -253,10 +236,6 @@ if (LENDING) startRepayWatcher();
 
 // Append-only record of writz-lend events, kept past RPC retention.
 if (LENDING) startLendEventArchive();
-
-// DeFindex vault event watcher (#114) - no-ops with a warning until #102
-// deploys the vault and DEFINDEX_VAULT_ID is configured.
-startVaultWatcher();
 
 // bitcoin-spv header sync - no-ops until BITCOIN_SPV_ID and SPV_SYNC_FROM_HEIGHT are set.
 if (LENDING) startHeaderSync();

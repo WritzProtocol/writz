@@ -1,14 +1,12 @@
 /**
  * Test-only stand-in for `bun:sqlite`, used exclusively under Jest (which
- * runs on Node, where `bun:sqlite` doesn't exist). Production code
- * (`vault-watcher/cursor-store.ts`, `vault-watcher/event-store.ts`) is
+ * runs on Node, where `bun:sqlite` doesn't exist). Production code is
  * untouched and continues to use the real `bun:sqlite` when run under Bun
  * (`bun src/index.ts`, `bun test`) - this file is wired in only via
  * jest.config.js's `moduleNameMapper` for the `bun:sqlite` specifier.
  *
- * Implements just enough of the `Database` API surface for four fixed
- * shapes: the single-row `watcher_cursor` table (`vault-watcher/cursor-store.ts`), the append-only `vault_events` table
- * (`vault-watcher/event-store.ts`), the `leaves`/`notes` tables
+ * Implements just enough of the `Database` API surface for a few fixed
+ * shapes: a single-row `watcher_cursor` table, the `leaves`/`notes` tables
  * (`leaf-store.ts`), and the append-only `tree_events` archive
  * (`tree-watcher/event-archive.ts`). State is persisted to a JSON sidecar
  * file next to the given DB path - not an in-memory object - so it
@@ -21,16 +19,6 @@ import fs from "fs";
 
 interface CursorRow {
   cursor: string;
-}
-
-interface VaultEventRow {
-  cursor: string;
-  kind: string;
-  depositor: string;
-  amountStroops: string;
-  ledger: number;
-  txHash: string;
-  ledgerCloseTime: number;
 }
 
 interface LeafRow {
@@ -58,7 +46,6 @@ interface TreeEventRow {
 interface State {
   cursor?: string;
   treeEvents?: TreeEventRow[];
-  vaultEvents?: VaultEventRow[];
   leaves?: LeafRow[];
   notes?: NoteRow[];
 }
@@ -107,10 +94,6 @@ export class Database {
             .sort((a, b) => a.ledger - b.ledger || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
             .slice(0, limit) as unknown[]) as T[];
         }
-        if (/vault_events/.test(sql)) {
-          const state = this.readState();
-          return ((state.vaultEvents ?? []) as unknown[]) as T[];
-        }
         if (/FROM leaves/.test(sql)) {
           const state = this.readState();
           const rows = [...(state.leaves ?? [])].sort((a, b) => a.idx - b.idx);
@@ -144,24 +127,6 @@ export class Database {
       run: (...args: A): void => {
         if (/watcher_cursor/.test(sql)) {
           this.writeState({ ...this.readState(), cursor: args[0] as unknown as string });
-          return;
-        }
-        if (/vault_events/.test(sql)) {
-          const [cursor, kind, depositor, amountStroops, ledger, txHash, ledgerCloseTime] =
-            args as unknown as [string, string, string, string, number, string, number];
-          const state = this.readState();
-          const rows = state.vaultEvents ?? [];
-          const isDuplicate = rows.some(
-            (r) =>
-              r.txHash === txHash &&
-              r.depositor === depositor &&
-              r.kind === kind &&
-              r.amountStroops === amountStroops,
-          );
-          if (!isDuplicate) {
-            rows.push({ cursor, kind, depositor, amountStroops, ledger, txHash, ledgerCloseTime });
-          }
-          this.writeState({ ...state, vaultEvents: rows });
           return;
         }
         if (/INTO tree_events/.test(sql)) {
