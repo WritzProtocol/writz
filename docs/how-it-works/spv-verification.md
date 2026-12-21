@@ -69,13 +69,23 @@ pub fn verify_transaction(
 - The chain with the most cumulative work becomes the best chain; a heavier fork replaces the best tip at once, and its height-to-hash index is rewritten down to where the two chains meet, at most 16 slots per `submit_headers` call and 28 per `continue_reorg` call. A switch that needs more stays pending (`get_pending_reorg`) and continues with every later call; `continue_reorg` needs no authorization. Index slots above a lower new tip are never trusted or reported
 - The testnet instance deployed on 2026-11-19 has this behaviour; the instance it replaced, deployed on 2026-10-25, re-pointed at most 20 blocks in one call and did not check median time past.
 
+**Block tree depth - `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)`:**
+- Permissionless, once per block: a later call returns the recorded depth unchanged
+- The branch must be at most 24 hashes, and the block stored and after the checkpoint
+- The transaction must have the shape of a coinbase without witness data: not 64 bytes long, exactly one input, whose previous outpoint is null (`CoinbaseMalformed` otherwise)
+- Its txid must fold to the block's `merkle_root` at index 0; the branch length is then stored as the block's tree depth, for the same window as the header
+
 **Verification - `verify_transaction`:**
+- `raw_tx` must not be exactly 64 bytes (the size of a Merkle inner-node preimage)
+- The Merkle proof must be at most 24 hashes (`MerkleProofTooLong`), and `tx_index` below `2^len(merkle_proof)` (`TxIndexOutOfRange`)
 - No chain switch may be pending (`ReorgPending` while one is)
 - The block must be stored, after the checkpoint, and on the best chain
 - Its depth below the best tip must be at least `min_confirmations`
-- `raw_tx` must not be exactly 64 bytes (the size of a Merkle inner-node preimage)
+- The block's tree depth must be recorded (`BlockDepthUnknown` before it is), and the Merkle proof exactly that long (`MerkleDepthMismatch`)
 - Compute `txid = SHA256d(raw_tx)`, walk the Merkle proof (alternating left/right by `tx_index`), and the result must equal the stored block's `merkle_root`
 - Return `SpvVerificationResult { txid, block_hash, block_height, confirmations }`, where `confirmations` is the block's real depth
+
+The tree depth rules are in the contract source on `main`; the testnet instance deployed on 2026-11-19 predates them.
 
 There is no output-parsing step - the contract does not extract or return the transaction's outputs. A caller that needs to know which output paid a given address parses `raw_tx` itself, as `writz-lend::deposit` does; see the [SPV SDK](/developers/spv-sdk).
 
@@ -159,7 +169,7 @@ The SPV contract's tests cover:
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
 - Confirmation depth, blocks at or before the checkpoint, and the consumed-deposit registry
 
-All 96 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
+All 111 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
 
 ---
 

@@ -3,6 +3,25 @@ use soroban_sdk::{BytesN, Env, Vec};
 use crate::crypto::hash_merkle_pair;
 use crate::error::SPVError;
 
+/// Longest Merkle branch accepted, in hashes. A block within Bitcoin's
+/// weight limit holds fewer than 2^17 transactions, so its tree is never
+/// this deep.
+pub const MAX_MERKLE_DEPTH: u32 = 24;
+
+/// Checks that `tx_index` names a leaf of a tree as deep as `proof` is long,
+/// and that `proof` is at most [`MAX_MERKLE_DEPTH`] hashes long.
+///
+/// With an empty `proof`, only index 0 fits.
+pub fn check_branch_bounds(proof: &Vec<BytesN<32>>, tx_index: u32) -> Result<(), SPVError> {
+    if proof.len() > MAX_MERKLE_DEPTH {
+        return Err(SPVError::MerkleProofTooLong);
+    }
+    if tx_index >> proof.len() != 0 {
+        return Err(SPVError::TxIndexOutOfRange);
+    }
+    Ok(())
+}
+
 /// Verifies that a transaction is included in a Bitcoin block via its Merkle proof.
 ///
 /// # Algorithm
@@ -33,7 +52,9 @@ use crate::error::SPVError;
 /// - `txid`:        SHA256d of the transaction (non-witness serialization).
 /// - `tx_index`:    0-based index of the transaction within the block.
 /// - `proof`:       Sibling hashes ordered leaf-to-root. The length in hashes
-///                  must equal ⌈log₂(block_tx_count)⌉.
+///                  must equal ⌈log₂(block_tx_count)⌉; the caller bounds it
+///                  (see [`check_branch_bounds`]) and checks it against the
+///                  block's recorded tree depth first.
 /// - `merkle_root`: The Merkle root from the block header.
 ///
 /// # Returns

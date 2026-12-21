@@ -115,4 +115,20 @@ pub enum SPVError {
     /// A submitted header's timestamp is not later than the median of the
     /// 11 blocks before it (Bitcoin's median-time-past rule).
     TimestampNotAfterMedianTimePast = 30,
+    /// A Merkle branch is longer than 24 hashes, deeper than the transaction
+    /// tree of any block within Bitcoin's weight limit.
+    MerkleProofTooLong = 31,
+    /// `tx_index` does not fit the Merkle branch: it must be below
+    /// `2^merkle_proof.len()`.
+    TxIndexOutOfRange = 32,
+    /// The block's transaction tree depth has not been recorded yet. Call
+    /// `register_block_depth` with the block's coinbase first.
+    BlockDepthUnknown = 33,
+    /// The Merkle branch length differs from the block's recorded tree depth.
+    MerkleDepthMismatch = 34,
+    /// The transaction given to `register_block_depth` is not a coinbase in
+    /// the non-witness serialization: it must have exactly one input, whose
+    /// previous outpoint is null (32 zero bytes, index `0xFFFFFFFF`), and it
+    /// must not be empty or 64 bytes long.
+    CoinbaseMalformed = 35,
 }

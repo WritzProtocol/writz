@@ -11,6 +11,7 @@
  *     that signature replayed from another account (GHSA-862g)
  *   - the same Bitcoin txid deposited into a lender that is not a registered
  *     consumer, and into a second lender after the first (GHSA-2975)
+ *   - a deposit into a block whose transaction tree depth is not recorded yet
  *
  * Unit tests run with mocked auth; this runs with real auth, including the
  * lending contract calling bitcoin-spv's consumed-txid registry on its own
@@ -66,7 +67,7 @@ const USER_PUBKEY = Buffer.from(secp256k1.getPublicKey(USER_KEY, true));
 const OTHER_PUBKEY = Buffer.from(secp256k1.getPublicKey(OTHER_KEY, true));
 
 // Error numbers, from writz-lend and from bitcoin-spv through its registry.
-const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, NotConsumer: 27, AlreadyConsumed: 26 };
+const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, NotConsumer: 27, AlreadyConsumed: 26, BlockDepthUnknown: 33 };
 
 // ── output ───────────────────────────────────────────────────────────────────
 let passed = 0;
@@ -191,13 +192,27 @@ function writzScriptPubKey(protocolPubkey, userPubkey, timelock) {
 function buildDepositTx(valueSat, spk) {
   const parts = [
     Buffer.from([1, 0, 0, 0]),                                  // version
-    Buffer.from([1]), Buffer.alloc(32), Buffer.from([0xff, 0xff, 0xff, 0xff]), // 1 input, null prevout
+    Buffer.from([1]), crypto.randomBytes(32), Buffer.alloc(4),  // 1 input, spending output 0 of some transaction
     Buffer.from([0]), Buffer.from([0xfe, 0xff, 0xff, 0xff]),    // empty scriptSig, sequence
     Buffer.from([1]),                                           // 1 output
   ];
   const value = Buffer.alloc(8); value.writeBigUInt64LE(valueSat);
   parts.push(value, Buffer.from([spk.length]), spk, Buffer.alloc(4)); // locktime
   return Buffer.concat(parts);
+}
+
+/** A coinbase without witness data: one input with a null previous outpoint. */
+function buildCoinbaseTx(height) {
+  const value = Buffer.alloc(8); value.writeBigUInt64LE(5_000_000_000n);
+  const scriptSig = scriptNumber(height);
+  const spk = Buffer.from([0x00, 0x14, ...crypto.randomBytes(20)]); // P2WPKH
+  return Buffer.concat([
+    Buffer.from([1, 0, 0, 0]),                                  // version
+    Buffer.from([1]), Buffer.alloc(32), Buffer.from([0xff, 0xff, 0xff, 0xff]), // 1 input, null prevout
+    Buffer.from([scriptSig.length]), scriptSig, Buffer.from([0xff, 0xff, 0xff, 0xff]), // height in scriptSig, sequence
+    Buffer.from([1]), value, Buffer.from([spk.length]), spk,    // 1 output
+    Buffer.alloc(4),                                            // locktime
+  ]);
 }
 
 function bitsToTarget(bits) {
@@ -272,9 +287,12 @@ async function main() {
   const secondLendId = await deployLender();
   ok(`second writz-lend  ${secondLendId}`);
 
-  step('Bitcoin side: a checkpoint, then six mined headers, the first holding the deposit');
+  step('Bitcoin side: a checkpoint, then six mined headers, the first holding a coinbase and the deposit');
   const rawTx = buildDepositTx(COLLATERAL, writzScriptPubKey(PROTOCOL_PUBKEY, USER_PUBKEY, TIMELOCK));
   const txid = sha256d(rawTx);
+  const coinbaseTx = buildCoinbaseTx(DEPOSIT_HEIGHT);
+  const coinbaseTxid = sha256d(coinbaseTx);
+  const merkleRoot = sha256d(Buffer.concat([coinbaseTxid, txid])); // two leaves: tree depth 1
   const now = Math.floor(Date.now() / 1000);
   const checkpointHash = crypto.randomBytes(32);
   await invoke(admin, spvId, 'set_checkpoint', [
@@ -283,7 +301,7 @@ async function main() {
   const headers = [];
   let prev = checkpointHash;
   for (let i = 0; i < 6; i++) {
-    const h = mineHeader(prev, i === 0 ? txid : crypto.randomBytes(32), now - 600 + i);
+    const h = mineHeader(prev, i === 0 ? merkleRoot : crypto.randomBytes(32), now - 600 + i);
     headers.push(h);
     prev = sha256d(h);
   }
@@ -304,9 +322,16 @@ async function main() {
   const depositScript = bytes(writzScriptPubKey(PROTOCOL_PUBKEY, USER_PUBKEY, TIMELOCK));
   const signFor = (key, contractId, who = borrower.publicKey()) => signDeposit(key, contractId, who, txid);
   const depositArgs = (contractId, { pubkey = USER_PUBKEY, timelock = TIMELOCK, script = depositScript, keySig = signFor(USER_KEY, contractId) } = {}) => [
-    addr(borrower.publicKey()), bytes(blockHash), xdr.ScVal.scvVec([]), u32(0), bytes(rawTx),
+    addr(borrower.publicKey()), bytes(blockHash), xdr.ScVal.scvVec([bytes(coinbaseTxid)]), u32(1), bytes(rawTx),
     script, u32(timelock), bytes(pubkey), bytes(keySig),
   ];
+  await expectError(borrower, lendId, 'deposit', depositArgs(lendId), ERR.BlockDepthUnknown,
+    "a deposit before the block's tree depth is recorded");
+  const depth = await invoke(borrower, spvId, 'register_block_depth', [
+    bytes(blockHash), bytes(coinbaseTx), xdr.ScVal.scvVec([bytes(txid)]),
+  ]);
+  if (Number(depth) !== 1) throw new Error(`unexpected block depth ${depth}`);
+  ok("a non-admin account recorded the block's tree depth from its coinbase (depth 1)");
   await expectError(borrower, lendId, 'deposit', depositArgs(lendId), ERR.NotConsumer,
     'a deposit into a lender bitcoin-spv has not registered');
   await invoke(admin, spvId, 'set_consumer', [addr(admin.publicKey()), addr(lendId), nativeToScVal(true)]);

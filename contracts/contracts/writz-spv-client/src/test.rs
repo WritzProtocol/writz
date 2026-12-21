@@ -167,6 +167,20 @@ fn client_calls_the_real_contract() {
         err(spv.try_verify_transaction(&cp_hash, &proof, &0, &raw_tx, &1)),
         SPVError::BlockNotAfterCheckpoint
     );
+    assert_eq!(
+        err(spv.try_verify_transaction(&cp_hash, &proof, &1, &raw_tx, &1)),
+        SPVError::TxIndexOutOfRange
+    );
+
+    assert_eq!(spv.get_block_depth(&cp_hash), None);
+    assert_eq!(
+        spv.try_register_block_depth(&cp_hash, &raw_tx, &proof),
+        Err(Ok(SPVError::BlockNotAfterCheckpoint))
+    );
+    assert_eq!(
+        spv.try_register_block_depth(&BytesN::random(&env), &raw_tx, &proof),
+        Err(Ok(SPVError::HeaderNotFound))
+    );
 }
 
 #[test]

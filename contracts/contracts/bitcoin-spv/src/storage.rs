@@ -25,6 +25,9 @@ pub enum DataKey {
     Consumed(BytesN<32>),
     /// Singleton: a chain switch still rewriting the height index.
     PendingReorg,
+    /// Depth of a block's transaction tree, keyed by block hash, recorded
+    /// from its coinbase by `register_block_depth`.
+    BlockDepth(BytesN<32>),
 }
 
 // Each ledger targets a 5-second close time.
@@ -148,6 +151,22 @@ pub fn get_header(env: &Env, hash: &BytesN<32>, ttl: u32) -> Option<HeaderEntry>
 pub fn set_header(env: &Env, hash: &BytesN<32>, entry: &HeaderEntry, ttl: u32) {
     let key = DataKey::Header(hash.clone());
     env.storage().persistent().set(&key, entry);
+    touch(env, &key, ttl);
+}
+
+/// Kept on the header window, like the `Header` entry it describes.
+pub fn get_block_depth(env: &Env, hash: &BytesN<32>, ttl: u32) -> Option<u32> {
+    let key = DataKey::BlockDepth(hash.clone());
+    let result: Option<u32> = env.storage().persistent().get(&key);
+    if result.is_some() {
+        touch(env, &key, ttl);
+    }
+    result
+}
+
+pub fn set_block_depth(env: &Env, hash: &BytesN<32>, depth: u32, ttl: u32) {
+    let key = DataKey::BlockDepth(hash.clone());
+    env.storage().persistent().set(&key, &depth);
     touch(env, &key, ttl);
 }
 
