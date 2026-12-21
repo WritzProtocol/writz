@@ -86,7 +86,9 @@ pub struct Checkpoint {
 /// Error codes of `bitcoin-spv`. Codes are stable and never reassigned.
 ///
 /// A caller of `verify_transaction` can hit 2, 3, 5, 7, 10, 13, 15, 22, 23,
-/// 24 and 29; the others come from header submission and admin functions.
+/// 24, 29, 31, 32, 33 and 34; a caller of `register_block_depth` 5, 10, 13,
+/// 22, 24, 31 and 35. The others come from header submission and admin
+/// functions.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -135,6 +137,18 @@ pub enum SPVError {
     /// proof until the switch completes. Retry shortly.
     ReorgPending = 29,
     TimestampNotAfterMedianTimePast = 30,
+    /// A Merkle branch is longer than 24 hashes.
+    MerkleProofTooLong = 31,
+    /// `tx_index` is not below `2^merkle_proof.len()`.
+    TxIndexOutOfRange = 32,
+    /// The block's transaction tree depth is not recorded yet: call
+    /// `register_block_depth` with the block's coinbase first.
+    BlockDepthUnknown = 33,
+    /// The Merkle branch length differs from the block's recorded tree depth.
+    MerkleDepthMismatch = 34,
+    /// The transaction given to `register_block_depth` is not a coinbase
+    /// without witness data (one input, null previous outpoint, not 64 bytes).
+    CoinbaseMalformed = 35,
 }
 
 /// The read interface of `bitcoin-spv`. `#[contractclient]` generates
@@ -143,12 +157,15 @@ pub enum SPVError {
 ///
 /// Header submission and the admin functions are left out on purpose: they
 /// are restricted to the Writz operator on the deployed light client.
+/// `register_block_depth` is permissionless and included.
 #[contractclient(name = "BitcoinSpvClient")]
 pub trait BitcoinSpvInterface {
     /// Proves that `raw_tx` (without witness data) is in block `block_hash`
     /// of the most-work chain, at least `min_confirmations` deep (tip = 1).
     /// `block_hash` and every `merkle_proof` item are in internal byte order.
-    /// Read-only and needs no authorisation.
+    /// `merkle_proof` must be exactly as long as the block's tree depth
+    /// recorded with `register_block_depth`, and `tx_index` below
+    /// `2^merkle_proof.len()`. Read-only and needs no authorisation.
     fn verify_transaction(
         env: Env,
         block_hash: BytesN<32>,
@@ -157,6 +174,20 @@ pub trait BitcoinSpvInterface {
         raw_tx: Bytes,
         min_confirmations: u32,
     ) -> Result<SpvVerificationResult, SPVError>;
+
+    /// Records the depth of a stored block's transaction tree from its
+    /// coinbase (`raw_tx` without witness data, and its Merkle branch at
+    /// index 0), and returns it. Returns the recorded depth unchanged if it
+    /// already exists. Permissionless; writes one entry the first time.
+    fn register_block_depth(
+        env: Env,
+        block_hash: BytesN<32>,
+        coinbase_raw_tx: Bytes,
+        coinbase_merkle_proof: Vec<BytesN<32>>,
+    ) -> Result<u32, SPVError>;
+
+    /// The block's recorded transaction tree depth, or `None` if not recorded.
+    fn get_block_depth(env: Env, block_hash: BytesN<32>) -> Option<u32>;
 
     /// The tip of the most-work chain, or `None` before the checkpoint is set.
     fn get_best_tip(env: Env) -> Option<BestTip>;

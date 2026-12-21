@@ -84,6 +84,12 @@ That is the complete result. It says nothing about the transaction's outputs: if
 | 23 | `NotOnBestChain` | The block is stored but not on the most-work chain |
 | 24 | `BlockNotAfterCheckpoint` | The block is the checkpoint or older |
 | 29 | `ReorgPending` | The light client is switching to a heavier chain; retry once `get_pending_reorg` is `None` |
+| 31 | `MerkleProofTooLong` | `merkle_proof` is longer than 24 hashes |
+| 32 | `TxIndexOutOfRange` | `tx_index` is not below `2^merkle_proof.len()` |
+| 33 | `BlockDepthUnknown` | The block's tree depth is not recorded yet; call `register_block_depth` first |
+| 34 | `MerkleDepthMismatch` | `merkle_proof` is not exactly as long as the block's recorded tree depth |
+
+`register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)` records a block's tree depth from its coinbase, once per block, and returns it. Anyone can call it. Besides 31, 22 and 24 it can return `CoinbaseMalformed` (35) for a transaction that is not a coinbase without witness data (exactly one input, null previous outpoint, not 64 bytes), and `MerkleProofInvalid` (5) for a branch that does not fold to the block's Merkle root at index 0. A second call returns the recorded depth.
 
 The full list, including the codes of `submit_headers` and the admin functions, is in [`error.rs`](https://github.com/WritzProtocol/writz/blob/main/contracts/contracts/bitcoin-spv/src/error.rs).
 
@@ -93,6 +99,7 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 |---|---|
 | `get_best_tip()` | `Option<BestTip>`: `hash`, `height`, `chainwork` of the most-work chain |
 | `get_header(block_hash)` | `Option<HeaderEntry>`: `prev`, `merkle_root`, `height`, `bits`, `time`, `period_start_time`, `chainwork` |
+| `get_block_depth(block_hash)` | `Option<u32>`: the block's transaction tree depth, once recorded with `register_block_depth` |
 | `get_canonical_hash(height)` | `Option<BytesN<32>>`: the most-work chain's block hash at that height (`None` above the tip, and at heights a pending chain switch has not rewritten yet) |
 | `get_pending_reorg()` | `Option<PendingReorg>`: a chain switch still in progress; proofs are refused until it is `None` |
 | `get_checkpoint()` | `Option<Checkpoint>`: the trust root |

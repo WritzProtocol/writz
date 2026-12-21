@@ -119,6 +119,14 @@ Returns the stored header for `block_hash`, if any.
 pub fn get_header(block_hash: BytesN<32>) -> Option<HeaderEntry>
 ```
 
+### `get_block_depth`
+
+Returns the depth of the block's transaction tree recorded by `register_block_depth`, or `None` if it has not been recorded.
+
+```rust
+pub fn get_block_depth(block_hash: BytesN<32>) -> Option<u32>
+```
+
 ### `get_canonical_hash`
 
 Returns the most-work chain's block hash at `height`, if known. `None` above the best tip, and, while a chain switch is pending, at heights it has not rewritten yet.
@@ -159,9 +167,17 @@ Advances a pending chain switch by up to 28 height-index slots, then adopts any 
 pub fn continue_reorg() -> Result<bool, SPVError>
 ```
 
+### `register_block_depth`
+
+Record the depth of a stored block's transaction tree from its coinbase. Permissionless. `coinbase_merkle_proof` must be at most 24 hashes (`MerkleProofTooLong`); the block must be stored (`HeaderNotFound`) and after the checkpoint (`BlockNotAfterCheckpoint`). If the depth is already recorded it is returned unchanged. Otherwise `coinbase_raw_tx` must have the shape of a coinbase without witness data, not 64 bytes long, with exactly one input whose previous outpoint is null (`CoinbaseMalformed`), and it must fold to the block's Merkle root at index 0 (`MerkleProofInvalid`). The branch length is stored for the same window as the block's header and returned.
+
+```rust
+pub fn register_block_depth(block_hash: BytesN<32>, coinbase_raw_tx: Bytes, coinbase_merkle_proof: Vec<BytesN<32>>) -> Result<u32, SPVError>
+```
+
 ### `verify_transaction`
 
-Verify that a Bitcoin transaction is included in a confirmed block of the most-work chain this contract tracks.
+Verify that a Bitcoin transaction is included in a confirmed block of the most-work chain this contract tracks. `merkle_proof` must be at most 24 hashes (`MerkleProofTooLong`), `tx_index` below `2^merkle_proof.len()` (`TxIndexOutOfRange`), and `merkle_proof` exactly as long as the block's tree depth recorded with `register_block_depth` (`BlockDepthUnknown` until it is recorded, `MerkleDepthMismatch` otherwise).
 
 ```rust
 pub fn verify_transaction(block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, min_confirmations: u32) -> Result<SpvVerificationResult, SPVError>

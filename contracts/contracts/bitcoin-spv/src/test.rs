@@ -100,6 +100,36 @@ fn sha256d_bytes(env: &Env, data: &[u8]) -> [u8; 32] {
     sha256d(env, &b).to_array()
 }
 
+/// A transaction with the shape of a coinbase (one input, null previous
+/// outpoint), 61 bytes, distinct per `tag`.
+fn coinbase_tx(tag: u8) -> std::vec::Vec<u8> {
+    let mut v = std::vec![0x01u8, 0x00, 0x00, 0x00, 0x01];
+    v.extend_from_slice(&[0u8; 32]);
+    v.extend_from_slice(&[0xff; 4]);
+    v.extend_from_slice(&[0x01, tag]);
+    v.extend_from_slice(&[0xff; 4]);
+    v.push(0x01);
+    v.extend_from_slice(&[0u8; 8]);
+    v.push(0x00);
+    v.extend_from_slice(&[0u8; 4]);
+    v
+}
+
+/// The raw transactions of a mined test block: a coinbase, then
+/// `tx_count - 1` distinct transactions.
+fn block_txs(tx_count: usize) -> std::vec::Vec<std::vec::Vec<u8>> {
+    (0..tx_count)
+        .map(|i| {
+            if i == 0 {
+                return coinbase_tx(0);
+            }
+            let mut v = std::vec![0x01u8, 0x00, 0x00, 0x00]; // version = 1 LE
+            v.extend_from_slice(&[i as u8; 8]);
+            v
+        })
+        .collect()
+}
+
 /// Constructs a Bitcoin Merkle root over `txids`.
 ///
 /// Duplicates the last node at each level when the count is odd, matching
@@ -222,13 +252,7 @@ fn run_full_verification(
 ) -> Result<SpvVerificationResult, SPVError> {
     let light = new_light(env);
 
-    let raw_txs: std::vec::Vec<std::vec::Vec<u8>> = (0..tx_count)
-        .map(|i| {
-            let mut v = std::vec![0x01u8, 0x00, 0x00, 0x00]; // version = 1 LE
-            v.extend_from_slice(&[i as u8; 8]);
-            v
-        })
-        .collect();
+    let raw_txs = block_txs(tx_count);
     let txids: std::vec::Vec<[u8; 32]> =
         raw_txs.iter().map(|tx| sha256d_bytes(env, tx)).collect();
     let merkle_root = compute_merkle_root(env, &txids);
@@ -242,6 +266,8 @@ fn run_full_verification(
     light.client.submit_headers(&to_sdk_headers(env, &headers));
 
     let block_hash = hash_header(env, &headers[0]);
+    let coinbase_proof = to_sdk_proof(env, &compute_merkle_proof(env, &txids, 0));
+    light.client.register_block_depth(&block_hash, &Bytes::from_slice(env, &raw_txs[0]), &coinbase_proof);
     let raw_tx_sdk = Bytes::from_slice(env, &raw_txs[tx_index]);
     let proof_sdk = to_sdk_proof(env, &merkle_proof);
 
@@ -759,8 +785,8 @@ fn heavier_fork_replaces_best_chain_and_orphans_old_block() {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw_a = std::vec![0xaau8; 30];
-    let raw_b = std::vec![0xbbu8; 30];
+    let raw_a = coinbase_tx(0xaa);
+    let raw_b = coinbase_tx(0xbb);
     let root_a = sha256d_bytes(&env, &raw_a);
     let root_b = sha256d_bytes(&env, &raw_b);
 
@@ -769,6 +795,7 @@ fn heavier_fork_replaces_best_chain_and_orphans_old_block() {
 
     light.client.submit_headers(&to_sdk_headers(&env, &chain_a));
     let a_block = hash_header(&env, &chain_a[0]);
+    light.client.register_block_depth(&a_block, &Bytes::from_slice(&env, &raw_a), &Vec::new(&env));
     light
         .client
         .verify_transaction(&a_block, &Vec::new(&env), &0, &Bytes::from_slice(&env, &raw_a), &1);
@@ -798,6 +825,7 @@ fn heavier_fork_replaces_best_chain_and_orphans_old_block() {
         Err(Ok(SPVError::NotOnBestChain)),
     );
     let b_block = hash_header(&env, &chain_b[0]);
+    light.client.register_block_depth(&b_block, &Bytes::from_slice(&env, &raw_b), &Vec::new(&env));
     let result = light.client.verify_transaction(
         &b_block,
         &Vec::new(&env),
@@ -1012,8 +1040,10 @@ fn error_empty_transaction() {
 fn error_merkle_proof_invalid() {
     let env = Env::default();
     let light = new_light(&env);
-    // The block declares a different Merkle root than SHA256d(raw_tx).
-    let block_hash = submit_single_block(&env, &light, [0xabu8; 32]);
+    // The block's Merkle root is its coinbase's txid, not SHA256d(raw_tx).
+    let coinbase = coinbase_tx(0xab);
+    let block_hash = submit_single_block(&env, &light, sha256d_bytes(&env, &coinbase));
+    light.client.register_block_depth(&block_hash, &Bytes::from_slice(&env, &coinbase), &Vec::new(&env));
 
     assert_eq!(
         light.client.try_verify_transaction(
@@ -1104,13 +1134,7 @@ fn confirmations_equals_depth_under_best_tip() {
 fn block_hash_equals_hash_of_containing_header() {
     let env = Env::default();
 
-    let raw_txs: std::vec::Vec<std::vec::Vec<u8>> = (0..2usize)
-        .map(|i| {
-            let mut v = std::vec![0x01u8, 0x00, 0x00, 0x00];
-            v.extend_from_slice(&[i as u8; 8]);
-            v
-        })
-        .collect();
+    let raw_txs = block_txs(2);
     let txids: std::vec::Vec<[u8; 32]> =
         raw_txs.iter().map(|tx| sha256d_bytes(&env, tx)).collect();
     let root = compute_merkle_root(&env, &txids);
@@ -1127,12 +1151,8 @@ fn block_hash_equals_hash_of_containing_header() {
 fn txid_equals_sha256d_of_raw_tx() {
     let env = Env::default();
 
-    // tx_count=1, tx_index=0 → raw_tx = [0x01,0x00,0x00,0x00, 0x00,0x00,...0x00]
-    let raw: std::vec::Vec<u8> = {
-        let mut v = std::vec![0x01u8, 0x00, 0x00, 0x00];
-        v.extend_from_slice(&[0u8; 8]);
-        v
-    };
+    // tx_count=1, tx_index=0: the block's only transaction is its coinbase.
+    let raw = coinbase_tx(0);
     let expected_txid = sha256d_bytes(&env, &raw);
 
     let result = run_full_verification(&env, 1, 0, 0, 1).expect("should succeed");
@@ -1570,8 +1590,9 @@ fn a_deposit_block_stays_provable_after_its_header_is_archived() {
     let env = Env::default();
     testnet_ledger(&env);
     let light = light_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
-    let raw_tx = b"btc_tx_archived_header";
+    let raw_tx = &coinbase_tx(0x42);
     let block_hash = submit_single_block(&env, &light, sha256d_bytes(&env, raw_tx));
+    light.client.register_block_depth(&block_hash, &Bytes::from_slice(&env, raw_tx), &Vec::new(&env));
 
     let key = crate::storage::DataKey::Header(block_hash.clone());
     advance_ledgers(&env, spv_ttl(&env, &light.client.address, &key) + 1);
@@ -1745,13 +1766,15 @@ fn roots_tagged(tag: u8, n: usize) -> std::vec::Vec<[u8; 32]> {
         .collect()
 }
 
-/// `verify_transaction` for a single-transaction block (empty proof).
+/// `verify_transaction` for a single-transaction block (empty proof), whose
+/// only transaction `raw` is its coinbase, after recording the block's depth.
 fn verify_single(
     env: &Env,
     light: &Light<'_>,
     block: &BytesN<32>,
     raw: &[u8],
 ) -> Result<SpvVerificationResult, SPVError> {
+    let _ = light.client.try_register_block_depth(block, &Bytes::from_slice(env, raw), &Vec::new(env));
     match light.client.try_verify_transaction(block, &Vec::new(env), &0, &Bytes::from_slice(env, raw), &1) {
         Ok(Ok(r)) => Ok(r),
         Err(Ok(e)) => Err(e),
@@ -1792,8 +1815,8 @@ fn deep_reorg_is_adopted(depth: usize, order: Order) {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw_a = [0xa5u8; 40];
-    let raw_b = [0xb5u8; 40];
+    let raw_a = coinbase_tx(0xa5);
+    let raw_b = coinbase_tx(0xb5);
     let mut roots_a = roots_tagged(0xa0, depth + 5);
     roots_a[5] = sha256d_bytes(&env, &raw_a);
     let a = mine_chain(&env, &CP_HASH, &roots_a, T0 + 1);
@@ -1889,7 +1912,7 @@ fn verify_transaction_is_refused_while_a_reorg_is_pending() {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw = [0x5au8; 40];
+    let raw = coinbase_tx(0x5a);
     let mut roots_a = roots_tagged(0xa0, 40);
     roots_a[0] = sha256d_bytes(&env, &raw);
     let a = mine_chain(&env, &CP_HASH, &roots_a, T0 + 1);
@@ -2053,8 +2076,8 @@ fn a_shorter_heavier_fork_and_the_switch_back_leave_no_stale_index_slot() {
     client.set_checkpoint(&admin, &2014, &BytesN::<32>::from_array(&env, &CP_HASH), &BITS, &(T0 + 10), &T0);
     let light = Light { client, admin };
 
-    let raw_a = [0xa5u8; 40];
-    let raw_b = [0xb5u8; 40];
+    let raw_a = coinbase_tx(0xa5);
+    let raw_b = coinbase_tx(0xb5);
     let mut roots_a = roots_tagged(0xa0, 11);
     roots_a[1] = sha256d_bytes(&env, &raw_a);
     let a = native_chain(&env, BITS, &CP_HASH, &roots_a, T0 + 6_048_000);
@@ -2203,9 +2226,367 @@ fn reorg_call_resources() {
     light.client.submit_headers(&to_sdk_headers(&env, &b[65..81]));
     report("submit 16 new headers after switch");
 
-    let raw = [0x5au8; 40];
+    let raw = coinbase_tx(0x5a);
     let c = mine_chain(&env, &hash_header(&env, &b[80]).to_array(), &[sha256d_bytes(&env, &raw)], T0 + 20_000);
     light.client.submit_headers(&to_sdk_headers(&env, &c));
     verify_single(&env, &light, &hash_header(&env, &c[0]), &raw).unwrap();
     report("verify_transaction");
+}
+
+// ── A real Signet block ──────────────────────────────────────────────────────
+
+/// Signet block 290,001 (30 transactions, tree depth 5), its parent as the
+/// checkpoint, its coinbase and one payment, both without witness data, with
+/// their Merkle branches in internal byte order, as served by a public
+/// Signet Esplora.
+const SIGNET_POW_LIMIT: u32 = 0x1e03_77ae;
+const SIGNET_CP_HEIGHT: u32 = 290_000;
+const SIGNET_CP_HASH: &str = "0000000577f2741bb30cd9d39d6d71b023afbeb9764f6260786a97969d5c9ac0";
+const SIGNET_CP_BITS: u32 = 0x1d15_7c9b;
+const SIGNET_CP_TIME: u32 = 1_770_163_902;
+const SIGNET_PERIOD_START: u32 = 1_769_157_340;
+const SIGNET_HEADER: &str = "00000020c09a5c9d96976a7860624f76b9beaf23b0716d9dd3d90cb31b74f277050000003e833f44ffe47c38659a40bad6354b5449967d17fcd2a277cb7e259109c6c2df159182699b7c151db87eba0a";
+const SIGNET_COINBASE: &str = "02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0f03d16c040a2f7369676e65743a332ffeffffff023a2d0c95000000001600141ebfbc64c4d28f44c7afac95df51b1281986e6de0000000000000000776a24aa21a9edfff6eca52eb2e9bc3e3203291814c9d7f8e34d0b4c11c7189dcbb96e8f9d27bb4c4fecc7daa24900473044022040c331b01fff28118ca74d835964762440e067d23133434ead5f0ca53a50589f02203aed400019f920218a1dfb596a6c1b3e4881da5fbd136f16d3e9cf2f3666d4cc0100d06c0400";
+const SIGNET_COINBASE_BRANCH: [&str; 5] = [
+    "a77cd9e72ba6ff9e2a384b8d4683a9cd7d3c3d5b19e4fe6c550ef8b35bdbd647",
+    "e0bd7b6fecedc16d98a45df520630987ff1a639cd44e262875a85edcb6f21b1c",
+    "21aaeb66672e39d549a55465a1c723dbfca9775eedd5d3855277651ba8164933",
+    "072793deaabd6b2904e7a9a62b05e25e7ac69049b84ae6c6b559626dcf48d410",
+    "d1dd7b190ba7c4108862d726a484add451f90715f43fab4e6c270aad3aa2a597",
+];
+const SIGNET_TX_INDEX: u32 = 17;
+const SIGNET_TX: &str = "02000000011b2ea8f5b717490a30c23240cd0c333fa35375ebd26a072eb62613e220812c370000000000fdffffff022f2f068e180000002251204875e52611f7c3233ce8633a79baea5bea760ce36b3f49308b655b92c101d1060000000000000000116a0f626974636f696e646576732e78797ad06c0400";
+const SIGNET_TX_BRANCH: [&str; 5] = [
+    "1b2ea8f5b717490a30c23240cd0c333fa35375ebd26a072eb62613e220812c37",
+    "ccecd4f8700191c0f9e653bcff11c787bef0caca5bba5ff5c7f3980106be22dc",
+    "e83defe9be5ffbd9246c2696026e51be58c20d337d6aa0d44e7312a644ca5dec",
+    "5cb0707c284d452b223912892fbb9b1471a08afa2fc172f35ef8168c00568bda",
+    "7646f25d07f4ab693e703cff5aea217dfc1347c17af621f4e105cce99fa616e3",
+];
+
+fn hex_bytes(env: &Env, s: &str) -> Bytes {
+    let v: std::vec::Vec<u8> = s.as_bytes().chunks(2).map(|c| (nibble(c[0]) << 4) | nibble(c[1])).collect();
+    Bytes::from_slice(env, &v)
+}
+
+fn hex_branch(env: &Env, branch: &[&str]) -> Vec<BytesN<32>> {
+    let mut v = Vec::new(env);
+    for h in branch {
+        v.push_back(BytesN::from_array(env, &hex32(h)));
+    }
+    v
+}
+
+/// A Signet light client anchored at block 290,000 holding block 290,001.
+/// Returns the client and the block's hash in internal byte order.
+fn signet_light(env: &Env) -> (BitcoinSpvContractClient<'_>, BytesN<32>) {
+    env.mock_all_auths();
+    env.ledger().set_timestamp(SIGNET_CP_TIME as u64 + 3_600);
+    let admin = Address::generate(env);
+    let id = env.register(BitcoinSpvContract, (admin.clone(), SIGNET_POW_LIMIT, MAINNET_TTL, MAINNET_TTL));
+    let client = BitcoinSpvContractClient::new(env, &id);
+    let mut cp_hash = hex32(SIGNET_CP_HASH);
+    cp_hash.reverse();
+    client.set_checkpoint(
+        &admin,
+        &SIGNET_CP_HEIGHT,
+        &BytesN::from_array(env, &cp_hash),
+        &SIGNET_CP_BITS,
+        &SIGNET_CP_TIME,
+        &SIGNET_PERIOD_START,
+    );
+    let header: BytesN<80> = hex_bytes(env, SIGNET_HEADER).try_into().unwrap();
+    let mut headers = Vec::new(env);
+    headers.push_back(header.clone());
+    assert_eq!(client.submit_headers(&headers), SIGNET_CP_HEIGHT + 1);
+    (client, hash_header(env, &header))
+}
+
+fn signet_coinbase(env: &Env) -> (Bytes, Vec<BytesN<32>>) {
+    (hex_bytes(env, SIGNET_COINBASE), hex_branch(env, &SIGNET_COINBASE_BRANCH))
+}
+
+fn signet_payment(env: &Env) -> (Bytes, Vec<BytesN<32>>) {
+    (hex_bytes(env, SIGNET_TX), hex_branch(env, &SIGNET_TX_BRANCH))
+}
+
+/// The Signet light client with block 290,001's depth recorded.
+fn signet_light_with_depth(env: &Env) -> (BitcoinSpvContractClient<'_>, BytesN<32>) {
+    let (spv, block) = signet_light(env);
+    let (coinbase, branch) = signet_coinbase(env);
+    assert_eq!(spv.register_block_depth(&block, &coinbase, &branch), 5);
+    (spv, block)
+}
+
+fn padded(env: &Env, branch: &Vec<BytesN<32>>, len: u32) -> Vec<BytesN<32>> {
+    let mut v = branch.clone();
+    while v.len() < len {
+        v.push_back(BytesN::from_array(env, &[0x33; 32]));
+    }
+    v
+}
+
+#[test]
+fn signet_payment_proves_at_its_true_index_and_depth() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    assert_eq!(spv.get_block_depth(&block), Some(5));
+    let (tx, branch) = signet_payment(&env);
+    let r = spv.verify_transaction(&block, &branch, &SIGNET_TX_INDEX, &tx, &1);
+    assert_eq!(r.block_height, SIGNET_CP_HEIGHT + 1);
+    assert_eq!(r.txid, sha256d(&env, &tx));
+}
+
+#[test]
+fn signet_payment_at_a_phantom_index_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (tx, branch) = signet_payment(&env);
+    // 49 = 17 + 2^5: the same branch folds to the same root, but 49 is not a
+    // leaf of a tree of depth 5.
+    assert_eq!(
+        spv.try_verify_transaction(&block, &branch, &(SIGNET_TX_INDEX + 32), &tx, &1),
+        Err(Ok(SPVError::TxIndexOutOfRange)),
+    );
+}
+
+#[test]
+fn tx_index_out_of_range_for_the_branch_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (tx, _) = signet_payment(&env);
+    // An empty branch fits only index 0.
+    assert_eq!(
+        spv.try_verify_transaction(&block, &Vec::new(&env), &1, &tx, &1),
+        Err(Ok(SPVError::TxIndexOutOfRange)),
+    );
+    assert_eq!(
+        spv.try_verify_transaction(&block, &Vec::new(&env), &u32::MAX, &tx, &1),
+        Err(Ok(SPVError::TxIndexOutOfRange)),
+    );
+}
+
+#[test]
+fn branch_longer_than_24_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (tx, branch) = signet_payment(&env);
+    assert_eq!(
+        spv.try_verify_transaction(&block, &padded(&env, &branch, 25), &SIGNET_TX_INDEX, &tx, &1),
+        Err(Ok(SPVError::MerkleProofTooLong)),
+    );
+}
+
+#[test]
+fn branch_shorter_than_the_block_depth_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (tx, branch) = signet_payment(&env);
+    let short = branch.slice(0..4);
+    assert_eq!(
+        spv.try_verify_transaction(&block, &short, &(SIGNET_TX_INDEX % 16), &tx, &1),
+        Err(Ok(SPVError::MerkleDepthMismatch)),
+    );
+}
+
+#[test]
+fn branch_longer_than_the_block_depth_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (tx, branch) = signet_payment(&env);
+    assert_eq!(
+        spv.try_verify_transaction(&block, &padded(&env, &branch, 6), &SIGNET_TX_INDEX, &tx, &1),
+        Err(Ok(SPVError::MerkleDepthMismatch)),
+    );
+}
+
+#[test]
+fn a_proof_before_the_block_depth_is_recorded_is_refused() {
+    let env = Env::default();
+    let (spv, block) = signet_light(&env);
+    assert_eq!(spv.get_block_depth(&block), None);
+    let (tx, branch) = signet_payment(&env);
+    assert_eq!(
+        spv.try_verify_transaction(&block, &branch, &SIGNET_TX_INDEX, &tx, &1),
+        Err(Ok(SPVError::BlockDepthUnknown)),
+    );
+}
+
+#[test]
+fn register_block_depth_refuses_a_malformed_coinbase() {
+    let env = Env::default();
+    let (spv, block) = signet_light(&env);
+    let (coinbase, branch) = signet_coinbase(&env);
+    let mutate = |at: u32, byte: u8| {
+        let mut c = coinbase.clone();
+        c.set(at, byte);
+        c
+    };
+    let mut witness = coinbase.slice(0..4);
+    witness.extend_from_array(&[0x00, 0x01]);
+    witness.append(&coinbase.slice(4..));
+    let cases = [
+        ("empty", Bytes::new(&env)),
+        ("64 bytes", coinbase.slice(0..64)),
+        ("witness serialization", witness),
+        ("two inputs", mutate(4, 0x02)),
+        ("previous txid not null", mutate(20, 0x01)),
+        ("previous index not 0xFFFFFFFF", mutate(40, 0xfe)),
+        ("a payment, not a coinbase", hex_bytes(&env, SIGNET_TX)),
+    ];
+    for (name, raw) in cases {
+        assert_eq!(
+            spv.try_register_block_depth(&block, &raw, &branch),
+            Err(Ok(SPVError::CoinbaseMalformed)),
+            "{name}"
+        );
+    }
+    assert_eq!(spv.get_block_depth(&block), None);
+}
+
+#[test]
+fn register_block_depth_refuses_a_branch_longer_than_24() {
+    let env = Env::default();
+    let (spv, block) = signet_light(&env);
+    let (coinbase, branch) = signet_coinbase(&env);
+    assert_eq!(
+        spv.try_register_block_depth(&block, &coinbase, &padded(&env, &branch, 25)),
+        Err(Ok(SPVError::MerkleProofTooLong)),
+    );
+    // Checked before anything else, including whether the block is stored.
+    assert_eq!(
+        spv.try_register_block_depth(&BytesN::from_array(&env, &[0x99; 32]), &Bytes::new(&env), &padded(&env, &branch, 25)),
+        Err(Ok(SPVError::MerkleProofTooLong)),
+    );
+}
+
+#[test]
+fn register_block_depth_refuses_a_coinbase_that_does_not_fold_to_the_root() {
+    let env = Env::default();
+    let (spv, block) = signet_light(&env);
+    let (coinbase, branch) = signet_coinbase(&env);
+    let mut wrong = branch.clone();
+    wrong.set(2, BytesN::from_array(&env, &[0x44; 32]));
+    for b in [wrong, branch.slice(0..4), padded(&env, &branch, 6)] {
+        assert_eq!(
+            spv.try_register_block_depth(&block, &coinbase, &b),
+            Err(Ok(SPVError::MerkleProofInvalid)),
+        );
+    }
+    assert_eq!(spv.get_block_depth(&block), None);
+}
+
+#[test]
+fn register_block_depth_refuses_an_unknown_block_and_the_checkpoint() {
+    let env = Env::default();
+    let (spv, _) = signet_light(&env);
+    let (coinbase, branch) = signet_coinbase(&env);
+    assert_eq!(
+        spv.try_register_block_depth(&BytesN::from_array(&env, &[0x99; 32]), &coinbase, &branch),
+        Err(Ok(SPVError::HeaderNotFound)),
+    );
+    let mut cp = hex32(SIGNET_CP_HASH);
+    cp.reverse();
+    assert_eq!(
+        spv.try_register_block_depth(&BytesN::from_array(&env, &cp), &coinbase, &branch),
+        Err(Ok(SPVError::BlockNotAfterCheckpoint)),
+    );
+}
+
+#[test]
+fn register_block_depth_is_idempotent_and_never_changes_a_recorded_depth() {
+    let env = Env::default();
+    let (spv, block) = signet_light_with_depth(&env);
+    let (coinbase, branch) = signet_coinbase(&env);
+    assert_eq!(spv.register_block_depth(&block, &coinbase, &branch), 5);
+    // A recorded depth is returned as is, whatever the call carries.
+    assert_eq!(spv.register_block_depth(&block, &coinbase, &branch.slice(0..4)), 5);
+    assert_eq!(spv.register_block_depth(&block, &Bytes::new(&env), &padded(&env, &branch, 6)), 5);
+    assert_eq!(spv.get_block_depth(&block), Some(5));
+    let (tx, payment_branch) = signet_payment(&env);
+    spv.verify_transaction(&block, &payment_branch, &SIGNET_TX_INDEX, &tx, &1);
+}
+
+/// Depth is recorded per block hash: a fork block at the same height keeps
+/// its own depth and does not change what a best-chain proof must match.
+#[test]
+fn a_fork_block_depth_does_not_affect_a_best_chain_proof() {
+    let env = Env::default();
+    let light = new_light(&env);
+
+    // Fork A: one transaction (depth 0). Best chain B: two (depth 1), heavier.
+    let fork_coinbase = coinbase_tx(0xaa);
+    let txs = block_txs(2);
+    let txids: std::vec::Vec<[u8; 32]> = txs.iter().map(|t| sha256d_bytes(&env, t)).collect();
+    let chain_a = mine_chain(&env, &CP_HASH, &[sha256d_bytes(&env, &fork_coinbase)], T0 + 1);
+    let chain_b = mine_chain(&env, &CP_HASH, &[compute_merkle_root(&env, &txids), [0xb1; 32]], T0 + 100);
+    light.client.submit_headers(&to_sdk_headers(&env, &chain_a));
+    light.client.submit_headers(&to_sdk_headers(&env, &chain_b));
+    let a = hash_header(&env, &chain_a[0]);
+    let b = hash_header(&env, &chain_b[0]);
+    assert_eq!(light.client.get_canonical_hash(&(CP_HEIGHT + 1)), Some(b.clone()));
+
+    let empty = Vec::new(&env);
+    assert_eq!(light.client.register_block_depth(&a, &Bytes::from_slice(&env, &fork_coinbase), &empty), 0);
+    let cb_proof = to_sdk_proof(&env, &compute_merkle_proof(&env, &txids, 0));
+    assert_eq!(light.client.register_block_depth(&b, &Bytes::from_slice(&env, &txs[0]), &cb_proof), 1);
+    assert_eq!(light.client.get_block_depth(&a), Some(0));
+    assert_eq!(light.client.get_block_depth(&b), Some(1));
+
+    let tx1 = Bytes::from_slice(&env, &txs[1]);
+    let proof1 = to_sdk_proof(&env, &compute_merkle_proof(&env, &txids, 1));
+    assert_eq!(light.client.verify_transaction(&b, &proof1, &1, &tx1, &1).block_hash, b);
+    assert_eq!(
+        light.client.try_verify_transaction(&b, &empty, &0, &tx1, &1),
+        Err(Ok(SPVError::MerkleDepthMismatch)),
+    );
+}
+
+#[test]
+fn block_depth_is_kept_for_the_header_window() {
+    let env = Env::default();
+    testnet_ledger(&env);
+    let light = light_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
+    let raw = coinbase_tx(0x42);
+    let block = submit_single_block(&env, &light, sha256d_bytes(&env, &raw));
+    light.client.register_block_depth(&block, &Bytes::from_slice(&env, &raw), &Vec::new(&env));
+    let id = light.client.address.clone();
+    let depth_key = crate::storage::DataKey::BlockDepth(block.clone());
+    let header_key = crate::storage::DataKey::Header(block.clone());
+    assert_eq!(spv_ttl(&env, &id, &depth_key), spv_ttl(&env, &id, &header_key));
+
+    // Touched together: a later read extends both to the same window.
+    advance_ledgers(&env, TESTNET_TTL - 10);
+    assert_eq!(light.client.get_block_depth(&block), Some(0));
+    light.client.get_header(&block);
+    assert_eq!(spv_ttl(&env, &id, &depth_key), spv_ttl(&env, &id, &header_key));
+}
+
+/// Resources of recording a block's depth and of a proof against a recorded
+/// depth, on the Signet block (`cargo test -p bitcoin-spv
+/// block_depth_call_resources -- --nocapture`).
+#[test]
+fn block_depth_call_resources() {
+    let env = Env::default();
+    let (spv, block) = signet_light(&env);
+    let report = |name: &str| {
+        let r = env.cost_estimate().resources();
+        std::println!(
+            "{name:<34} cpu {:>8}  mem {:>6}  reads {:>2}  writes {:>2}  write bytes {:>4}",
+            r.instructions,
+            r.mem_bytes,
+            r.disk_read_entries + r.memory_read_entries,
+            r.write_entries,
+            r.write_bytes
+        );
+        r
+    };
+    let (coinbase, branch) = signet_coinbase(&env);
+    spv.register_block_depth(&block, &coinbase, &branch);
+    let r = report("register_block_depth");
+    assert_eq!(r.write_entries, 1);
+    let (tx, payment_branch) = signet_payment(&env);
+    spv.verify_transaction(&block, &payment_branch, &SIGNET_TX_INDEX, &tx, &1);
+    let r = report("verify_transaction, depth recorded");
+    assert_eq!(r.write_entries, 0);
 }

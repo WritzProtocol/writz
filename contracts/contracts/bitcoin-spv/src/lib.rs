@@ -1,5 +1,6 @@
 #![no_std]
 
+mod coinbase;
 mod crypto;
 mod difficulty;
 mod error;
@@ -19,16 +20,17 @@ use soroban_sdk::{
     contract, contractevent, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Vec, U256,
 };
 
+use crate::coinbase::has_coinbase_shape;
 use crate::crypto::sha256d;
 use crate::difficulty::{
     bits_to_target, expected_bits, validate_proof_of_work, work_from_target, RETARGET_INTERVAL,
 };
 use crate::header::{bits_of, hash_header, merkle_root_of, prev_hash_of, time_of};
-use crate::merkle::verify_merkle_inclusion;
+use crate::merkle::{check_branch_bounds, verify_merkle_inclusion, MAX_MERKLE_DEPTH};
 use crate::storage::{
-    get_best_tip, get_canonical, get_checkpoint, get_config, get_header, get_pending_reorg,
+    get_best_tip, get_block_depth, get_canonical, get_checkpoint, get_config, get_header, get_pending_reorg,
     has_pending_reorg, header_ttl, remove_pending_reorg, set_best_tip, set_canonical,
-    set_checkpoint, set_config, set_header, set_pending_reorg,
+    set_block_depth, set_checkpoint, set_config, set_header, set_pending_reorg,
 };
 pub use crate::storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS};
 
@@ -319,6 +321,12 @@ impl BitcoinSpvContract {
         get_header(&env, &block_hash, header_ttl(&env))
     }
 
+    /// Returns the depth of the block's transaction tree recorded by
+    /// `register_block_depth`, or `None` if it has not been recorded.
+    pub fn get_block_depth(env: Env, block_hash: BytesN<32>) -> Option<u32> {
+        get_block_depth(&env, &block_hash, header_ttl(&env))
+    }
+
     /// Returns the most-work chain's block hash at `height`, if known.
     ///
     /// `None` above the best tip, and, while a chain switch is pending, at
@@ -459,6 +467,56 @@ impl BitcoinSpvContract {
         Ok(has_pending_reorg(&env))
     }
 
+    // ── Block tree depth ─────────────────────────────────────────────────────
+
+    /// Record the depth of a stored block's transaction tree from its
+    /// coinbase. `verify_transaction` requires every Merkle branch for the
+    /// block to have exactly this length. Permissionless.
+    ///
+    /// The coinbase is the block's transaction at index 0, so its branch is
+    /// as long as the tree is deep. Checks, in order:
+    ///
+    /// - `coinbase_merkle_proof` is at most 24 hashes (`MerkleProofTooLong`).
+    /// - The block is stored (`HeaderNotFound`) and after the checkpoint
+    ///   (`BlockNotAfterCheckpoint`).
+    /// - If the depth is already recorded, it is returned unchanged and the
+    ///   coinbase is not read.
+    /// - `coinbase_raw_tx` has the shape of a coinbase in the non-witness
+    ///   serialization: not 64 bytes, exactly one input, whose previous
+    ///   outpoint is null (`CoinbaseMalformed`).
+    /// - Its txid and the branch fold to the block's Merkle root at index 0
+    ///   (`MerkleProofInvalid`).
+    ///
+    /// The depth is kept for the same window as the block's header. Returns
+    /// the depth.
+    pub fn register_block_depth(
+        env: Env,
+        block_hash: BytesN<32>,
+        coinbase_raw_tx: Bytes,
+        coinbase_merkle_proof: Vec<BytesN<32>>,
+    ) -> Result<u32, SPVError> {
+        if coinbase_merkle_proof.len() > MAX_MERKLE_DEPTH {
+            return Err(SPVError::MerkleProofTooLong);
+        }
+        let ttl = get_config(&env).ok_or(SPVError::NotInitialized)?.header_ttl_ledgers;
+        let checkpoint = get_checkpoint(&env).ok_or(SPVError::CheckpointNotSet)?;
+        let entry = get_header(&env, &block_hash, ttl).ok_or(SPVError::HeaderNotFound)?;
+        if entry.height <= checkpoint.height {
+            return Err(SPVError::BlockNotAfterCheckpoint);
+        }
+        if let Some(depth) = get_block_depth(&env, &block_hash, ttl) {
+            return Ok(depth);
+        }
+        if !has_coinbase_shape(&coinbase_raw_tx) {
+            return Err(SPVError::CoinbaseMalformed);
+        }
+        let txid = sha256d(&env, &coinbase_raw_tx);
+        verify_merkle_inclusion(&env, &txid, 0, &coinbase_merkle_proof, &entry.merkle_root)?;
+        let depth = coinbase_merkle_proof.len();
+        set_block_depth(&env, &block_hash, depth, ttl);
+        Ok(depth)
+    }
+
     // ── Verification ─────────────────────────────────────────────────────────
 
     /// Verify that a Bitcoin transaction is included in a confirmed block of
@@ -475,10 +533,15 @@ impl BitcoinSpvContract {
     /// - `merkle_proof`
     ///   Sibling hashes for the Merkle inclusion proof, ordered from leaf
     ///   level up to the level just below the root. An empty vector is valid
-    ///   for a single-transaction block (where txid == merkle_root).
+    ///   for a single-transaction block (where txid == merkle_root). At most
+    ///   24 hashes (`MerkleProofTooLong`), and exactly as many as the block's
+    ///   tree depth recorded with `register_block_depth`
+    ///   (`BlockDepthUnknown` before it is recorded, `MerkleDepthMismatch`
+    ///   for any other length).
     ///
     /// - `tx_index`
-    ///   The 0-based index of the transaction within the block.
+    ///   The 0-based index of the transaction within the block. Must be
+    ///   below `2^merkle_proof.len()` (`TxIndexOutOfRange`).
     ///
     /// - `raw_tx`
     ///   Raw transaction bytes **without witness data**. The txid is
@@ -513,6 +576,7 @@ impl BitcoinSpvContract {
         if raw_tx.len() == 64 {
             return Err(SPVError::AmbiguousTransactionLength);
         }
+        check_branch_bounds(&merkle_proof, tx_index)?;
 
         let ttl = get_config(&env).ok_or(SPVError::NotInitialized)?.header_ttl_ledgers;
         let checkpoint = get_checkpoint(&env).ok_or(SPVError::CheckpointNotSet)?;
@@ -535,6 +599,11 @@ impl BitcoinSpvContract {
         let confirmations = best.height - entry.height + 1;
         if confirmations < min_confirmations {
             return Err(SPVError::InsufficientConfirmations);
+        }
+
+        let depth = get_block_depth(&env, &block_hash, ttl).ok_or(SPVError::BlockDepthUnknown)?;
+        if merkle_proof.len() != depth {
+            return Err(SPVError::MerkleDepthMismatch);
         }
 
         let txid: BytesN<32> = sha256d(&env, &raw_tx);
