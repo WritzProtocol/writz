@@ -35,7 +35,7 @@ Ideas that fit in a weekend: a Soroban contract that releases something (an NFT,
 | [`@writz/sdk`](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) | npm | TypeScript in the browser, Node or Bun: testnet preset, relayer client with typed errors and `Retry-After`, `bitcoin-spv` and `writz-lend` clients | Published: [`npm install @writz/sdk`](https://www.npmjs.com/package/@writz/sdk) |
 | [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | Published: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
 
-Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.1.1. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
+Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
 
 ---
 
@@ -172,7 +172,7 @@ The same command generates a client for `writz-lend` (`--contract-id CBI4AGULYDC
 
 ## 5. From your Soroban contract
 
-Your contract calls `bitcoin-spv` with a cross-contract client. The crate `writz-spv-client` contains the client, the types and the output parser: add `writz-spv-client = "0.1"` to `Cargo.toml` and `use writz_spv_client::{find_output_value, BitcoinSpvClient};`. Without the crate, declare the result type yourself with these exact field names (they are decoded by name):
+Your contract calls `bitcoin-spv` with a cross-contract client. The crate `writz-spv-client` contains the client, the types and the output parser: add `writz-spv-client = "0.2"` (with `soroban-sdk = "30"`) to `Cargo.toml` and `use writz_spv_client::{find_output_value, BitcoinSpvClient};`. Without the crate, declare the result type yourself with these exact field names (they are decoded by name):
 
 ```rust
 use soroban_sdk::{contractclient, contracttype, Bytes, BytesN, Env, Vec};

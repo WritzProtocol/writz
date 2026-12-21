@@ -29,7 +29,7 @@ BITCOIN_SPV_ID         CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
 WRITZ_LEND_ID          CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
 TEST_USDC_SAC          CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA   (USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5, 7 decimals)
 SPV_CHECKPOINT_HEIGHT  331476   (signet; only later blocks can be proven)
-SOROBAN_SDK            soroban-sdk = "26"
+SOROBAN_SDK            soroban-sdk = "30"
 ```
 
 Source of truth for IDs: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md), machine-readable in [`contracts/deployments/testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json). The contracts are immutable; a new version gets a new ID there.
@@ -40,7 +40,7 @@ The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Any othe
 
 ```text
 NPM_PACKAGE     @writz/sdk         0.2.0   source packages/sdk                         npm install @writz/sdk
-CRATE           writz-spv-client   0.1.1   source contracts/contracts/writz-spv-client cargo add writz-spv-client
+CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-client cargo add writz-spv-client
 ```
 
 `npm install @writz/sdk` and `cargo add writz-spv-client` both work. The surface:
@@ -182,7 +182,7 @@ console.log(scValToNative(sim.result!.retval)); // { txid, block_hash, block_hei
 
 Runnable: [`examples/verify-bitcoin-tx`](https://github.com/WritzProtocol/writz/tree/main/examples/verify-bitcoin-tx).
 
-**Rust, cross-contract** (soroban-sdk 26):
+**Rust, cross-contract** (soroban-sdk 30):
 
 ```rust
 #[contracttype]

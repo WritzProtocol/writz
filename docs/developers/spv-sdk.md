@@ -107,14 +107,14 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | Package | Registry | For | Status |
 |---|---|---|---|
 | [`@writz/sdk`](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) | npm | TypeScript in the browser, Node or Bun: testnet preset, relayer client with typed errors and `Retry-After`, `bitcoin-spv` and `writz-lend` clients | 0.2.0: [`npm install @writz/sdk`](https://www.npmjs.com/package/@writz/sdk) |
-| [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | 0.1.1: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
+| [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | 0.2.0: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
 
 With `writz-spv-client` the contract below shrinks to the call itself:
 
 ```toml
 [dependencies]
-soroban-sdk = "26"
-writz-spv-client = "0.1"
+soroban-sdk = "30"
+writz-spv-client = "0.2"
 ```
 
 ```rust

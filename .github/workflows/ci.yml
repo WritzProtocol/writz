@@ -416,14 +416,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
-      - name: Install stellar-cli 28.1.0
+      - name: Install stellar-cli 30.1.0
         run: |
           curl -fL -o /tmp/stellar-cli.tar.gz \
-            https://github.com/stellar/stellar-cli/releases/download/v28.1.0/stellar-cli-28.1.0-x86_64-unknown-linux-gnu.tar.gz
-          echo "c1680deee94301d33ada7a17f98411e642a4248c727afbd2e43050d345746462  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+            https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b  /tmp/stellar-cli.tar.gz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin"
           tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
-          "$HOME/.local/bin/stellar" --version
+          "$HOME/.local/bin/stellar" --version 2>/dev/null
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: scripts/writz-lend-bindings.sh --check
 
@@ -440,9 +440,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: contracts
+      - name: Install stellar-cli 30.1.0
+        run: |
+          curl -fL -o /tmp/stellar-cli.tar.gz \
+            https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
+          "$HOME/.local/bin/stellar" --version 2>/dev/null
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # soroban-sdk 30 builds contract Wasm only through stellar-cli 30+,
+      # which shakes the contract spec after compiling.
       - name: Build the v1 contracts the run deploys
         working-directory: contracts
-        run: cargo build --release --target wasm32v1-none --locked -p bitcoin-spv -p writz-lend
+        run: |
+          stellar contract build --locked --package bitcoin-spv
+          stellar contract build --locked --package writz-lend
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
@@ -450,11 +463,11 @@ jobs:
         working-directory: scripts/deploy
         run: bun install --frozen-lockfile
       # Pinned by digest: the run was verified against this image
-      # (stellar-core v29, protocol 29).
+      # (stellar/quickstart:latest of 2026-12-17, protocol 30).
       - name: Start a local Stellar network
         run: |
           docker run -d --name stellar-local -p 8000:8000 \
-            stellar/quickstart@sha256:4c8bad1ef7341205b898f83d9489321da80c7bd74183100fc8e2a39a5938c7d5 \
+            stellar/quickstart@sha256:f71acf58972277966ca954ae24c8cec4c028b1dd7e0ee2d588d50e099e6ae14c \
             --local --enable rpc
           for i in $(seq 1 60); do
             if curl -sf http://localhost:8000/soroban/rpc -X POST -H 'content-type: application/json' \

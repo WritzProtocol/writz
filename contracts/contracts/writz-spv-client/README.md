@@ -4,12 +4,12 @@ Prove a Bitcoin transaction from your Soroban contract with the Writz `bitcoin-s
 
 `bitcoin-spv` stores Bitcoin block headers on Stellar, checks their proof-of-work and difficulty, and follows the most-work chain. `verify_transaction` proves that a transaction is in one of its blocks with at least N confirmations. This crate gives your contract the typed client, the result and error types, and an on-chain output parser, so you add one line to `Cargo.toml` instead of copying types or depending on a git commit.
 
-`no_std`, `soroban-sdk` 26.
+`no_std`, `soroban-sdk` 30. Build your contract with `stellar contract build` (stellar-cli 30 or later), which `soroban-sdk` 30 requires.
 
 ```toml
 [dependencies]
-soroban-sdk = "26"
-writz-spv-client = "0.1"
+soroban-sdk = "30"
+writz-spv-client = "0.2"
 ```
 
 ```rust

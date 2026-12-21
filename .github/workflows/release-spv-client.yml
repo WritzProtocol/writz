@@ -58,7 +58,13 @@ jobs:
             exit 1
           fi
       - run: cargo test -p writz-spv-client --locked
-      - run: cargo build -p writz-spv-client --release --target wasm32v1-none --locked
+      # The crate is a library, not a contract: this only checks that it
+      # compiles for the contract target. soroban-sdk 30 refuses a Wasm build
+      # unless stellar-cli 30+ drives it, so the variable stellar-cli sets is
+      # given here; a deployable contract is still built with the CLI.
+      - run: cargo check -p writz-spv-client --release --target wasm32v1-none --locked
+        env:
+          STELLAR_CLI_VERSION: 30.1.0
       - name: Authenticate with crates.io
         if: env.DRY_RUN != 'true'
         id: auth

@@ -363,7 +363,7 @@ writz/
 
 | Layer | Technology |
 |---|---|
-| Smart contracts | Rust, `soroban-sdk = "26"` |
+| Smart contracts | Rust, `soroban-sdk = "30"` |
 | Bitcoin scripting | P2WSH with an absolute CLTV timelock; `bitcoinjs-lib`, `ecpair` |
 | Bitcoin wallets | Xverse (sats-connect); a Signet test key in the browser on testnet |
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4 |
@@ -377,7 +377,7 @@ Versions match CI ([`.github/workflows/ci.yml`](https://github.com/WritzProtocol
 
 ```bash
 rustup target add wasm32v1-none
-cargo install stellar-cli --locked --version 28.1.0
+cargo install stellar-cli --locked --version 30.1.0
 node --version   # 22
 bun --version    # 1.3.14
 ```

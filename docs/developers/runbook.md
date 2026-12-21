@@ -38,7 +38,7 @@ Versions below are the ones CI pins.
 
 ```bash
 rustup target add wasm32v1-none
-# stellar-cli 28.1.0 (brew install stellar-cli, or cargo install --locked stellar-cli)
+# stellar-cli 30.1.0 (brew install stellar-cli, or cargo install --locked stellar-cli)
 node --version   # 22
 bun --version    # 1.3.14
 docker --version # for the local Stellar network
@@ -53,7 +53,7 @@ The contract Wasm files are gitignored, so a fresh clone has to build them first
 ```bash
 docker run -d --rm --name writz-local-stellar -p 8000:8000 \
   stellar/quickstart:latest --local --enable rpc
-(cd contracts && cargo build --release --target wasm32v1-none --locked -p bitcoin-spv -p writz-lend)
+(cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend)
 (cd scripts/deploy && bun install --frozen-lockfile)
 node scripts/deploy/e2e_local.mjs
 ```
