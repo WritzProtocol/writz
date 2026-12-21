@@ -53,7 +53,7 @@ interface FindingRow {
   last_alerted: number | null;
 }
 
-export type IncidentStatus = "pending" | "sent" | "already-paused";
+export type IncidentStatus = "pending" | "sent";
 
 /**
  * A critical finding the guardian pauses writz-lend for: one per open
@@ -492,8 +492,8 @@ export class StateStore {
   }
 
   /** Settle every pending incident at once: one transaction pauses the whole pool. */
-  settlePendingIncidents(status: Exclude<IncidentStatus, "pending">, transaction: string | null, now: number): void {
-    this.db.query("UPDATE guardian_incidents SET status = ?, tx_hash = ?, settled_at = ? WHERE status = 'pending'").run(status, transaction, now);
+  settlePendingIncidents(transaction: string, now: number): void {
+    this.db.query("UPDATE guardian_incidents SET status = 'sent', tx_hash = ?, settled_at = ? WHERE status = 'pending'").run(transaction, now);
   }
 
   markIncidentsAnnounced(incidents: readonly Incident[]): void {

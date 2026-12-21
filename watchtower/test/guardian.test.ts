@@ -30,13 +30,8 @@ class RecordingSink implements AlertSink {
 
 class FakeChain implements GuardianChain {
   constructor(private readonly order: string[]) {}
-  paused: boolean | Error = false;
   results: (string | Error)[] = [];
   pauses = 0;
-  async readPaused() {
-    if (this.paused instanceof Error) throw this.paused;
-    return this.paused;
-  }
   async pause(): Promise<string> {
     this.pauses++;
     this.order.push("pause");
@@ -227,7 +222,7 @@ describe("guardian incidents", () => {
   });
 });
 
-describe("guardian failures and an already paused pool", () => {
+describe("guardian failures and repeated pauses", () => {
   test("a failed pause alerts, degrades health, is retried on the next poll and resolves once sent", async () => {
     const order: string[] = [];
     const chain = new FakeChain(order);
@@ -286,34 +281,7 @@ describe("guardian failures and an already paused pool", () => {
     expect(guardianAlerts(sink).map((a) => a.key)).toEqual(["pause-failed", `pause:${TX}`, "pause-failed"]);
   });
 
-  test("an already paused pool sends nothing and says so", async () => {
-    const order: string[] = [];
-    const chain = new FakeChain(order);
-    chain.paused = true;
-    const check = new FakeCheck("W9");
-    const { runner, sink } = await setup({ checks: [check], chain, order });
-    check.findings = [critical()];
-    await runner.tick();
-    expect(chain.pauses).toBe(0);
-    const notices = guardianAlerts(sink);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ kind: "notice", severity: "page" });
-    expect(notices[0]!.key).toStartWith("already-paused:");
-    expect(notices[0]!.values).toEqual({ guardian: GUARDIAN, incidents: ["W9 k"] });
-  });
-
-  test("a read of the pause flag that fails never blocks the pause", async () => {
-    const order: string[] = [];
-    const chain = new FakeChain(order);
-    chain.paused = new TypeError("writz-lend configuration paused is not a boolean");
-    const check = new FakeCheck("W9");
-    const { runner } = await setup({ checks: [check], chain, order });
-    check.findings = [critical()];
-    await runner.tick();
-    expect(chain.pauses).toBe(1);
-  });
-
-  test("a later incident after a pause sends a new transaction", async () => {
+  test("a later incident after a pause sends a new transaction, never skipped as already paused", async () => {
     const order: string[] = [];
     const chain = new FakeChain(order);
     chain.results = [TX, TX2];

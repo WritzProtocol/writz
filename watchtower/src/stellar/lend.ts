@@ -80,13 +80,6 @@ async function configEntry(stellar: StellarReader, lendId: string): Promise<Reco
   return struct(raw, "writz-lend configuration");
 }
 
-/** writz-lend's `paused` flag, read from its configuration entry (there is no getter). */
-export async function readPaused(stellar: StellarReader, lendId: string): Promise<boolean> {
-  const { paused } = await configEntry(stellar, lendId);
-  if (typeof paused !== "boolean") throw new TypeError("writz-lend configuration paused is not a boolean");
-  return paused;
-}
-
 /** writz-lend's admin, read from its configuration entry. */
 export async function readLendAdmin(stellar: StellarReader, lendId: string): Promise<string> {
   const { admin } = await configEntry(stellar, lendId);

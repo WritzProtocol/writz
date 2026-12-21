@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Account, Address, Keypair, Networks, Operation, scValToNative, SorobanDataBuilder, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { sorobanGuardian } from "../src/guardian/chain.ts";
 import { GuardianSigner } from "../src/guardian/signer.ts";
-import { FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+import { LEND_ID, SPV_ID } from "./helpers.ts";
 
 const PASSPHRASE = Networks.TESTNET;
 const HASH = "ef".repeat(32);
@@ -110,7 +110,7 @@ function chainFor(mode: Mode, fee = 123_456) {
   const signer = GuardianSigner.random();
   const rpc = fakeRpc(signer, mode);
   stops.push(rpc.stop);
-  const chain = sorobanGuardian({ writzLendId: LEND_ID, rpcUrl: rpc.url, networkPassphrase: PASSPHRASE, feeStroops: fee, maxResourceFeeStroops: 1_000_000, timeoutSeconds: 5 }, signer, new FakeStellar());
+  const chain = sorobanGuardian({ writzLendId: LEND_ID, rpcUrl: rpc.url, networkPassphrase: PASSPHRASE, feeStroops: fee, maxResourceFeeStroops: 1_000_000, timeoutSeconds: 5 }, signer);
   return { chain, rpc, signer };
 }
 
@@ -134,7 +134,7 @@ describe("guardian_pause through the writz-lend bindings", () => {
     expect(call.args().map((a) => scValToNative(a))).toEqual([signer.publicKey]);
   });
 
-  test("on a pool already paused (the flag unread) the call is still sent: the contract makes it a no-op", async () => {
+  test("on a pool already paused the call is still sent: the contract makes it a no-op", async () => {
     const { chain, rpc } = chainFor("paused-pool");
     expect(await chain.pause()).toBe(HASH);
     expect(rpc.sent).toHaveLength(1);

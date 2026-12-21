@@ -20,7 +20,7 @@ export function triggersPause(source: FindingSource, severity: Severity): boolea
 /** Errors from RPC can be long; alerts and /health carry the start. */
 const MAX_ERROR = 300;
 
-type Attempt = { at: number; outcome: "sent" | "already-paused"; transaction: string | null } | { at: number; outcome: "failed"; error: string };
+type Attempt = { at: number; outcome: "sent"; transaction: string } | { at: number; outcome: "failed"; error: string };
 
 export interface GuardianHealth {
   mode: "pause";
@@ -41,14 +41,14 @@ export interface GuardianHealth {
  * that resolves and opens again is a new incident. One transaction pauses
  * the whole pool, so every incident pending at that moment is settled by it.
  *
- * - The pool is read first: already paused, nothing is sent. A read that
- *   fails or does not decode never blocks the pause: it is sent anyway,
- *   since the contract changes nothing on a paused pool.
+ * - It is sent whatever the pool's state, never skipped on what an RPC
+ *   reports: on a pool already paused the contract changes nothing, at the
+ *   cost of one capped fee.
  * - At most one attempt per poll. A failure keeps the incidents pending,
  *   raises a `critical` finding and is retried on the next poll, across
  *   restarts too.
- * - Each settlement becomes a notice: the transaction and its link, or that
- *   the pool was already paused, with the incidents it covers.
+ * - Each transaction becomes a notice with its link and the incidents it
+ *   covers.
  */
 export class Guardian {
   private attempt: Attempt | null = null;
@@ -77,27 +77,14 @@ export class Guardian {
   async settle(poll: number): Promise<void> {
     if (this.store.incidents("pending").length === 0) return;
     if (this.attempt?.at === poll) {
-      if (this.attempt.outcome !== "failed") this.store.settlePendingIncidents(this.attempt.outcome, this.attempt.transaction, poll);
-      return;
-    }
-
-    let paused: boolean | null = null;
-    try {
-      paused = await this.chain.readPaused();
-    } catch (err) {
-      this.log.warn("could not read whether writz-lend is paused; sending guardian_pause anyway", { error: errorMessage(err) });
-    }
-    if (paused === true) {
-      this.attempt = { at: poll, outcome: "already-paused", transaction: null };
-      this.store.settlePendingIncidents("already-paused", null, poll);
-      this.log.warn("writz-lend is already paused; no guardian transaction sent");
+      if (this.attempt.outcome === "sent") this.store.settlePendingIncidents(this.attempt.transaction, poll);
       return;
     }
 
     try {
       const transaction = await this.chain.pause();
       this.attempt = { at: poll, outcome: "sent", transaction };
-      this.store.settlePendingIncidents("sent", transaction, poll);
+      this.store.settlePendingIncidents(transaction, poll);
       this.log.warn("guardian_pause confirmed: writz-lend is paused", { transaction });
     } catch (err) {
       const error = errorMessage(err).slice(0, MAX_ERROR);
@@ -115,34 +102,21 @@ export class Guardian {
     const announce = this.store.unannouncedIncidents();
     const groups = new Map<string, Incident[]>();
     for (const i of announce) {
-      const key = i.status === "sent" ? `pause:${i.transaction}` : `already-paused:${i.settledAt}`;
-      groups.set(key, [...(groups.get(key) ?? []), i]);
+      const transaction = i.transaction!;
+      groups.set(transaction, [...(groups.get(transaction) ?? []), i]);
     }
     const findings: Finding[] = [];
-    for (const [key, incidents] of groups) {
+    for (const [transaction, incidents] of groups) {
       const covered = incidents.map(label);
-      const first = incidents[0]!;
-      if (first.status === "sent") {
-        const transaction = first.transaction!;
-        const link = this.txLink(transaction);
-        findings.push({
-          key,
-          severity: "critical",
-          notice: true,
-          summary: `Guardian pause sent: guardian_pause confirmed in transaction ${link ?? transaction}, writz-lend is paused, for ${covered.join(", ")}`,
-          values: { transaction, link, guardian: this.account, incidents: covered },
-          sources: [],
-        });
-      } else {
-        findings.push({
-          key,
-          severity: "page",
-          notice: true,
-          summary: `writz-lend was already paused: no guardian transaction was needed for ${covered.join(", ")}`,
-          values: { guardian: this.account, incidents: covered },
-          sources: [],
-        });
-      }
+      const link = this.txLink(transaction);
+      findings.push({
+        key: `pause:${transaction}`,
+        severity: "critical",
+        notice: true,
+        summary: `Guardian pause sent: guardian_pause confirmed in transaction ${link ?? transaction}, writz-lend is paused, for ${covered.join(", ")}`,
+        values: { transaction, link, guardian: this.account, incidents: covered },
+        sources: [],
+      });
     }
     const failing = this.failing();
     if (failing !== null) {

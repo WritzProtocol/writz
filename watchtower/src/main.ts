@@ -47,7 +47,6 @@ async function main(): Promise<void> {
             timeoutSeconds: GUARDIAN_TX_TIMEOUT_SECONDS,
           },
           config.guardian.signer,
-          stellar,
         ),
         store,
         log,
