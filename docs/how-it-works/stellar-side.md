@@ -63,7 +63,7 @@ pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
 - A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
 - The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance deployed on 2026-11-19 predates the guardian role
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates the last five.
 
 **Deployed:** `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
 
@@ -185,6 +185,11 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `entry_ttl_set` | writz-lend | Admin changed `entry_ttl_ledgers` |
 | `guardian_set` | writz-lend | Admin set, changed or cleared the guardian |
 | `guardian_paused` | writz-lend | Guardian paused new deposits/borrows/supply (not emitted when the pool was already paused) |
+| `max_total_borrowed_set` | writz-lend | Admin changed the exposure cap `max_total_borrowed` |
+| `borrow_timelock_margin_set` | writz-lend | Admin changed the borrow timelock margin, in Bitcoin blocks |
+| `max_tip_age_set` | writz-lend | Admin changed how old the `bitcoin-spv` tip may be, in seconds |
+| `relayer_set` | writz-lend | Admin changed the relayer allowed to publish release PSBTs |
+| `spv_contract_set` | writz-lend | Admin changed the `bitcoin-spv` contract used for deposit verification |
 | `ttls_set` | bitcoin-spv | Admin changed the header and consumed-marker windows |
 | `submitter_set` | bitcoin-spv | Admin restricted header submission to an address, or reopened it to everyone |
 | `consumer_set` | bitcoin-spv | Admin registered or removed a lending contract allowed to consume deposit txids |

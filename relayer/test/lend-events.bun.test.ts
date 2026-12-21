@@ -95,6 +95,18 @@ describe("decodeLendEvent", () => {
 
   test("administrative events are not archived", () => {
     expect(decodeLendEvent(paused(1), CONTRACT)).toBeNull();
+    const admin = new Address(SUPPLIER).toScVal();
+    const setters: [string, xdr.ScVal][] = [
+      ["max_total_borrowed_set", map({ max_total_borrowed: i128(1_000_000_000n) })],
+      ["borrow_timelock_margin_set", map({ borrow_timelock_margin_blocks: nativeToScVal(5_000, { type: "u32" }) })],
+      ["max_tip_age_set", map({ max_tip_age_secs: nativeToScVal(3_600, { type: "u64" }) })],
+      ["relayer_set", map({ new_relayer: new Address(GUARDIAN).toScVal() })],
+      ["spv_contract_set", map({ new_spv_contract: new Address(GUARDIAN).toScVal() })],
+    ];
+    setters.forEach(([name, value], n) => {
+      const event: RawLendEvent = { id: `event-${String(n + 2).padStart(4, "0")}`, ledger: 102 + n, txHash: `hash${n + 2}`, topic: [sym(name), admin], value };
+      expect(decodeLendEvent(event, CONTRACT)).toBeNull();
+    });
   });
 
   test("guardian_set keeps the admin as its subject and the guardian as its data", () => {

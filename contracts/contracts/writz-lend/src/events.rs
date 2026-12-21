@@ -116,6 +116,51 @@ pub struct EntryTtlSetEvent {
     pub entry_ttl_ledgers: u32,
 }
 
+/// Emitted when the admin changes the cap on total outstanding borrows - see
+/// `set_max_total_borrowed`.
+#[contractevent(topics = ["max_total_borrowed_set"])]
+pub struct MaxTotalBorrowedSetEvent {
+    #[topic]
+    pub admin:              Address,
+    pub max_total_borrowed: i128,
+}
+
+/// Emitted when the admin changes how many Bitcoin blocks a borrow must
+/// leave before the position's timelock - see `set_borrow_timelock_margin`.
+#[contractevent(topics = ["borrow_timelock_margin_set"])]
+pub struct BorrowTimelockMarginSetEvent {
+    #[topic]
+    pub admin:                         Address,
+    pub borrow_timelock_margin_blocks: u32,
+}
+
+/// Emitted when the admin changes how old the `bitcoin-spv` tip may be, in
+/// seconds, for `borrow` and `liquidate` to rely on it - see `set_max_tip_age`.
+#[contractevent(topics = ["max_tip_age_set"])]
+pub struct MaxTipAgeSetEvent {
+    #[topic]
+    pub admin:            Address,
+    pub max_tip_age_secs: u64,
+}
+
+/// Emitted when the admin changes the relayer allowed to call
+/// `publish_release_psbt` - see `set_relayer`.
+#[contractevent(topics = ["relayer_set"])]
+pub struct RelayerSetEvent {
+    #[topic]
+    pub admin:       Address,
+    pub new_relayer: Address,
+}
+
+/// Emitted when the admin changes the `bitcoin-spv` contract that verifies
+/// deposits - see `set_spv_contract`.
+#[contractevent(topics = ["spv_contract_set"])]
+pub struct SpvContractSetEvent {
+    #[topic]
+    pub admin:            Address,
+    pub new_spv_contract: Address,
+}
+
 /// Emitted when the admin sets, changes or clears (`None`) the guardian -
 /// see `set_guardian`.
 #[contractevent(topics = ["guardian_set"])]

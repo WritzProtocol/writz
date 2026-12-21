@@ -3832,3 +3832,63 @@ fn closed_and_liquidated_positions_are_returned_as_stored() {
     assert_eq!(view.status, PositionStatus::Liquidated);
     assert_same_position(&view, &stored_position(&s, &txid));
 }
+
+// ── Admin setter events ──────────────────────────────────────────────────────
+
+#[test]
+fn set_max_total_borrowed_emits_max_total_borrowed_set() {
+    use crate::events::MaxTotalBorrowedSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    s.client.set_max_total_borrowed(&s.admin, &400_000_000_i128);
+    let expected = MaxTotalBorrowedSetEvent { admin: s.admin.clone(), max_total_borrowed: 400_000_000 };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+
+#[test]
+fn set_borrow_timelock_margin_emits_borrow_timelock_margin_set() {
+    use crate::events::BorrowTimelockMarginSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    s.client.set_borrow_timelock_margin(&s.admin, &5_000);
+    let expected = BorrowTimelockMarginSetEvent { admin: s.admin.clone(), borrow_timelock_margin_blocks: 5_000 };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+
+#[test]
+fn set_max_tip_age_emits_max_tip_age_set() {
+    use crate::events::MaxTipAgeSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    s.client.set_max_tip_age(&s.admin, &3_600);
+    let expected = MaxTipAgeSetEvent { admin: s.admin.clone(), max_tip_age_secs: 3_600 };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+
+#[test]
+fn set_relayer_emits_relayer_set() {
+    use crate::events::RelayerSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    let new_relayer = Address::generate(&s.env);
+    s.client.set_relayer(&s.admin, &new_relayer);
+    let expected = RelayerSetEvent { admin: s.admin.clone(), new_relayer };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+
+#[test]
+fn set_spv_contract_emits_spv_contract_set() {
+    use crate::events::SpvContractSetEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    let new_spv_contract = Address::generate(&s.env);
+    s.client.set_spv_contract(&s.admin, &new_spv_contract);
+    let expected = SpvContractSetEvent { admin: s.admin.clone(), new_spv_contract };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+

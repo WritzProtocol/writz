@@ -13,7 +13,7 @@ export type WatchedContract = "writz-lend" | "bitcoin-spv";
 
 export const WATCHED_CONTRACTS: readonly WatchedContract[] = ["writz-lend", "bitcoin-spv"];
 
-type FieldKind = "address" | "optional-address" | "bool" | "u32";
+type FieldKind = "address" | "optional-address" | "bool" | "u32" | "u64" | "i128";
 
 interface EventShape {
   /** What the caller topic is, for summaries. */
@@ -28,6 +28,11 @@ export const CONFIG_EVENTS: Record<WatchedContract, Record<string, EventShape>> 
     entry_ttl_set: { caller: "admin", fields: { entry_ttl_ledgers: "u32" } },
     guardian_set: { caller: "admin", fields: { guardian: "optional-address" } },
     guardian_paused: { caller: "guardian", fields: {} },
+    max_total_borrowed_set: { caller: "admin", fields: { max_total_borrowed: "i128" } },
+    borrow_timelock_margin_set: { caller: "admin", fields: { borrow_timelock_margin_blocks: "u32" } },
+    max_tip_age_set: { caller: "admin", fields: { max_tip_age_secs: "u64" } },
+    relayer_set: { caller: "admin", fields: { new_relayer: "address" } },
+    spv_contract_set: { caller: "admin", fields: { new_spv_contract: "address" } },
   },
   "bitcoin-spv": {
     ttls_set: { caller: "admin", fields: { header_ttl_ledgers: "u32", consumed_ttl_ledgers: "u32" } },
@@ -49,6 +54,10 @@ export interface ConfigEvent {
   fields: Record<string, string | null>;
 }
 
+const U64_MAX = (1n << 64n) - 1n;
+const I128_MIN = -(1n << 127n);
+const I128_MAX = (1n << 127n) - 1n;
+
 function isAddress(value: unknown): value is string {
   return typeof value === "string" && (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value));
 }
@@ -68,6 +77,12 @@ function field(kind: FieldKind, value: unknown, what: string): string | null {
     case "u32":
       if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new TypeError(`${what} is not a u32`);
       return String(value);
+    case "u64":
+      if (typeof value !== "bigint" || value < 0n || value > U64_MAX) throw new TypeError(`${what} is not a u64`);
+      return value.toString();
+    case "i128":
+      if (typeof value !== "bigint" || value < I128_MIN || value > I128_MAX) throw new TypeError(`${what} is not an i128`);
+      return value.toString();
   }
 }
 
