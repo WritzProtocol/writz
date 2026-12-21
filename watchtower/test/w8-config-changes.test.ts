@@ -12,6 +12,9 @@ const NOW = new Date("2026-12-01T12:00:00Z");
 const ADMIN = Keypair.random().publicKey();
 const GUARDIAN = Keypair.random().publicKey();
 const ORACLE = "CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB";
+const RELAYER = Keypair.random().publicKey();
+/** A borrow cap above 2^64, so the i128 data is decoded without a narrowing. */
+const MAX_BORROWED = 12_345_678_901_234_567_890_123n;
 const CONFIG_KEY = JSON.stringify(["Config"]);
 
 const sym = (s: string) => xdr.ScVal.scvSymbol(s);
@@ -48,6 +51,11 @@ const lendEvents = () => [
   recorded(LEND_ID, "guardian_set", ADMIN, map({ guardian: addr(GUARDIAN) })),
   recorded(LEND_ID, "guardian_set", ADMIN, map({ guardian: xdr.ScVal.scvVoid() })),
   recorded(LEND_ID, "guardian_paused", GUARDIAN, map({})),
+  recorded(LEND_ID, "max_total_borrowed_set", ADMIN, map({ max_total_borrowed: nativeToScVal(MAX_BORROWED, { type: "i128" }) })),
+  recorded(LEND_ID, "borrow_timelock_margin_set", ADMIN, map({ borrow_timelock_margin_blocks: nativeToScVal(5_000, { type: "u32" }) })),
+  recorded(LEND_ID, "max_tip_age_set", ADMIN, map({ max_tip_age_secs: nativeToScVal(3_600, { type: "u64" }) })),
+  recorded(LEND_ID, "relayer_set", ADMIN, map({ new_relayer: addr(RELAYER) })),
+  recorded(LEND_ID, "spv_contract_set", ADMIN, map({ new_spv_contract: addr(SPV_ID) })),
 ];
 const spvEvents = () => [
   recorded(SPV_ID, "ttls_set", ADMIN, map({ header_ttl_ledgers: nativeToScVal(1_555_200, { type: "u32" }), consumed_ttl_ledgers: nativeToScVal(3_110_400, { type: "u32" }) })),
@@ -86,6 +94,11 @@ describe("W8 configuration events", () => {
       { contract: "writz-lend", name: "guardian_set", caller: ADMIN, fields: { guardian: GUARDIAN } },
       { contract: "writz-lend", name: "guardian_set", caller: ADMIN, fields: { guardian: null } },
       { contract: "writz-lend", name: "guardian_paused", caller: GUARDIAN, fields: {} },
+      { contract: "writz-lend", name: "max_total_borrowed_set", caller: ADMIN, fields: { max_total_borrowed: MAX_BORROWED.toString() } },
+      { contract: "writz-lend", name: "borrow_timelock_margin_set", caller: ADMIN, fields: { borrow_timelock_margin_blocks: "5000" } },
+      { contract: "writz-lend", name: "max_tip_age_set", caller: ADMIN, fields: { max_tip_age_secs: "3600" } },
+      { contract: "writz-lend", name: "relayer_set", caller: ADMIN, fields: { new_relayer: RELAYER } },
+      { contract: "writz-lend", name: "spv_contract_set", caller: ADMIN, fields: { new_spv_contract: SPV_ID } },
     ]);
     expect(spvEvents().map((e) => decodeConfigEvent("bitcoin-spv", e))).toEqual([
       { contract: "bitcoin-spv", name: "ttls_set", caller: ADMIN, fields: { header_ttl_ledgers: "1555200", consumed_ttl_ledgers: "3110400" } },
@@ -101,7 +114,7 @@ describe("W8 configuration events", () => {
     const lend = lendEvents();
     const spv = spvEvents();
     const findings = await run(stellarWith(), store, { lend, spv });
-    expect(findings).toHaveLength(11);
+    expect(findings).toHaveLength(16);
     for (const f of findings) expect(f).toMatchObject({ severity: "page", notice: true, values: { planned: null } });
     const oracle = findings.find((f) => f.values.event === "oracle_set")!;
     expect(oracle).toMatchObject({ key: `event:${lend[1]!.id}`, values: { contract: "writz-lend", caller: ADMIN, txHash: lend[1]!.txHash, ledger: 150, fields: { new_oracle: ORACLE } } });
@@ -142,6 +155,23 @@ describe("W8 configuration events", () => {
       "ttls_set.header_ttl_ledgers is not a u32",
     ]);
   });
+
+  test("a u64 or i128 field of another type or out of range pages", async () => {
+    const store = await primed();
+    const tipAgeAsU32 = recorded(LEND_ID, "max_tip_age_set", ADMIN, map({ max_tip_age_secs: nativeToScVal(3_600, { type: "u32" }) }));
+    const tipAgeNegative = recorded(LEND_ID, "max_tip_age_set", ADMIN, map({ max_tip_age_secs: nativeToScVal(-1n, { type: "i128" }) }));
+    const tipAgeTooLarge = recorded(LEND_ID, "max_tip_age_set", ADMIN, map({ max_tip_age_secs: nativeToScVal(1n << 64n, { type: "u128" }) }));
+    const capAsU32 = recorded(LEND_ID, "max_total_borrowed_set", ADMIN, map({ max_total_borrowed: nativeToScVal(1, { type: "u32" }) }));
+    const capTooLarge = recorded(LEND_ID, "max_total_borrowed_set", ADMIN, map({ max_total_borrowed: nativeToScVal(1n << 127n, { type: "u128" }) }));
+    const findings = await run(stellarWith(), store, { lend: [tipAgeAsU32, tipAgeNegative, tipAgeTooLarge, capAsU32, capTooLarge] });
+    expect(findings.map((f) => [f.severity, f.values.error])).toEqual([
+      ["page", "max_tip_age_set.max_tip_age_secs is not a u64"],
+      ["page", "max_tip_age_set.max_tip_age_secs is not a u64"],
+      ["page", "max_tip_age_set.max_tip_age_secs is not a u64"],
+      ["page", "max_total_borrowed_set.max_total_borrowed is not an i128"],
+      ["page", "max_total_borrowed_set.max_total_borrowed is not an i128"],
+    ]);
+  });
 });
 
 describe("W8 planned changes", () => {
@@ -162,6 +192,18 @@ describe("W8 planned changes", () => {
     const [g] = await run(stellarWith(), store, { lend: [second] }, env);
     expect(g).toMatchObject({ severity: "page", values: { planned: null } });
     expect(g!.summary).toContain(`planned entries already used: rotate-oracle (used by event ${first.id})`);
+  });
+
+  test("a planned borrow cap matches the event's i128 value exactly", async () => {
+    const store = await primed();
+    const env = planned([{ id: "raise-cap", contract: "writz-lend", event: "max_total_borrowed_set", fields: { max_total_borrowed: MAX_BORROWED.toString() }, expires }]);
+    const off = recorded(LEND_ID, "max_total_borrowed_set", ADMIN, map({ max_total_borrowed: nativeToScVal(MAX_BORROWED + 1n, { type: "i128" }) }));
+    const exact = recorded(LEND_ID, "max_total_borrowed_set", ADMIN, map({ max_total_borrowed: nativeToScVal(MAX_BORROWED, { type: "i128" }) }));
+    const findings = await run(stellarWith(), store, { lend: [off, exact] }, env);
+    expect(findings.map((f) => [f.severity, f.values.planned])).toEqual([
+      ["page", null],
+      ["info", "raise-cap"],
+    ]);
   });
 
   test("an event matching a planned transaction is info", async () => {

@@ -18,7 +18,9 @@ interface EntrySnapshot {
  * W8: every configuration change of writz-lend and bitcoin-spv.
  *
  * - Each configuration event (`paused_set`, `oracle_set`, `entry_ttl_set`,
- *   `guardian_set`, `guardian_paused`; `ttls_set`, `submitter_set`,
+ *   `guardian_set`, `guardian_paused`, `max_total_borrowed_set`,
+ *   `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`,
+ *   `spv_contract_set`; `ttls_set`, `submitter_set`,
  *   `consumer_set`, `admin_set`) is a `page` naming the event, the caller,
  *   the transaction and the new values. One that matches a planned change
  *   (`WATCHTOWER_W8_PLANNED`) is `info` instead; a planned entry matches one

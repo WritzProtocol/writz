@@ -257,7 +257,7 @@ pub fn liquidate(keeper: Address, txid: BytesN<32>) -> Result<(), WritzLendError
 
 ### `set_max_total_borrowed`
 
-Sets the pool's exposure cap, the most USDC that can be borrowed in total (`max_total_borrowed`, 50,000 USDC by default); a borrow past it fails with `ExposureCapExceeded`. Admin only.
+Sets the pool's exposure cap, the most USDC that can be borrowed in total (`max_total_borrowed`, 50,000 USDC by default); a borrow past it fails with `ExposureCapExceeded`. Admin only; emits `max_total_borrowed_set`.
 
 ```rust
 pub fn set_max_total_borrowed(caller: Address, max: i128) -> Result<(), WritzLendError>
@@ -289,7 +289,7 @@ pub fn set_keeper_stale_window(caller: Address, secs: u64) -> Result<(), WritzLe
 
 ### `set_borrow_timelock_margin`
 
-Sets how many Bitcoin blocks a borrow must leave between the `bitcoin-spv` tip and the position's timelock height. Admin only; 4,320 to 105,000, else `InvalidTimelockParams`: the margin can be raised, never lowered below the default.
+Sets how many Bitcoin blocks a borrow must leave between the `bitcoin-spv` tip and the position's timelock height. Admin only; 4,320 to 105,000, else `InvalidTimelockParams`: the margin can be raised, never lowered below the default. Emits `borrow_timelock_margin_set`.
 
 ```rust
 pub fn set_borrow_timelock_margin(caller: Address, blocks: u32) -> Result<(), WritzLendError>
@@ -297,7 +297,7 @@ pub fn set_borrow_timelock_margin(caller: Address, blocks: u32) -> Result<(), Wr
 
 ### `set_max_tip_age`
 
-Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it: its header time for both, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48 hours, else `InvalidTimelockParams`.
+Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it: its header time for both, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48 hours, else `InvalidTimelockParams`. Emits `max_tip_age_set`.
 
 ```rust
 pub fn set_max_tip_age(caller: Address, secs: u64) -> Result<(), WritzLendError>
@@ -305,7 +305,7 @@ pub fn set_max_tip_age(caller: Address, secs: u64) -> Result<(), WritzLendError>
 
 ### `set_relayer`
 
-Updates the relayer address authorized to call `publish_release_psbt`. Admin only.
+Updates the relayer address authorized to call `publish_release_psbt`. Admin only; emits `relayer_set`.
 
 ```rust
 pub fn set_relayer(caller: Address, new_relayer: Address) -> Result<(), WritzLendError>
@@ -329,7 +329,7 @@ pub fn set_entry_ttl(caller: Address, entry_ttl_ledgers: u32) -> Result<(), Writ
 
 ### `set_spv_contract`
 
-Updates the `bitcoin-spv` contract address used for deposit verification. Admin only. It affects only deposits submitted after the change: an earlier deposit's SPV proof was already verified against the previous contract.
+Updates the `bitcoin-spv` contract address used for deposit verification. Admin only. It affects only deposits submitted after the change: an earlier deposit's SPV proof was already verified against the previous contract. Emits `spv_contract_set`.
 
 ```rust
 pub fn set_spv_contract(caller: Address, new_spv_contract: Address) -> Result<(), WritzLendError>
@@ -526,8 +526,15 @@ Topic fields are in **bold**.
 | `EntryTtlSetEvent` | `entry_ttl_set` | **admin**, entry_ttl_ledgers |
 | `GuardianSetEvent` | `guardian_set` | **admin**, guardian (`None` when the role is disabled) |
 | `GuardianPausedEvent` | `guardian_paused` | **guardian** |
+| `MaxTotalBorrowedSetEvent` | `max_total_borrowed_set` | **admin**, max_total_borrowed |
+| `BorrowTimelockMarginSetEvent` | `borrow_timelock_margin_set` | **admin**, borrow_timelock_margin_blocks |
+| `MaxTipAgeSetEvent` | `max_tip_age_set` | **admin**, max_tip_age_secs |
+| `RelayerSetEvent` | `relayer_set` | **admin**, new_relayer |
+| `SpvContractSetEvent` | `spv_contract_set` | **admin**, new_spv_contract |
 
 `scaled_amount` is the number of scaled units minted (`supply`, rounded down) or burned (`withdraw`, rounded up, or the whole balance on a full withdrawal), and `supply_index` is the index it was scaled at, after accrual. A lender's `scaled_amount` summed over its `supply` events, minus its `withdraw` events, equals its stored scaled balance; that balance times the current supply index, divided by `10^18`, is what `get_supply_balance` returns. `total_supply_assets` is the pool's total lender assets after the call.
+
+Every admin setter emits its `_set` event with the new value, except `set_keeper` and `set_keeper_stale_window`, which emit none. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
 
 ### Errors
 

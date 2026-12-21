@@ -12,8 +12,10 @@ mod test;
 
 use error::WritzLendError;
 use events::{
-    BorrowEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent, GuardianSetEvent, LiquidateEvent,
-    OracleSetEvent, PausedSetEvent, RepayEvent, RepayFullEvent, SupplyEvent, WithdrawEvent,
+    BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
+    GuardianSetEvent, LiquidateEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
+    PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent, SupplyEvent,
+    WithdrawEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
@@ -700,7 +702,7 @@ impl WritzLendContract {
 
     // ── Admin ─────────────────────────────────────────────────────────────────
 
-    /// Update the keeper address.  Admin only.
+    /// Sets the cap on total outstanding borrows, in USDC stroops. Admin only.
     pub fn set_max_total_borrowed(
         env: Env,
         caller: Address,
@@ -713,6 +715,7 @@ impl WritzLendContract {
         }
         config.max_total_borrowed = max;
         set_config(&env, &config);
+        MaxTotalBorrowedSetEvent { admin: caller, max_total_borrowed: max }.publish(&env);
         Ok(())
     }
 
@@ -787,6 +790,8 @@ impl WritzLendContract {
         }
         config.borrow_timelock_margin_blocks = blocks;
         set_config(&env, &config);
+        BorrowTimelockMarginSetEvent { admin: caller, borrow_timelock_margin_blocks: blocks }
+            .publish(&env);
         Ok(())
     }
 
@@ -805,6 +810,7 @@ impl WritzLendContract {
         }
         config.max_tip_age_secs = secs;
         set_config(&env, &config);
+        MaxTipAgeSetEvent { admin: caller, max_tip_age_secs: secs }.publish(&env);
         Ok(())
     }
 
@@ -820,8 +826,9 @@ impl WritzLendContract {
         if caller != config.admin {
             return Err(WritzLendError::Unauthorized);
         }
-        config.relayer = new_relayer;
+        config.relayer = new_relayer.clone();
         set_config(&env, &config);
+        RelayerSetEvent { admin: caller, new_relayer }.publish(&env);
         Ok(())
     }
 
@@ -895,8 +902,9 @@ impl WritzLendContract {
         if caller != config.admin {
             return Err(WritzLendError::Unauthorized);
         }
-        config.spv_contract = new_spv_contract;
+        config.spv_contract = new_spv_contract.clone();
         set_config(&env, &config);
+        SpvContractSetEvent { admin: caller, new_spv_contract }.publish(&env);
         Ok(())
     }
 
