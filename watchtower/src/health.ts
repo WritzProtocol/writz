@@ -1,5 +1,6 @@
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { QuorumReads } from "./bitcoin/reads.ts";
+import type { Heartbeat } from "./heartbeat.ts";
 import type { Runner } from "./runner.ts";
 import type { StateStore } from "./state.ts";
 
@@ -13,26 +14,35 @@ export interface HealthDeps {
   runner: Runner;
   bitcoin: QuorumReads;
   store: StateStore;
+  /** The dead-man switch ping, when configured. */
+  heartbeat?: Heartbeat;
   now?: () => number;
 }
 
 /**
  * The service's state for an uptime monitor and for people: last run and
  * result of every check, each source's status, alert delivery and the event
- * cursor. Labels only: never a source URL, a webhook URL or a credential.
+ * cursor, the guardian's mode and last pause attempt, and the dead-man switch
+ * ping. Labels only: never a source URL, a webhook or heartbeat URL or a
+ * credential.
  *
  * 200 only when "ok". 503 when "starting" (no poll completed yet), "stale"
  * (none for three intervals) or "degraded": the last alert delivery failed
- * and none has succeeded since, or a check is blind.
+ * and none has succeeded since, a check is blind, a guardian pause is
+ * failing, or the last heartbeat ping failed.
  */
 export function healthReport(deps: HealthDeps): { status: number; body: Record<string, unknown> } {
   const now = (deps.now ?? Date.now)();
   const runner = deps.runner.health();
+  const heartbeat = deps.heartbeat?.status() ?? { configured: false, lastOkAt: null, lastError: null };
   const lastTickMs = runner.lastTick ? Date.parse(runner.lastTick.at) : null;
-  // Running, but unable to alert or blind on a check: an uptime monitor must see it.
+  // Running, but unable to alert, blind on a check, unable to pause or not reaching
+  // the dead-man switch: an uptime monitor must see it.
   const degraded = [
     ...(runner.alerts.lastError !== null ? [`alert delivery failing: ${runner.alerts.lastError}`] : []),
     ...runner.checks.filter((c) => runner.blindChecks.includes(c.id)).map((c) => `check ${c.id} blind for ${c.consecutiveBad} runs`),
+    ...(runner.guardian.mode === "pause" && runner.guardian.failing !== null ? [`guardian pause failing: ${runner.guardian.failing}`] : []),
+    ...(heartbeat.lastError !== null ? [`dead-man switch heartbeat failing: ${heartbeat.lastError}`] : []),
   ];
   const state =
     lastTickMs === null
@@ -54,6 +64,8 @@ export function healthReport(deps: HealthDeps): { status: number; body: Record<s
       checks: runner.checks,
       sources: deps.bitcoin.statuses(),
       alerts: runner.alerts,
+      guardian: runner.guardian,
+      heartbeat,
       lendEvents: { cursorLedger: cursor?.ledger ?? null, gaps: deps.store.eventGaps() },
       openFindings: deps.store.openFindings().map((f) => ({ source: f.source, key: f.key, severity: f.severity, firstSeen: new Date(f.firstSeen).toISOString() })),
     },

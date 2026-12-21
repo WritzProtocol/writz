@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { silentLogger } from "../src/log.ts";
+import { GuardianSigner } from "../src/guardian/signer.ts";
 import { startup, StartupError } from "../src/startup.ts";
-import { baseConfig, fakeFetch, FakeHorizon, FakeStellar, MAINNET_GENESIS, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
+import { baseConfig, fakeFetch, FakeHorizon, FakeStellar, LEND_ID, MAINNET_GENESIS, RELAYER, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
 
 type Net = "signet" | "mainnet" | "custom" | "down";
 
@@ -115,5 +116,66 @@ describe("startup", () => {
     empty.accounts.clear();
     await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, empty)).rejects.toThrow(StartupError);
     await expect(run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, empty)).rejects.toThrow(/WATCHTOWER_RELAYER_ACCOUNT does not exist/);
+  });
+});
+
+describe("startup in pause mode", () => {
+  const ADMIN = GuardianSigner.random().publicKey;
+  const SIGNETS = { a: "signet", b: "signet", node: "signet" } as const;
+
+  /** A Stellar fake whose writz-lend has the given guardian and admin, and a Horizon where the guardian exists. */
+  function pauseSetup(signer: GuardianSigner, guardian: string | null | Error = signer.publicKey, admin: string = ADMIN) {
+    const st = stellar();
+    st.reads.set(`${LEND_ID}.get_guardian`, guardian);
+    st.data.set(`${LEND_ID}.["Config"]`, { admin, paused: false, min_confirmations: 1, max_total_borrowed: 1n });
+    const horizon = new FakeHorizon();
+    horizon.accounts.add(signer.publicKey);
+    const overrides = { guardian: { pauseMode: true as const, signer, feeStroops: 100_000, maxResourceFeeStroops: 10_000_000 } };
+    return { st, horizon, go: () => run(SIGNETS, overrides, st, async () => {}, horizon) };
+  }
+
+  test("starts when the key is writz-lend's guardian and a dedicated account", async () => {
+    const { go } = pauseSetup(GuardianSigner.random());
+    expect((await go()).verifiedCount()).toBe(3);
+  });
+
+  test("refuses when writz-lend has no guardian", async () => {
+    const signer = GuardianSigner.random();
+    await expect(pauseSetup(signer, null).go()).rejects.toThrow(/writz-lend has no guardian; the admin must set it to G/);
+  });
+
+  test("refuses when the guardian is another account", async () => {
+    const signer = GuardianSigner.random();
+    const other = GuardianSigner.random().publicKey;
+    await expect(pauseSetup(signer, other).go()).rejects.toThrow(`is not writz-lend's guardian (${other})`);
+  });
+
+  test("refuses when get_guardian cannot be read", async () => {
+    await expect(pauseSetup(GuardianSigner.random(), new Error("rpc down")).go()).rejects.toThrow(/could not read get_guardian/);
+  });
+
+  test("refuses a guardian that is the writz-lend admin", async () => {
+    const signer = GuardianSigner.random();
+    await expect(pauseSetup(signer, signer.publicKey, signer.publicKey).go()).rejects.toThrow(/is the writz-lend admin/);
+  });
+
+  test("refuses a guardian that is the relayer account", async () => {
+    const signer = GuardianSigner.random();
+    const { st, horizon } = pauseSetup(signer);
+    const config = { guardian: { pauseMode: true as const, signer, feeStroops: 100_000, maxResourceFeeStroops: 10_000_000 }, relayer: { ...baseConfig().relayer, account: signer.publicKey } };
+    horizon.accounts.add(RELAYER);
+    await expect(run(SIGNETS, config, st, async () => {}, horizon)).rejects.toThrow(/is the relayer account/);
+  });
+
+  test("refuses when the guardian account does not exist", async () => {
+    const signer = GuardianSigner.random();
+    const { horizon, go } = pauseSetup(signer);
+    horizon.accounts.delete(signer.publicKey);
+    await expect(go()).rejects.toThrow(/guardian account G.* does not exist/);
+  });
+
+  test("read-only mode reads nothing about the guardian", async () => {
+    // No get_guardian answer, no configuration entry and no guardian account: still starts.
+    expect((await run(SIGNETS)).verifiedCount()).toBe(3);
   });
 });

@@ -1,8 +1,9 @@
 import type { Alert, AlertSink } from "./alerts/types.ts";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { QuorumReads } from "./bitcoin/reads.ts";
-import { type Check, type CheckContext, type CheckId, type Finding, type FindingSource, SELF_ID, type Severity, validateChecks } from "./checks/types.ts";
+import { type Check, type CheckContext, type CheckId, type Finding, type FindingSource, GUARDIAN_ID, SELF_ID, type Severity, validateChecks } from "./checks/types.ts";
 import { alertFor, fingerprint } from "./findings.ts";
+import { type Guardian, type GuardianHealth, triggersPause } from "./guardian/guardian.ts";
 import { errorMessage, type Logger } from "./log.ts";
 import type { StateStore } from "./state.ts";
 import type { EventBatch, LendEventFeed } from "./stellar/lend-events.ts";
@@ -43,6 +44,8 @@ export interface RunnerDeps {
   store: StateStore;
   sink: AlertSink;
   log: Logger;
+  /** Set in pause mode only: pauses writz-lend on critical findings of the trigger checks. */
+  guardian?: Guardian;
   now?: () => number;
 }
 
@@ -64,6 +67,10 @@ export interface RunnerDeps {
  *   findings are deduplicated, so the replay is silent. A check that
  *   declares `storesEvents` has kept the events itself, so its inconclusive
  *   run does not hold the cursor; its failed run does.
+ * - In pause mode, a critical finding of a trigger check is recorded as an
+ *   incident and writz-lend is paused through the guardian before the
+ *   finding is alerted (see `Guardian`). The guardian's own findings are
+ *   reconciled at the end of each poll.
  * - An alert is recorded as delivered only once the sink accepted it; an
  *   undelivered alert is retried on the next poll.
  * - A notice (a one-off event such as a reorg) is alerted once, never
@@ -126,6 +133,15 @@ export class Runner {
       const completed = await this.runCheck(check, batch, started);
       allCompleted &&= completed;
     }
+    const { guardian } = this.deps;
+    if (guardian !== undefined) {
+      // Incidents left pending by an earlier poll (a failed pause, a restart) are retried here.
+      await guardian.settle(started);
+      const { findings, announce } = guardian.findings();
+      await this.reconcile(GUARDIAN_ID, "critical", findings, true, started);
+      guardian.announced(announce);
+    }
+
     for (const st of this.checkStatus.values()) {
       if (st.consecutiveBad < this.opts.blindAfterRuns) continue;
       // The run count and the reason change on every poll, so they stay out of
@@ -214,6 +230,14 @@ export class Runner {
     const stored = new Map(store.openFindings(source).map((f) => [f.key, f]));
     const seen = new Set<string>();
 
+    // Pause before alerting: the transaction matters more than the message.
+    const { guardian } = this.deps;
+    if (guardian !== undefined) {
+      const triggers = findings.filter((f) => triggersPause(source, f.severity ?? defaultSeverity));
+      for (const f of triggers) guardian.record(source, f.key, stored.get(f.key)?.firstSeen ?? now, f.summary, now);
+      if (triggers.length > 0) await guardian.settle(now);
+    }
+
     for (const f of findings) {
       if (seen.has(f.key)) continue;
       seen.add(f.key);
@@ -267,12 +291,14 @@ export class Runner {
     blindChecks: CheckId[];
     /** `lastError` is set while the last delivery failed and none has succeeded since. */
     alerts: { sink: string; lastDeliveredAt: string | null; lastError: string | null };
+    guardian: GuardianHealth | { mode: "read-only" };
   } {
     return {
       lastTick: this.lastTick,
       blindChecks: [...this.checkStatus.values()].filter((c) => c.consecutiveBad >= this.opts.blindAfterRuns).map((c) => c.id),
       checks: [...this.checkStatus.values()].map((c) => ({ ...c })),
       alerts: { sink: this.deps.sink.name, lastDeliveredAt: this.lastDelivery.at, lastError: this.lastDelivery.error },
+      guardian: this.deps.guardian?.health() ?? { mode: "read-only" },
     };
   }
 }

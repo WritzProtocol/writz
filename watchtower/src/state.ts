@@ -11,7 +11,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * saw. A restart resumes from here, so it neither replays alerts nor skips
  * events. W8 keeps the planned changes it matched, the ledgers of
  * configuration events and the last configuration entry hashes; W11 what it
- * last found for each position's collateral.
+ * last found for each position's collateral. In pause mode the guardian keeps
+ * every incident it paused for, so a restart never pauses twice for one.
  */
 
 export interface StoredCursor {
@@ -50,6 +51,37 @@ interface FindingRow {
   first_seen: number;
   last_seen: number;
   last_alerted: number | null;
+}
+
+export type IncidentStatus = "pending" | "sent";
+
+/**
+ * A critical finding the guardian pauses writz-lend for: one per open
+ * finding, identified by its check, key and the time it was first seen. A
+ * finding that resolves and opens again is a new incident.
+ */
+export interface Incident {
+  source: FindingSource;
+  key: string;
+  firstSeen: number;
+  summary: string;
+  status: IncidentStatus;
+  /** Hash of the `guardian_pause` transaction, once sent. */
+  transaction: string | null;
+  settledAt: number | null;
+  /** Whether the guardian's notice of the settlement has been handed to the runner. */
+  announced: boolean;
+}
+
+interface IncidentRow {
+  source: string;
+  key: string;
+  first_seen: number;
+  summary: string;
+  status: string;
+  tx_hash: string | null;
+  settled_at: number | null;
+  announced: number;
 }
 
 export type DepositVerdict = "pending" | "clean" | "failed";
@@ -205,6 +237,18 @@ export class StateStore {
         final_status TEXT,
         failure TEXT,
         last_checked_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS guardian_incidents (
+        source TEXT NOT NULL,
+        key TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        tx_hash TEXT,
+        settled_at INTEGER,
+        announced INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (source, key, first_seen)
       );
     `);
     // A deposit found clean before its block was recorded is verified again,
@@ -422,6 +466,43 @@ export class StateStore {
       .map((r) => r.failure);
   }
 
+  /** Record an incident once, as pending; returns whether it was new. */
+  recordIncident(i: { source: FindingSource; key: string; firstSeen: number; summary: string }, now: number): boolean {
+    return (
+      this.db
+        .query("INSERT OR IGNORE INTO guardian_incidents (source, key, first_seen, summary, recorded_at, status, tx_hash, settled_at, announced) VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, 0)")
+        .run(i.source, i.key, i.firstSeen, i.summary, now).changes > 0
+    );
+  }
+
+  /** Incidents with a status, oldest first. */
+  incidents(status: IncidentStatus): Incident[] {
+    return this.db
+      .query<IncidentRow, [string]>("SELECT * FROM guardian_incidents WHERE status = ? ORDER BY recorded_at, source, key")
+      .all(status)
+      .map(incidentRecord);
+  }
+
+  /** Settled incidents whose notice has not been handed to the runner yet, oldest first. */
+  unannouncedIncidents(): Incident[] {
+    return this.db
+      .query<IncidentRow, []>("SELECT * FROM guardian_incidents WHERE status != 'pending' AND announced = 0 ORDER BY settled_at, source, key")
+      .all()
+      .map(incidentRecord);
+  }
+
+  /** Settle every pending incident at once: one transaction pauses the whole pool. */
+  settlePendingIncidents(transaction: string, now: number): void {
+    this.db.query("UPDATE guardian_incidents SET status = 'sent', tx_hash = ?, settled_at = ? WHERE status = 'pending'").run(transaction, now);
+  }
+
+  markIncidentsAnnounced(incidents: readonly Incident[]): void {
+    const mark = this.db.query("UPDATE guardian_incidents SET announced = 1 WHERE source = ? AND key = ? AND first_seen = ?");
+    this.db.transaction(() => {
+      for (const i of incidents) mark.run(i.source, i.key, i.firstSeen);
+    })();
+  }
+
   /** Record activity once; returns whether it was new. */
   recordActivity(a: ActivityRecord): boolean {
     return this.db.query("INSERT OR IGNORE INTO lend_activity (event_id, kind, txid, amount, at_ms) VALUES (?, ?, ?, ?, ?)").run(a.eventId, a.kind, a.txid, a.amount.toString(), a.atMs).changes > 0;
@@ -450,6 +531,19 @@ export class StateStore {
   close(): void {
     this.db.close();
   }
+}
+
+function incidentRecord(r: IncidentRow): Incident {
+  return {
+    source: r.source as FindingSource,
+    key: r.key,
+    firstSeen: r.first_seen,
+    summary: r.summary,
+    status: r.status as IncidentStatus,
+    transaction: r.tx_hash,
+    settledAt: r.settled_at,
+    announced: r.announced === 1,
+  };
 }
 
 function depositRecord(r: DepositRow): DepositRecord {

@@ -68,12 +68,23 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
 
 /** The fields of writz-lend's configuration the checks need. */
 export async function readLendConfig(stellar: StellarReader, lendId: string): Promise<LendConfig> {
-  const raw = await stellar.contractData(lendId, LEND_CONFIG_KEY);
-  if (raw === null || raw === undefined) throw new Error("writz-lend has no configuration entry");
-  const c = struct(raw, "writz-lend configuration");
+  const c = await configEntry(stellar, lendId);
   const minConfirmations = u32(c.min_confirmations, "min_confirmations");
   if (minConfirmations === 0) throw new TypeError("min_confirmations is zero");
   return { minConfirmations, maxTotalBorrowed: nonNegative(c.max_total_borrowed, "max_total_borrowed") };
+}
+
+async function configEntry(stellar: StellarReader, lendId: string): Promise<Record<string, unknown>> {
+  const raw = await stellar.contractData(lendId, LEND_CONFIG_KEY);
+  if (raw === null || raw === undefined) throw new Error("writz-lend has no configuration entry");
+  return struct(raw, "writz-lend configuration");
+}
+
+/** writz-lend's admin, read from its configuration entry. */
+export async function readLendAdmin(stellar: StellarReader, lendId: string): Promise<string> {
+  const { admin } = await configEntry(stellar, lendId);
+  if (typeof admin !== "string" || !(StrKey.isValidEd25519PublicKey(admin) || StrKey.isValidContract(admin))) throw new TypeError("writz-lend configuration admin is not an address");
+  return admin;
 }
 
 /** `total_borrowed` of `get_pool_totals`, in USDC stroops. */

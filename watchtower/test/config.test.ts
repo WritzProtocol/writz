@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { ConfigError, loadConfig } from "../src/config.ts";
+import { Keypair } from "@stellar/stellar-sdk";
+import { ConfigError, GUARDIAN_KEY_VAR, loadConfig } from "../src/config.ts";
 import { LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 
 const SOURCES = JSON.stringify([
@@ -173,5 +174,112 @@ describe("loadConfig", () => {
     [{ WATCHTOWER_W10_VOLUME_MULTIPLE: "2.5" }, /whole number/],
   ])("refuses deposit and anomaly settings %p", (env, error) => {
     expect(() => load(env)).toThrow(error);
+  });
+});
+
+describe("pause mode and the guardian key", () => {
+  // A throwaway key generated for this run only.
+  const keypair = Keypair.random();
+  const secret = keypair.secret();
+
+  test("is off by default and needs no key", () => {
+    const c = load({});
+    expect(c.guardian).toEqual({ pauseMode: false, keyIgnored: false });
+  });
+
+  test("reads the key in pause mode, with the default fee", () => {
+    const c = load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret });
+    if (!c.guardian.pauseMode) throw new Error("expected pause mode");
+    expect(c.guardian.signer.publicKey).toBe(keypair.publicKey());
+    expect(c.guardian.feeStroops).toBe(100_000);
+    expect(c.guardian.maxResourceFeeStroops).toBe(10_000_000);
+  });
+
+  test("removes the key from the environment it was read from, in either mode", () => {
+    for (const mode of ["on", "off"]) {
+      const env: Record<string, string | undefined> = { ...ENV, WATCHTOWER_PAUSE_MODE: mode, [GUARDIAN_KEY_VAR]: secret };
+      loadConfig(env);
+      expect(GUARDIAN_KEY_VAR in env).toBe(false);
+    }
+  });
+
+  test("removes the key even when another value is invalid", () => {
+    const env: Record<string, string | undefined> = { ...ENV, WATCHTOWER_NETWORK: "regtest", WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret };
+    expect(() => loadConfig(env)).toThrow(/WATCHTOWER_NETWORK/);
+    expect(GUARDIAN_KEY_VAR in env).toBe(false);
+  });
+
+  test("a key set while pause mode is off is ignored and flagged", () => {
+    expect(load({ [GUARDIAN_KEY_VAR]: secret }).guardian).toEqual({ pauseMode: false, keyIgnored: true });
+  });
+
+  test("never shows the key: not in errors, JSON or inspection", () => {
+    const c = load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret });
+    if (!c.guardian.pauseMode) throw new Error("expected pause mode");
+    expect(JSON.stringify(c, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))).not.toContain(secret);
+    expect(Bun.inspect(c)).not.toContain(secret);
+    expect(String(c.guardian.signer)).not.toContain(secret);
+    const almost = secret.slice(0, -1) + (secret.endsWith("A") ? "B" : "A");
+    let message = "";
+    try {
+      load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: almost });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toBe(`${GUARDIAN_KEY_VAR} is not a Stellar secret key (S...)`);
+  });
+
+  test.each([
+    [{ WATCHTOWER_PAUSE_MODE: "yes" }, /WATCHTOWER_PAUSE_MODE must be "on" or "off"/],
+    [{ WATCHTOWER_PAUSE_MODE: "on" }, /WATCHTOWER_GUARDIAN_SECRET_KEY is not set/],
+    [{ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: keypair.publicKey() }, /is not a Stellar secret key/],
+    [{ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_FEE_STROOPS: "50" }, /at least 100/],
+    [{ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_FEE_STROOPS: "10000001" }, /at most 10000000/],
+    [{ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_MAX_RESOURCE_FEE_STROOPS: "9999" }, /at least 10000/],
+    [{ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_MAX_RESOURCE_FEE_STROOPS: "100000001" }, /at most 100000000/],
+  ])("refuses pause settings %#", (env, error) => {
+    expect(() => load(env)).toThrow(error);
+  });
+
+  test("the fee is configurable", () => {
+    const c = load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_FEE_STROOPS: "250000" });
+    expect(c.guardian.pauseMode && c.guardian.feeStroops).toBe(250_000);
+  });
+});
+
+describe("dead-man switch heartbeat", () => {
+  const URL_WITH_TOKEN = "https://hc.example/ping/very-secret-token";
+
+  test("is off by default", () => {
+    expect(load({}).heartbeat).toBeUndefined();
+  });
+
+  test("reads the URL and method, GET by default", () => {
+    expect(load({ WATCHTOWER_HEARTBEAT_URL: URL_WITH_TOKEN }).heartbeat).toEqual({ url: URL_WITH_TOKEN, method: "GET" });
+    expect(load({ WATCHTOWER_HEARTBEAT_URL: URL_WITH_TOKEN, WATCHTOWER_HEARTBEAT_METHOD: "post" }).heartbeat).toEqual({ url: URL_WITH_TOKEN, method: "POST" });
+  });
+
+  test("refuses a URL that is not https, without echoing it", () => {
+    for (const url of ["http://hc.example/ping/very-secret-token", "not a url very-secret-token"]) {
+      let message = "";
+      try {
+        load({ WATCHTOWER_HEARTBEAT_URL: url });
+      } catch (err) {
+        expect(err).toBeInstanceOf(ConfigError);
+        message = (err as Error).message;
+      }
+      expect(message).toMatch(/WATCHTOWER_HEARTBEAT_URL/);
+      expect(message).not.toContain("very-secret-token");
+    }
+  });
+
+  test("removes the URL from the environment it was read from", () => {
+    const env: Record<string, string | undefined> = { ...ENV, WATCHTOWER_HEARTBEAT_URL: URL_WITH_TOKEN };
+    loadConfig(env);
+    expect("WATCHTOWER_HEARTBEAT_URL" in env).toBe(false);
+  });
+
+  test("refuses an unknown method", () => {
+    expect(() => load({ WATCHTOWER_HEARTBEAT_URL: URL_WITH_TOKEN, WATCHTOWER_HEARTBEAT_METHOD: "PUT" })).toThrow(/GET" or "POST/);
   });
 });

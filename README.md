@@ -352,7 +352,7 @@ writz/
 │   ├── writz-lend/           # Generated TypeScript bindings for writz-lend
 │   └── brand/                # Design tokens
 │
-├── watchtower/               # Read-only watchtower: checks the light client and writz-lend against independent Bitcoin sources
+├── watchtower/               # Watchtower: checks the light client and writz-lend against independent Bitcoin sources; optional guardian pause
 │
 ├── examples/                 # Runnable integration examples
 ├── scripts/deploy/           # deploy_stack.mjs, e2e_local.mjs

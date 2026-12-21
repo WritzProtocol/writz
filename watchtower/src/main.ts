@@ -3,7 +3,10 @@ import type { AlertSink } from "./alerts/types.ts";
 import { WebhookSink } from "./alerts/webhook.ts";
 import { buildChecks } from "./checks/index.ts";
 import { loadConfig } from "./config.ts";
+import { sorobanGuardian } from "./guardian/chain.ts";
+import { explorerLink, Guardian } from "./guardian/guardian.ts";
 import { handleHealth } from "./health.ts";
+import { Heartbeat } from "./heartbeat.ts";
 import { errorMessage, jsonLogger } from "./log.ts";
 import { Runner } from "./runner.ts";
 import { startup } from "./startup.ts";
@@ -14,6 +17,9 @@ import { LendEventFeed } from "./stellar/lend-events.ts";
 import { RpcStellarReader } from "./stellar/rpc.ts";
 
 const log = jsonLogger();
+
+/** How long a `guardian_pause` transaction stays valid and is waited for. */
+const GUARDIAN_TX_TIMEOUT_SECONDS = 30;
 
 async function main(): Promise<void> {
   const config = loadConfig(process.env);
@@ -28,6 +34,27 @@ async function main(): Promise<void> {
 
   const store = new StateStore(config.statePath);
   const checks = buildChecks(config, { horizon, store });
+  if (!config.guardian.pauseMode && config.guardian.keyIgnored) log.warn("a guardian key is set but pause mode is off: the key is not used");
+  const guardian = config.guardian.pauseMode
+    ? new Guardian(
+        sorobanGuardian(
+          {
+            writzLendId: config.writzLendId,
+            rpcUrl: config.stellarRpcUrl,
+            networkPassphrase: config.stellarNetworkPassphrase,
+            feeStroops: config.guardian.feeStroops,
+            maxResourceFeeStroops: config.guardian.maxResourceFeeStroops,
+            timeoutSeconds: GUARDIAN_TX_TIMEOUT_SECONDS,
+          },
+          config.guardian.signer,
+        ),
+        store,
+        log,
+        config.guardian.signer.publicKey,
+        explorerLink(config.stellarNetworkPassphrase),
+      )
+    : undefined;
+  const heartbeat = config.heartbeat === undefined ? undefined : new Heartbeat(config.heartbeat.url, config.heartbeat.method, config.requestTimeoutMs, log);
   const sink: AlertSink =
     config.alertSink.kind === "webhook" ? new WebhookSink(config.alertSink.url, config.alertSink.format, config.requestTimeoutMs) : new LogSink();
   const runner = new Runner(
@@ -37,19 +64,22 @@ async function main(): Promise<void> {
       blindAfterRuns: config.blindAfterRuns,
       realertAfterMs: config.realertAfterMs,
     },
-    { checks, bitcoin, stellar, feed: new LendEventFeed(stellar, config.writzLendId, config.startLedger, [config.bitcoinSpvId]), store, sink, log },
+    { checks, bitcoin, stellar, feed: new LendEventFeed(stellar, config.writzLendId, config.startLedger, [config.bitcoinSpvId]), store, sink, log, guardian },
   );
 
   const startedAt = Date.now();
   const server = Bun.serve({
     port: config.port,
-    fetch: (req) => handleHealth(req, { network: config.network, pollIntervalMs: config.pollIntervalMs, startedAt, runner, bitcoin, store }),
+    fetch: (req) => handleHealth(req, { network: config.network, pollIntervalMs: config.pollIntervalMs, startedAt, runner, bitcoin, store, heartbeat }),
   });
   log.info("watchtower started", {
     network: config.network,
     sources: bitcoin.sources.map((s) => ({ label: s.label, kind: s.kind })),
     checks: checks.map((c) => c.id),
     alertSink: sink.name,
+    pauseMode: guardian !== undefined,
+    guardian: guardian?.account ?? null,
+    heartbeat: heartbeat !== undefined,
     port: server.port,
   });
 
@@ -59,6 +89,8 @@ async function main(): Promise<void> {
   const loop = async () => {
     try {
       await runner.tick();
+      // Only a completed poll pings: a watchtower that keeps failing goes silent too.
+      await heartbeat?.ping();
     } catch (err) {
       log.error("poll failed", { error: errorMessage(err) });
     }

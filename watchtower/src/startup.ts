@@ -5,6 +5,7 @@ import type { Logger } from "./log.ts";
 import { buildSources } from "./sources.ts";
 import { type LendProbe, probeContracts } from "./stellar/contracts.ts";
 import type { HorizonReader } from "./stellar/horizon.ts";
+import { readLendAdmin } from "./stellar/lend.ts";
 import type { StellarReader } from "./stellar/rpc.ts";
 
 export class StartupError extends Error {
@@ -36,6 +37,10 @@ export interface StartupDeps {
  * 3. The Stellar RPC serves the configured network, and both contract IDs
  *    answer as the contracts they claim to be.
  * 4. Horizon serves the same network, and the relayer account exists on it.
+ * 5. In pause mode only: the guardian key's account is writz-lend's guardian
+ *    (`get_guardian`), is neither the relayer account nor the writz-lend
+ *    admin, and exists on the network to pay fees. Read-only mode holds no
+ *    key and skips this.
  */
 export async function startup(config: Config, deps: StartupDeps): Promise<QuorumReads> {
   try {
@@ -73,5 +78,37 @@ export async function startup(config: Config, deps: StartupDeps): Promise<Quorum
   if ((await deps.horizon.account(config.relayer.account)) === null) {
     throw new StartupError("WATCHTOWER_RELAYER_ACCOUNT does not exist on the configured Stellar network");
   }
+  if (config.guardian.pauseMode) await verifyGuardian(config, config.guardian.signer.publicKey, deps);
   return reads;
+}
+
+/** Pause mode refuses to start unless the key it holds is the contract's guardian and nothing else. */
+async function verifyGuardian(config: Config, account: string, deps: StartupDeps): Promise<void> {
+  let onChain: unknown;
+  try {
+    onChain = await deps.stellar.simulateRead(config.writzLendId, "get_guardian");
+  } catch (err) {
+    throw new StartupError(`pause mode: could not read get_guardian from writz-lend: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (onChain === null || onChain === undefined) {
+    throw new StartupError(`pause mode: writz-lend has no guardian; the admin must set it to ${account} with set_guardian first`);
+  }
+  if (onChain !== account) {
+    throw new StartupError(`pause mode: the guardian key's account ${account} is not writz-lend's guardian (${String(onChain)})`);
+  }
+  if (account === config.relayer.account) {
+    throw new StartupError("pause mode: the guardian key is the relayer account; the guardian must be a dedicated account");
+  }
+  let admin: string;
+  try {
+    admin = await readLendAdmin(deps.stellar, config.writzLendId);
+  } catch (err) {
+    throw new StartupError(`pause mode: could not read the writz-lend admin: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (account === admin) {
+    throw new StartupError("pause mode: the guardian key is the writz-lend admin; the guardian must be a dedicated account");
+  }
+  if ((await deps.horizon.account(account)) === null) {
+    throw new StartupError(`pause mode: the guardian account ${account} does not exist on the configured Stellar network; fund it for fees`);
+  }
 }
