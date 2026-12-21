@@ -141,7 +141,7 @@ The Bitcoin side (lock proof, pre-signed steps, maturity, signer policy) is writ
 <img className="block dark:hidden" src="/diagrams/trust-model.svg" alt="Who can do what in Writz" />
 <img className="hidden dark:block" src="/diagrams/trust-model-dark.svg" alt="Who can do what in Writz" />
 
-What remains trusted, stated plainly:
+The full table of components, what each holds and what each is trusted for is on [Trust Model](/security/trust-model). What remains trusted, stated plainly:
 
 - **Protocol signers and keepers.** Two signers acting with a keeper could force the liquidation of a healthy position and take the keeper share of one step; the borrower's remainder is paid in every case.
 - **An unpaid loan at the timelock.** Liquidation closes 288 blocks before H. A loan still unpaid then is reclaimed by the borrower, and the loss falls on the reserve and then on lenders. Maturity and keepers exist to make this rare; caps bound it.

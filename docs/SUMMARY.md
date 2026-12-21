@@ -55,6 +55,7 @@
 
 ## Security
 
+* [Trust Model](/security/trust-model)
 * [Security Model](/security/security-model)
 * [SPV vs Wrapped Bitcoin](/security/spv-vs-wrapped)
 * [Audits](/security/audits)

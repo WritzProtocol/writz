@@ -50,7 +50,8 @@ Writz is a lending protocol on Stellar backed by native BTC. Lock real BTC on Bi
 - [Contributing](/developers/contribution-guide): how to contribute code, docs and security research.
 
 ### Security
-- [Security Model](/security/security-model): trust assumptions, failure scenarios and what Writz cannot do.
+- [Trust Model](/security/trust-model): every component in one table, what it holds, what it is trusted for and what a failure costs.
+- [Security Model](/security/security-model): mechanisms, failure scenarios and what Writz cannot do.
 - [SPV vs Wrapped Bitcoin](/security/spv-vs-wrapped): where a light client differs from wrapped BTC and bridges, and where it shares their risks.
 - [Audits](/security/audits): audit scope, readiness and how reports will be published.
 - [Bug Bounty](/security/bug-bounty): responsible disclosure. Cash rewards start with the mainnet launch.

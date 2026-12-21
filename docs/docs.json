@@ -62,6 +62,7 @@
           {
             "group": "Security",
             "pages": [
+              "security/trust-model",
               "security/security-model",
               "security/spv-vs-wrapped",
               "security/audits",
