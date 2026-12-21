@@ -112,19 +112,24 @@ export class EsploraSource implements BitcoinSource {
     });
   }
 
-  /** Esplora indexes every transaction, so it needs no block hint. */
+  /**
+   * Esplora indexes every transaction, so it needs no block hint. It answers
+   * "unspent" for an output that never existed: ask only about outputs a
+   * quorum confirmed.
+   */
   async outspend(txid: string, vout: number): Promise<Outspend> {
     assertHash(txid, "txid");
     assertHeight(vout, "vout");
     const s = await this.getJson(`/tx/${txid}/outspend/${vout}`, null);
     return this.parse(() => {
-      if (s.spent === false) return { status: "unspent", spendingTxid: null };
+      if (s.spent === false) return { status: "unspent", spendingTxid: null, spendingHeight: null };
       if (s.spent !== true) throw new TypeError("spent is not a boolean");
       const status = s.status as Json | undefined;
       if (typeof status?.confirmed !== "boolean") throw new TypeError("status.confirmed is missing");
       return {
         status: status.confirmed ? "spent-confirmed" : "spent-mempool",
         spendingTxid: normalizeHash(s.txid, "txid"),
+        spendingHeight: status.confirmed ? nonNegativeInt(status.block_height, "status.block_height") : null,
       };
     });
   }

@@ -69,8 +69,12 @@ export interface CheckContext {
 export interface EventCheckContext extends CheckContext {
   /** writz-lend events that arrived since the stored cursor, oldest first. */
   lendEvents: readonly LendEvent[];
+  /** bitcoin-spv events read in the same pass, oldest first. */
+  spvEvents: readonly LendEvent[];
   /** The first ledger these events were read from RPC: from there on, every event is in `lendEvents` or a later run's. */
   lendEventsFromLedger: number;
+  /** The last ledger these events cover: every event up to it is here or in an earlier run's. */
+  eventsToLedger: number;
 }
 
 interface CheckBase {

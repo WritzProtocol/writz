@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Account, Address, Contract, rpc, scValToNative, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 
 /**
@@ -16,6 +17,12 @@ export interface StellarReader {
   contractDataLastModified(contractId: string, key: xdr.ScVal): Promise<number | null>;
   /** Value of a persistent contract-data entry as native values, or `null` when the entry does not exist. */
   contractData(contractId: string, key: xdr.ScVal): Promise<unknown>;
+  /**
+   * SHA-256 (hex) of a persistent contract-data entry's XDR (`LedgerEntryData`,
+   * without its TTL) and the ledger that last wrote it, or `null` when the
+   * entry does not exist. Compares an entry without decoding its layout.
+   */
+  contractDataHash(contractId: string, key: xdr.ScVal): Promise<{ hash: string; lastModified: number } | null>;
   /**
    * Close time of a ledger, in milliseconds. Past the RPC's retention window
    * the oldest ledger it still serves is returned instead, with `retained`
@@ -75,6 +82,13 @@ export class RpcStellarReader implements StellarReader {
   async contractData(contractId: string, key: xdr.ScVal): Promise<unknown> {
     const entry = await this.persistentEntry(contractId, key);
     return entry === undefined ? null : scValToNative(entry.val.contractData().val());
+  }
+
+  async contractDataHash(contractId: string, key: xdr.ScVal): Promise<{ hash: string; lastModified: number } | null> {
+    const entry = await this.persistentEntry(contractId, key);
+    if (entry === undefined) return null;
+    if (entry.lastModifiedLedgerSeq === undefined) throw new Error("getLedgerEntries returned no lastModifiedLedgerSeq");
+    return { hash: createHash("sha256").update(entry.val.toXDR()).digest("hex"), lastModified: entry.lastModifiedLedgerSeq };
   }
 
   private async persistentEntry(contractId: string, key: xdr.ScVal): Promise<rpc.Api.LedgerEntryResult | undefined> {

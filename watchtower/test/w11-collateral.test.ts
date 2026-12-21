@@ -1,0 +1,186 @@
+import { describe, expect, test } from "bun:test";
+import type { Outspend } from "../src/bitcoin/source.ts";
+import { loadCollateralCheck } from "../src/config.ts";
+import { collateralCheck } from "../src/checks/w11-collateral.ts";
+import { StateStore } from "../src/state.ts";
+import { internalHash } from "../src/stellar/spv.ts";
+import { checkContext, FakeSource, FakeStellar, hashAt, LEND_ID, RELAYER } from "./helpers.ts";
+
+const NOW = new Date("2026-12-01T12:00:00Z");
+const TXID = "c0".repeat(32);
+const SPENDER = "5e".repeat(32);
+const DEPOSIT_HEIGHT = 300_000;
+const TIMELOCK = 300_500;
+const VOUT = 1;
+const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
+
+const unspent: Outspend = { status: "unspent", spendingTxid: null, spendingHeight: null };
+const spentAt = (height: number): Outspend => ({ status: "spent-confirmed", spendingTxid: SPENDER, spendingHeight: height });
+/** Bitcoin Core's answer: it cannot name the spender or its block. */
+const spentCore: Outspend = { status: "spent-confirmed", spendingTxid: null, spendingHeight: null };
+const spentMempool: Outspend = { status: "spent-mempool", spendingTxid: SPENDER, spendingHeight: null };
+
+function position(status: "Active" | "Closed" | "Liquidated" = "Active") {
+  return {
+    btc_satoshis: 20_000n,
+    usdc_debt: 55_000_000n,
+    p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"),
+    timelock_height: TIMELOCK,
+    depositor: RELAYER,
+    status: [status],
+  };
+}
+
+/** writz-lend answering `get_position` with each status in turn, the last one from then on. */
+function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | null)[]) {
+  const stellar = new FakeStellar();
+  let read = 0;
+  const list = statuses.length > 0 ? statuses : ["Active" as const];
+  stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, () => {
+    const s = list[Math.min(read++, list.length - 1)]!;
+    return s === null ? null : position(s);
+  });
+  return stellar;
+}
+
+/** A source answering for the collateral output, at a tip height. */
+function source(label: string, answer: Outspend | Error, tip = TIMELOCK + 10) {
+  const s = new FakeSource(label);
+  s.tip = tip;
+  s.outspends.set(`${TXID}:${VOUT}`, answer);
+  return s;
+}
+
+/** A store with one clean deposit, paid to the position in output 1 of a block at DEPOSIT_HEIGHT. */
+function storeWithDeposit() {
+  const store = new StateStore(":memory:");
+  store.recordDeposit({ txid: TXID, eventId: "ev", ledger: 1, closedAtMs: 0 });
+  store.updateDeposit({ ...store.deposit(TXID)!, verdict: "clean" });
+  store.setDepositBlock({ txid: TXID, blockHash: hashAt(DEPOSIT_HEIGHT), height: DEPOSIT_HEIGHT, vouts: [VOUT] });
+  return store;
+}
+
+async function run(stellar: FakeStellar, sources: FakeSource[], store = storeWithDeposit(), checkPerRun = 100) {
+  const { ctx, inconclusive } = await checkContext(stellar, sources, NOW);
+  const findings = await collateralCheck({ everyMs: 600_000, checkPerRun }, store).run(ctx);
+  return { findings, inconclusive, store };
+}
+
+describe("W11 collateral spent while its loan is open", () => {
+  test("unspent collateral raises nothing", async () => {
+    expect(await run(stellarWith(), [source("a", unspent), source("b", unspent), source("c", unspent)])).toMatchObject({ findings: [], inconclusive: [] });
+  });
+
+  test("spent below the time lock is critical, naming the position, the spender and the debt", async () => {
+    const { findings, inconclusive } = await run(stellarWith(), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)]);
+    expect(inconclusive).toEqual([]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      key: `collateral:${TXID}`,
+      severity: "critical",
+      values: { txid: TXID, outputs: [{ vout: VOUT, status: "confirmed", spendingTxids: [SPENDER] }], timelockHeight: TIMELOCK, spendHeight: TIMELOCK - 1, heightFrom: "spending-block" },
+      sources: ["a", "b", "c"],
+    });
+    expect(findings[0]!.summary).toContain(`by ${SPENDER} at height ${TIMELOCK - 1}`);
+    expect(findings[0]!.summary).toContain("debt 5.5 USDC");
+    expect(findings[0]!.summary).toContain("only the cooperative path could spend it");
+  });
+
+  test("spent at the time lock is a page", async () => {
+    const { findings } = await run(stellarWith(), [source("a", spentAt(TIMELOCK)), source("b", spentAt(TIMELOCK)), source("c", spentAt(TIMELOCK))]);
+    expect(findings[0]).toMatchObject({ severity: "page", values: { spendHeight: TIMELOCK } });
+    expect(findings[0]!.summary).toContain("the borrower used the time-lock exit");
+  });
+
+  test("spent after the time lock is a page", async () => {
+    const { findings } = await run(stellarWith(), [source("a", spentAt(TIMELOCK + 7)), source("b", spentAt(TIMELOCK + 7)), source("c", spentCore)]);
+    expect(findings[0]).toMatchObject({ severity: "page", values: { spendHeight: TIMELOCK + 7 } });
+  });
+
+  test("a closed or liquidated position whose collateral is spent raises nothing, and is not watched again", async () => {
+    for (const status of ["Closed", "Liquidated"] as const) {
+      const sources = [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)];
+      const { findings, store } = await run(stellarWith(status), sources);
+      expect(findings).toEqual([]);
+      expect(store.watchedCollateral(10)).toEqual([]);
+    }
+  });
+
+  test("a position closed while the spend was looked up raises nothing", async () => {
+    const { findings } = await run(stellarWith("Active", "Closed"), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)]);
+    expect(findings).toEqual([]);
+  });
+
+  test("a source that disagrees with the other two raises nothing", async () => {
+    expect((await run(stellarWith(), [source("a", unspent), source("b", unspent), source("c", spentAt(TIMELOCK - 1))])).findings).toEqual([]);
+    expect((await run(stellarWith(), [source("a", spentAt(TIMELOCK - 1)), source("b", unspent), source("c", unspent)])).findings).toEqual([]);
+  });
+
+  test("Bitcoin Core and Esplora agree on spent even though Core names no spender", async () => {
+    const { findings } = await run(stellarWith(), [source("a", spentCore), source("b", spentAt(TIMELOCK - 3)), source("c", new Error("down"))]);
+    expect(findings[0]).toMatchObject({ severity: "critical", values: { spendHeight: TIMELOCK - 3 } });
+  });
+
+  test("a spend no agreeing source dates is judged at the sources' tip", async () => {
+    const below = await run(stellarWith(), [source("a", spentMempool, TIMELOCK - 2), source("b", spentMempool, TIMELOCK - 2), source("c", spentCore, TIMELOCK - 2)]);
+    expect(below.findings[0]).toMatchObject({ severity: "critical", values: { outputs: [{ status: "confirmed" }], spendHeight: null, heightFrom: "tip" } });
+    expect(below.findings[0]!.summary).toContain(`at height ${TIMELOCK - 2} (the sources' tip)`);
+    const after = await run(stellarWith(), [source("a", spentMempool), source("b", spentMempool), source("c", new Error("down"))]);
+    expect(after.findings[0]).toMatchObject({ severity: "page", values: { outputs: [{ status: "mempool", spendingTxids: [SPENDER] }] } });
+  });
+
+  test("each source is given the deposit's block, for a pruned node", async () => {
+    const hints: (string | undefined)[] = [];
+    const sources = [source("a", unspent), source("b", unspent), source("c", unspent)];
+    for (const s of sources) {
+      const answer = s.outspend.bind(s);
+      s.outspend = (txid: string, vout: number, hint?: { blockHash?: string }) => (hints.push(hint?.blockHash), answer(txid, vout));
+    }
+    await run(stellarWith(), sources);
+    expect(hints).toEqual([hashAt(DEPOSIT_HEIGHT), hashAt(DEPOSIT_HEIGHT), hashAt(DEPOSIT_HEIGHT)]);
+  });
+
+  test("without a quorum the run is inconclusive and an open finding stays open", async () => {
+    const store = storeWithDeposit();
+    await run(stellarWith(), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)], store);
+    const { findings, inconclusive } = await run(stellarWith(), [source("a", unspent), source("b", new Error("down")), source("c", spentCore)], store);
+    expect(inconclusive).toEqual(["collateral not checked: no quorum on whether collateral is spent"]);
+    expect(findings.map((f) => f.key)).toEqual([`collateral:${TXID}`]);
+  });
+
+  test("a finding resolves once the sources agree the collateral is unspent again", async () => {
+    const store = storeWithDeposit();
+    await run(stellarWith(), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)], store);
+    expect((await run(stellarWith(), [source("a", unspent), source("b", unspent), source("c", unspent)], store)).findings).toEqual([]);
+  });
+
+  test("a deposit not yet clean is not watched, and one W9 found failed keeps no finding here", async () => {
+    const store = storeWithDeposit();
+    await run(stellarWith(), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)], store);
+    store.updateDeposit({ ...store.deposit(TXID)!, verdict: "failed", failure: "{}" });
+    expect(store.watchedCollateral(10)).toEqual([]);
+    expect(store.collateralFailures()).toEqual([]);
+  });
+
+  test("checks at most the per-run budget, least recently checked first", async () => {
+    const store = storeWithDeposit();
+    const other = "c1".repeat(32);
+    store.recordDeposit({ txid: other, eventId: "ev2", ledger: 2, closedAtMs: 0 });
+    store.updateDeposit({ ...store.deposit(other)!, verdict: "clean" });
+    store.setDepositBlock({ txid: other, blockHash: hashAt(DEPOSIT_HEIGHT), height: DEPOSIT_HEIGHT, vouts: [0] });
+    const stellar = stellarWith();
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(other)})`, position());
+    const sources = [source("a", unspent), source("b", unspent), source("c", unspent)].map((s) => (s.outspends.set(`${other}:0`, unspent), s));
+    await run(stellar, sources, store, 1);
+    expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([other, TXID]);
+    await run(stellar, sources, store, 1);
+    expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID, other]);
+  });
+
+  test("the interval and the budget are configuration", () => {
+    expect(loadCollateralCheck({})).toEqual({ everyMs: 600_000, checkPerRun: 100 });
+    expect(loadCollateralCheck({ WATCHTOWER_W11_EVERY_MINUTES: "5", WATCHTOWER_W11_CHECK_PER_RUN: "20" })).toEqual({ everyMs: 300_000, checkPerRun: 20 });
+    expect(() => loadCollateralCheck({ WATCHTOWER_W11_EVERY_MINUTES: "0" })).toThrow(/at least 1/);
+    expect(() => loadCollateralCheck({ WATCHTOWER_W11_CHECK_PER_RUN: "1001" })).toThrow(/at most 1000/);
+  });
+});

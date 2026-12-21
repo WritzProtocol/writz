@@ -154,24 +154,40 @@ export class BitcoinCoreSource implements BitcoinSource {
   }
 
   /**
-   * From the UTXO set, which cannot name the spender. `gettxout` without the
-   * mempool also answers null for an output whose transaction is itself still
-   * in the mempool, so "spent in a block" is reported only once the parent
-   * transaction is known to be confirmed on this node's best chain.
+   * From the UTXO set, which cannot name the spender. `gettxout` answers null
+   * both for a spent output and for one that never existed, and without the
+   * mempool also for an output whose transaction is itself still in the
+   * mempool. So "spent in a block" is reported only once the parent
+   * transaction is known to be confirmed on this node's best chain:
+   *
+   * - With `hint` (the block a quorum found the parent in), from that block's
+   *   header alone: on this node's best chain, the parent is confirmed and its
+   *   output, absent from the UTXO set, is spent. A pruned node keeps every
+   *   header, so this works whatever blocks it has discarded.
+   * - Without it, from the parent transaction, which needs a transaction index.
    */
   async outspend(txid: string, vout: number, hint: TxHint = {}): Promise<Outspend> {
     assertHash(txid, "txid");
     assertHeight(vout, "vout");
+    if (hint.blockHash !== undefined) assertHash(hint.blockHash, "blockHash");
     const inBlocks = await this.call("gettxout", [txid, vout, false]);
     const withMempool = await this.call("gettxout", [txid, vout, true]);
-    if (inBlocks !== null) return { status: withMempool === null ? "spent-mempool" : "unspent", spendingTxid: null };
+    const answer = (status: Outspend["status"]): Outspend => ({ status, spendingTxid: null, spendingHeight: null });
+    if (inBlocks !== null) return answer(withMempool === null ? "spent-mempool" : "unspent");
     // Not in the confirmed UTXO set, but present once the mempool counts: the
     // parent is unconfirmed and nothing spends the output yet.
-    if (withMempool !== null) return { status: "unspent", spendingTxid: null };
+    if (withMempool !== null) return answer("unspent");
 
-    const parent = await this.tx(txid, hint);
+    if (hint.blockHash !== undefined) {
+      const h = await this.headerJson(hint.blockHash);
+      if (h === null) throw this.unavailable("the parent's block is unknown to this node");
+      const onBestChain = this.parse(() => typeof h.confirmations === "number" && h.confirmations > 0);
+      if (!onBestChain) throw this.unavailable("the parent's block is not on this node's best chain");
+      return answer("spent-confirmed");
+    }
+    const parent = await this.tx(txid);
     if (parent === null) throw this.unavailable("parent transaction not found");
-    if (parent.confirmation !== null) return { status: "spent-confirmed", spendingTxid: null };
+    if (parent.confirmation !== null) return answer("spent-confirmed");
     // An unconfirmed parent: its output is spent in the mempool, but only if the parent really is there.
     try {
       await this.rawCall("getmempoolentry", [txid]);
@@ -179,7 +195,7 @@ export class BitcoinCoreSource implements BitcoinSource {
       if (err instanceof RpcError && err.code === RPC_INVALID_ADDRESS_OR_KEY) throw this.unavailable("parent transaction neither confirmed nor in the mempool");
       throw this.wrap(err);
     }
-    return { status: "spent-mempool", spendingTxid: null };
+    return answer("spent-mempool");
   }
 
   private async headerJson(hash: string): Promise<Json | null> {

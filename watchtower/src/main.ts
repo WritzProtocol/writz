@@ -37,7 +37,7 @@ async function main(): Promise<void> {
       blindAfterRuns: config.blindAfterRuns,
       realertAfterMs: config.realertAfterMs,
     },
-    { checks, bitcoin, stellar, feed: new LendEventFeed(stellar, config.writzLendId, config.startLedger), store, sink, log },
+    { checks, bitcoin, stellar, feed: new LendEventFeed(stellar, config.writzLendId, config.startLedger, [config.bitcoinSpvId]), store, sink, log },
   );
 
   const startedAt = Date.now();

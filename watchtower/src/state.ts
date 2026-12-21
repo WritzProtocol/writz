@@ -9,7 +9,9 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * verifies with the block and outputs each was found in, the recent activity
  * W10 measures, the headers W5 has checked and the canonical hashes W6 last
  * saw. A restart resumes from here, so it neither replays alerts nor skips
- * events.
+ * events. W8 keeps the planned changes it matched, the ledgers of
+ * configuration events and the last configuration entry hashes; W11 what it
+ * last found for each position's collateral.
  */
 
 export interface StoredCursor {
@@ -75,6 +77,15 @@ export interface DepositBlock {
   height: number;
   /** Indexes of the outputs with exactly the position's script and amount. */
   vouts: number[];
+}
+
+/** What W11 last found for a position's collateral. */
+export interface CollateralRecord {
+  /** `Closed` or `Liquidated` once the position is read so: it is not watched again. */
+  finalStatus: string | null;
+  /** JSON of the finding while the collateral is spent and the loan open. */
+  failure: string | null;
+  lastCheckedMs: number | null;
 }
 
 /** A header W5 has compared with the sources. */
@@ -179,6 +190,21 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS text_markers (
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS planned_matches (
+        entry_id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS config_event_ledgers (
+        contract_id TEXT NOT NULL,
+        ledger INTEGER NOT NULL,
+        PRIMARY KEY (contract_id, ledger)
+      );
+      CREATE TABLE IF NOT EXISTS collateral (
+        txid TEXT PRIMARY KEY,
+        final_status TEXT,
+        failure TEXT,
+        last_checked_ms INTEGER
       );
     `);
     // A deposit found clean before its block was recorded is verified again,
@@ -333,6 +359,67 @@ export class StateStore {
   setTextMarker(name: string, value: string | null): void {
     if (value === null) this.db.query("DELETE FROM text_markers WHERE name = ?").run(name);
     else this.db.query("INSERT INTO text_markers (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
+  }
+
+  /** The event a planned change was matched to, or `null` while unused. */
+  plannedMatch(entryId: string): string | null {
+    return this.db.query<{ event_id: string }, [string]>("SELECT event_id FROM planned_matches WHERE entry_id = ?").get(entryId)?.event_id ?? null;
+  }
+
+  /** Record that a planned change was used by an event; a used entry keeps its first event. */
+  setPlannedMatch(entryId: string, eventId: string): void {
+    this.db.query("INSERT OR IGNORE INTO planned_matches (entry_id, event_id) VALUES (?, ?)").run(entryId, eventId);
+  }
+
+  /** Record a ledger in which a contract emitted a configuration event. */
+  addConfigEventLedger(contractId: string, ledger: number): void {
+    this.db.query("INSERT OR IGNORE INTO config_event_ledgers (contract_id, ledger) VALUES (?, ?)").run(contractId, ledger);
+  }
+
+  hasConfigEventLedger(contractId: string, ledger: number): boolean {
+    return this.db.query("SELECT 1 FROM config_event_ledgers WHERE contract_id = ? AND ledger = ?").get(contractId, ledger) !== null;
+  }
+
+  pruneConfigEventLedgers(contractId: string, belowLedger: number): void {
+    this.db.query("DELETE FROM config_event_ledgers WHERE contract_id = ? AND ledger < ?").run(contractId, belowLedger);
+  }
+
+  /**
+   * Clean deposits W11 watches, with their block and outputs: those not
+   * known to be closed or liquidated, least recently checked first.
+   */
+  watchedCollateral(limit: number): (DepositBlock & CollateralRecord)[] {
+    return this.db
+      .query<{ txid: string; block_hash: string; height: number; vouts: string; failure: string | null; last_checked_ms: number | null }, [number]>(
+        `SELECT b.txid, b.block_hash, b.height, b.vouts, c.failure, c.last_checked_ms
+         FROM deposit_blocks b JOIN deposits d ON d.txid = b.txid LEFT JOIN collateral c ON c.txid = b.txid
+         WHERE d.verdict = 'clean' AND c.final_status IS NULL
+         ORDER BY COALESCE(c.last_checked_ms, -1), d.ledger, d.event_id LIMIT ?`,
+      )
+      .all(limit)
+      .map((r) => ({ txid: r.txid, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[], finalStatus: null, failure: r.failure, lastCheckedMs: r.last_checked_ms }));
+  }
+
+  setCollateral(c: CollateralRecord & { txid: string }): void {
+    this.db
+      .query(
+        "INSERT INTO collateral (txid, final_status, failure, last_checked_ms) VALUES (?, ?, ?, ?) ON CONFLICT (txid) DO UPDATE SET final_status = excluded.final_status, failure = excluded.failure, last_checked_ms = excluded.last_checked_ms",
+      )
+      .run(c.txid, c.finalStatus, c.failure, c.lastCheckedMs);
+  }
+
+  /**
+   * Spent-collateral findings still open, for positions not known to be
+   * closed or liquidated, whose deposit W9 has not found failed (that is its
+   * own finding).
+   */
+  collateralFailures(): string[] {
+    return this.db
+      .query<{ failure: string }, []>(
+        "SELECT c.failure FROM collateral c JOIN deposits d ON d.txid = c.txid WHERE c.failure IS NOT NULL AND c.final_status IS NULL AND d.verdict != 'failed' ORDER BY c.txid",
+      )
+      .all()
+      .map((r) => r.failure);
   }
 
   /** Record activity once; returns whether it was new. */

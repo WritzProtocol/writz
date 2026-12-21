@@ -153,9 +153,9 @@ describe("EsploraSource", () => {
       [`/tx/${TXID}/outspend/1`]: () => Response.json({ spent: true, txid: SPENDER, vin: 0, status: { confirmed: true, block_height: 5, block_hash: BLOCK } }),
       [`/tx/${TXID}/outspend/2`]: () => Response.json({ spent: true, txid: SPENDER, vin: 1, status: { confirmed: false } }),
     });
-    expect(await src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null });
-    expect(await src.outspend(TXID, 1)).toEqual({ status: "spent-confirmed", spendingTxid: SPENDER });
-    expect(await src.outspend(TXID, 2)).toEqual({ status: "spent-mempool", spendingTxid: SPENDER });
+    expect(await src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null, spendingHeight: null });
+    expect(await src.outspend(TXID, 1)).toEqual({ status: "spent-confirmed", spendingTxid: SPENDER, spendingHeight: 5 });
+    expect(await src.outspend(TXID, 2)).toEqual({ status: "spent-mempool", spendingTxid: SPENDER, spendingHeight: null });
   });
 
   test("refuses malformed input before asking", async () => {

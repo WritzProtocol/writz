@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { nativeToScVal } from "@stellar/stellar-sdk";
 import { LendEventFeed, ledgerOfCursor } from "../src/stellar/lend-events.ts";
-import { endCursor, FakeStellar, LEND_ID, rpcCursor } from "./helpers.ts";
+import { endCursor, FakeStellar, LEND_ID, rpcCursor, SPV_ID } from "./helpers.ts";
 
 describe("LendEventFeed", () => {
   test("filters on the writz-lend contract and decodes topics and values", async () => {
@@ -10,11 +10,31 @@ describe("LendEventFeed", () => {
     const batch = await new LendEventFeed(stellar, LEND_ID, undefined).read(null);
     expect(stellar.requests[0]).toMatchObject({ filters: [{ type: "contract", contractIds: [LEND_ID] }], startLedger: 100 });
     expect(batch.events).toEqual([
-      { id: "e1", ledger: 150, ledgerClosedAt: "2026-12-01T00:00:00Z", txHash: "ab".repeat(32), topics: ["deposit"], value: 150, inSuccessfulContractCall: true },
+      { id: "e1", contractId: LEND_ID, ledger: 150, ledgerClosedAt: "2026-12-01T00:00:00Z", txHash: "ab".repeat(32), topics: ["deposit"], value: 150, inSuccessfulContractCall: true },
     ]);
     expect(batch.next).toEqual({ cursor: endCursor(200), ledger: 200 });
     expect(batch.gap).toBeNull();
     expect(batch.fromLedger).toBe(100);
+  });
+
+  test("reads bitcoin-spv events in the same stream, each tagged with its contract", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [
+      { id: "e1", ledger: 150 },
+      { id: "e2", ledger: 151, contractId: SPV_ID },
+    ];
+    const batch = await new LendEventFeed(stellar, LEND_ID, undefined, [SPV_ID]).read(null);
+    expect(stellar.requests[0]).toMatchObject({ filters: [{ type: "contract", contractIds: [LEND_ID, SPV_ID] }] });
+    expect(batch.events.map((e) => [e.id, e.contractId])).toEqual([
+      ["e1", LEND_ID],
+      ["e2", SPV_ID],
+    ]);
+  });
+
+  test("refuses an event from a contract it does not read", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [{ id: "e1", ledger: 150, contractId: SPV_ID }];
+    expect(new LendEventFeed(stellar, LEND_ID, undefined).read(null)).rejects.toThrow("event e1 names no contract this feed reads");
   });
 
   test("reads every page of a backlog", async () => {

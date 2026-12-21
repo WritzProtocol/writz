@@ -1,6 +1,7 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
+import { CONFIG_EVENTS, WATCHED_CONTRACTS, type WatchedContract } from "./stellar/config-events.ts";
 
 export interface SourceConfig {
   kind: SourceKind;
@@ -76,6 +77,34 @@ export interface AnomalyCheckConfig {
   depositorPositions: number;
 }
 
+/**
+ * A configuration change the team plans, set in the deployment's
+ * configuration before the change. A matching event alerts as `info` rather
+ * than `page`. Each entry matches one event at most.
+ */
+export type PlannedChange =
+  | { id: string; txHash: string }
+  | {
+      id: string;
+      contract: WatchedContract;
+      event: string;
+      /** Expected data fields, and optionally `caller`, as text (see `ConfigEvent.fields`). */
+      fields: Record<string, string | null>;
+      /** The entry no longer matches an event whose ledger closed at or after this time. */
+      expiresMs: number;
+    };
+
+export interface CollateralCheckConfig {
+  /** W11 runs at most this often. */
+  everyMs: number;
+  /** Positions checked per run at most, least recently checked first. */
+  checkPerRun: number;
+}
+
+export interface ConfigCheckConfig {
+  planned: PlannedChange[];
+}
+
 export type AlertSinkConfig = { kind: "log" } | { kind: "webhook"; url: string; format: "discord" | "slack" };
 
 export interface Config {
@@ -103,6 +132,8 @@ export interface Config {
   relayer: RelayerCheckConfig;
   deposits: DepositCheckConfig;
   anomaly: AnomalyCheckConfig;
+  configChanges: ConfigCheckConfig;
+  collateral: CollateralCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -258,6 +289,73 @@ export function loadAnomalyCheck(env: Env): AnomalyCheckConfig {
   };
 }
 
+/** A planned entry may not expire later than this after the service starts. */
+const MAX_PLANNED_DAYS = 30;
+
+/**
+ * W8: `WATCHTOWER_W8_PLANNED`, a JSON array of planned changes. Each entry
+ * names one transaction (`{ id, txHash }`), or an event with its expected
+ * fields and an expiry (`{ id, contract, event, fields, expires }`). An entry
+ * that has already expired is kept and never matches, so a restart never
+ * stops the service over a stale entry.
+ */
+export function loadConfigCheck(env: Env, nowMs: number = Date.now()): ConfigCheckConfig {
+  const raw = optional(env, "WATCHTOWER_W8_PLANNED");
+  if (raw === undefined) return { planned: [] };
+  const fail = (what: string): never => {
+    throw new ConfigError(`WATCHTOWER_W8_PLANNED${what}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail(" must be a JSON array of planned changes");
+  }
+  if (!Array.isArray(parsed)) return fail(" must be a JSON array of planned changes");
+  const ids = new Set<string>();
+  const planned = parsed.map((entry: unknown, i): PlannedChange => {
+    const e = entry as Record<string, unknown> | null;
+    if (typeof e !== "object" || e === null || Array.isArray(e)) return fail(`[${i}] must be an object`);
+    if (typeof e.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(e.id)) return fail(`[${i}].id must be 1 to 64 letters, digits, dots, dashes or underscores`);
+    if (ids.has(e.id)) return fail(`[${i}].id ${e.id} is used twice`);
+    ids.add(e.id);
+    const at = `[${i}] (${e.id})`;
+    if ("txHash" in e) {
+      if (Object.keys(e).length !== 2) return fail(`${at} names a transaction, so it takes only id and txHash`);
+      if (typeof e.txHash !== "string" || !/^[0-9a-f]{64}$/.test(e.txHash)) return fail(`${at}.txHash must be 64 lowercase hex characters`);
+      return { id: e.id, txHash: e.txHash };
+    }
+    if (typeof e.contract !== "string" || !WATCHED_CONTRACTS.includes(e.contract as WatchedContract)) return fail(`${at}.contract must be "writz-lend" or "bitcoin-spv"`);
+    const contract = e.contract as WatchedContract;
+    const shape = typeof e.event === "string" ? CONFIG_EVENTS[contract][e.event] : undefined;
+    if (shape === undefined) return fail(`${at}.event must be one of ${Object.keys(CONFIG_EVENTS[contract]).join(", ")}`);
+    const event = e.event as string;
+    if (typeof e.fields !== "object" || e.fields === null || Array.isArray(e.fields) || Object.keys(e.fields).length === 0) return fail(`${at}.fields must be an object with at least one field`);
+    const fields: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(e.fields as Record<string, unknown>)) {
+      if (k !== "caller" && !(k in shape.fields)) return fail(`${at}.fields.${k} is not a field of ${event}: use caller or ${Object.keys(shape.fields).join(", ") || "caller only"}`);
+      if (v !== null && typeof v !== "string" && typeof v !== "boolean" && !(typeof v === "number" && Number.isSafeInteger(v))) return fail(`${at}.fields.${k} must be text, a boolean, a whole number or null`);
+      fields[k] = v === null ? null : String(v);
+    }
+    const expiresMs = typeof e.expires === "string" ? Date.parse(e.expires) : NaN;
+    if (Number.isNaN(expiresMs)) return fail(`${at}.expires must be an ISO 8601 time`);
+    if (expiresMs - nowMs > MAX_PLANNED_DAYS * 86_400_000) return fail(`${at}.expires must be at most ${MAX_PLANNED_DAYS} days ahead`);
+    const unknown = Object.keys(e).filter((k) => !["id", "contract", "event", "fields", "expires"].includes(k));
+    if (unknown.length > 0) return fail(`${at} has unknown keys: ${unknown.join(", ")}`);
+    return { id: e.id, contract, event, fields, expiresMs };
+  });
+  return { planned };
+}
+
+/** W11: its interval and per-run budget. */
+export function loadCollateralCheck(env: Env): CollateralCheckConfig {
+  const minutes = positiveInt(env, "WATCHTOWER_W11_EVERY_MINUTES", 10);
+  if (minutes > 1_440) throw new ConfigError(`WATCHTOWER_W11_EVERY_MINUTES must be at most 1440, got: ${minutes}`);
+  const checkPerRun = positiveInt(env, "WATCHTOWER_W11_CHECK_PER_RUN", 100);
+  if (checkPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W11_CHECK_PER_RUN must be at most 1000, got: ${checkPerRun}`);
+  return { everyMs: minutes * 60_000, checkPerRun };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -308,5 +406,7 @@ export function loadConfig(env: Env): Config {
     relayer: loadRelayerCheck(env),
     deposits: loadDepositCheck(env),
     anomaly: loadAnomalyCheck(env),
+    configChanges: loadConfigCheck(env),
+    collateral: loadCollateralCheck(env),
   };
 }
