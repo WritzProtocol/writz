@@ -1,4 +1,4 @@
-import { nativeToScVal, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import { Contract, nativeToScVal, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { BitcoinSource, BlockHeader, Outspend, Tx } from "../src/bitcoin/source.ts";
 import type { CheckContext } from "../src/checks/types.ts";
@@ -6,7 +6,7 @@ import { silentLogger } from "../src/log.ts";
 import type { HorizonReader } from "../src/stellar/horizon.ts";
 import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import { type Config, loadAnomalyCheck, loadChainChecks, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
+import { type Config, loadAnomalyCheck, loadChainChecks, loadConfigCheck, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -91,6 +91,8 @@ export interface FakeEvent {
   closedAt?: string;
   /** Defaults to true; `null` leaves the field out, as current RPC does. */
   inSuccessfulContractCall?: boolean | null;
+  /** The emitting contract; defaults to writz-lend. */
+  contractId?: string;
 }
 
 /** An RPC paging cursor (and event id) in the real format: a TOID with the ledger in its upper 32 bits, then an index. */
@@ -148,6 +150,13 @@ export class FakeStellar implements StellarReader {
     if (value instanceof Error) throw value;
     return value ?? null;
   }
+  /** Hash and last writer of persistent entries, keyed `contract.key` like `data`; an Error makes the read fail. */
+  entryHashes = new Map<string, { hash: string; lastModified: number } | Error>();
+  async contractDataHash(contractId: string, key: xdr.ScVal) {
+    const value = this.entryHashes.get(`${contractId}.${JSON.stringify(scValToNative(key))}`);
+    if (value instanceof Error) throw value;
+    return value ?? null;
+  }
   async contractDataLastModified() {
     if (this.lastModified instanceof Error) throw this.lastModified;
     return this.lastModified;
@@ -181,6 +190,7 @@ export class FakeStellar implements StellarReader {
         operationIndex: 0,
         ...(e.inSuccessfulContractCall === null ? {} : { inSuccessfulContractCall: e.inSuccessfulContractCall ?? true }),
         txHash: "ab".repeat(32),
+        contractId: new Contract(e.contractId ?? LEND_ID),
         topic: e.topic ?? [nativeToScVal("deposit", { type: "symbol" })],
         value: e.value ?? nativeToScVal(e.ledger, { type: "u32" }),
       })) as rpc.Api.GetEventsResponse["events"],
@@ -218,6 +228,7 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     relayer: loadRelayerCheck({ WATCHTOWER_RELAYER_ACCOUNT: RELAYER, WATCHTOWER_HORIZON_URL: "https://horizon.example" }),
     deposits: loadDepositCheck({}),
     anomaly: loadAnomalyCheck({}),
+    configChanges: loadConfigCheck({}),
     ...overrides,
   };
 }

@@ -100,6 +100,7 @@ describe("W10 rules", () => {
 function lendEvent(kind: "borrow" | "deposit", txid: string, atMs: number, usdc = 0n): LendEvent {
   return {
     id: `${kind}-${txid.slice(-4)}-${atMs}`,
+    contractId: LEND_ID,
     ledger: 6_000_000,
     ledgerClosedAt: new Date(atMs).toISOString(),
     txHash: "ff".repeat(32),
@@ -116,7 +117,7 @@ async function runCheck(store: StateStore, events: LendEvent[], nowMs = NOW) {
   stellar.closeTimes.set(100, NOW - 8 * 24 * HOUR);
   const { ctx, inconclusive } = await checkContext(stellar, [new FakeSource("a"), new FakeSource("b"), new FakeSource("c")], new Date(nowMs));
   const check = borrowAnomalyCheck(DEFAULTS, store, new DepositVerifier(store));
-  const findings = await check.run({ ...ctx, lendEvents: events, lendEventsFromLedger: 100 } satisfies EventCheckContext);
+  const findings = await check.run({ ...ctx, lendEvents: events, spvEvents: [], lendEventsFromLedger: 100, eventsToLedger: 200 } satisfies EventCheckContext);
   return { findings, inconclusive };
 }
 

@@ -9,7 +9,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * verifies with the block and outputs each was found in, the recent activity
  * W10 measures, the headers W5 has checked and the canonical hashes W6 last
  * saw. A restart resumes from here, so it neither replays alerts nor skips
- * events.
+ * events. W8 keeps the planned changes it matched, the ledgers of
+ * configuration events and the last configuration entry hashes.
  */
 
 export interface StoredCursor {
@@ -180,6 +181,15 @@ export class StateStore {
         name TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS planned_matches (
+        entry_id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS config_event_ledgers (
+        contract_id TEXT NOT NULL,
+        ledger INTEGER NOT NULL,
+        PRIMARY KEY (contract_id, ledger)
+      );
     `);
     // A deposit found clean before its block was recorded is verified again,
     // so the checks that need its block (W6) know it.
@@ -333,6 +343,29 @@ export class StateStore {
   setTextMarker(name: string, value: string | null): void {
     if (value === null) this.db.query("DELETE FROM text_markers WHERE name = ?").run(name);
     else this.db.query("INSERT INTO text_markers (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value").run(name, value);
+  }
+
+  /** The event a planned change was matched to, or `null` while unused. */
+  plannedMatch(entryId: string): string | null {
+    return this.db.query<{ event_id: string }, [string]>("SELECT event_id FROM planned_matches WHERE entry_id = ?").get(entryId)?.event_id ?? null;
+  }
+
+  /** Record that a planned change was used by an event; a used entry keeps its first event. */
+  setPlannedMatch(entryId: string, eventId: string): void {
+    this.db.query("INSERT OR IGNORE INTO planned_matches (entry_id, event_id) VALUES (?, ?)").run(entryId, eventId);
+  }
+
+  /** Record a ledger in which a contract emitted a configuration event. */
+  addConfigEventLedger(contractId: string, ledger: number): void {
+    this.db.query("INSERT OR IGNORE INTO config_event_ledgers (contract_id, ledger) VALUES (?, ?)").run(contractId, ledger);
+  }
+
+  hasConfigEventLedger(contractId: string, ledger: number): boolean {
+    return this.db.query("SELECT 1 FROM config_event_ledgers WHERE contract_id = ? AND ledger = ?").get(contractId, ledger) !== null;
+  }
+
+  pruneConfigEventLedgers(contractId: string, belowLedger: number): void {
+    this.db.query("DELETE FROM config_event_ledgers WHERE contract_id = ? AND ledger < ?").run(contractId, belowLedger);
   }
 
   /** Record activity once; returns whether it was new. */

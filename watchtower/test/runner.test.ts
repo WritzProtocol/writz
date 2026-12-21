@@ -46,7 +46,7 @@ const finding = (values: Record<string, unknown> = { expected: 1000n, onBitcoin:
   sources: ["a", "b"],
 });
 
-async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStellar } = {}) {
+async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStellar; withSpvEvents?: boolean } = {}) {
   let now = Date.parse("2026-12-01T00:00:00Z");
   const sources = [new FakeSource("a"), new FakeSource("b"), new FakeSource("c")];
   const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger);
@@ -57,7 +57,7 @@ async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStel
   const check = new FakeCheck();
   const runner = new Runner(
     { network: "signet", contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID }, blindAfterRuns: 3, realertAfterMs: 3_600_000 },
-    { checks: opts.checks ?? [check], bitcoin, stellar, feed: new LendEventFeed(stellar, LEND_ID, undefined), store, sink, log: silentLogger, now: () => now },
+    { checks: opts.checks ?? [check], bitcoin, stellar, feed: new LendEventFeed(stellar, LEND_ID, undefined, opts.withSpvEvents ? [SPV_ID] : []), store, sink, log: silentLogger, now: () => now },
   );
   return { runner, sink, check, store, stellar, advance: (ms: number) => (now += ms) };
 }
@@ -394,6 +394,24 @@ describe("Runner failure semantics", () => {
     stellar.latestLedger = 210;
     await runner.tick();
     expect(from).toEqual([100, 200]);
+  });
+
+  test("event checks are given writz-lend and bitcoin-spv events apart, and the last ledger they cover", async () => {
+    const stellar = new FakeStellar();
+    stellar.events = [
+      { id: "e1", ledger: 150 },
+      { id: "e2", ledger: 151, contractId: SPV_ID },
+    ];
+    const seen: [string[], string[], number][] = [];
+    const check: EventCheck = {
+      id: "W8",
+      severity: "page",
+      readsLendEvents: true,
+      run: async (ctx) => (seen.push([ctx.lendEvents.map((e) => e.id), ctx.spvEvents.map((e) => e.id), ctx.eventsToLedger]), []),
+    };
+    const { runner } = await setup({ checks: [check], stellar, withSpvEvents: true });
+    await runner.tick();
+    expect(seen).toEqual([[["e1"], ["e2"], 200]]);
   });
 
   test("the cursor does not move past events a failing check did not process", async () => {

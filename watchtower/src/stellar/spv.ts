@@ -29,6 +29,9 @@ export interface SpvTip {
   chainwork: bigint;
 }
 
+/** The persistent storage key of bitcoin-spv's configuration (`DataKey::Config`). */
+export const SPV_CONFIG_KEY: xdr.ScVal = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Config")]);
+
 /** The persistent storage key of bitcoin-spv's best tip (`DataKey::BestTip`). */
 export const BEST_TIP_KEY: xdr.ScVal = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("BestTip")]);
 

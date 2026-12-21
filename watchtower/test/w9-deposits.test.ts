@@ -26,6 +26,7 @@ const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("
 function depositEvent(txid = TXID, opts: { ledger?: number; id?: string } = {}): LendEvent {
   return {
     id: opts.id ?? `ev-${txid.slice(0, 8)}`,
+    contractId: LEND_ID,
     ledger: opts.ledger ?? 6_008_987,
     ledgerClosedAt: CREDIT_ISO,
     txHash: "ff".repeat(32),
@@ -93,7 +94,7 @@ function setup(opts: { verifyPerPoll?: number; store?: StateStore } = {}) {
 
 async function run(check: ReturnType<typeof setup>["check"], stellar: FakeStellar, sources: FakeSource[], events: LendEvent[] = [depositEvent()], now = NOW) {
   const { ctx, inconclusive } = await checkContext(stellar, sources, now);
-  const findings = await check.run({ ...ctx, lendEvents: events, lendEventsFromLedger: 6_000_000 } satisfies EventCheckContext);
+  const findings = await check.run({ ...ctx, lendEvents: events, spvEvents: [], lendEventsFromLedger: 6_000_000, eventsToLedger: 6_100_000 } satisfies EventCheckContext);
   return { findings, inconclusive };
 }
 

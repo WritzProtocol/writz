@@ -2,10 +2,12 @@ import { scValToNative } from "@stellar/stellar-sdk";
 import type { EventGap, StoredCursor } from "../state.ts";
 import type { StellarReader } from "./rpc.ts";
 
-/** One `writz-lend` contract event, decoded to native values. */
+/** One contract event of writz-lend or bitcoin-spv, decoded to native values. */
 export interface LendEvent {
   /** RPC event id (unique, ordered). */
   id: string;
+  /** The contract that emitted it. */
+  contractId: string;
   ledger: number;
   ledgerClosedAt: string;
   txHash: string;
@@ -46,7 +48,8 @@ export function ledgerOfCursor(cursor: string): number {
 
 /**
  * Reads new `writz-lend` events from Stellar RPC, starting from the stored
- * cursor. The caller stores `next` only after the events were processed, so a
+ * cursor, together with those of the other contracts given (`bitcoin-spv`),
+ * in one ordered stream under one cursor. The caller stores `next` only after the events were processed, so a
  * crash or a failed check replays them rather than losing them.
  *
  * Stellar RPC keeps events for a limited window. When the stored cursor (or
@@ -63,11 +66,13 @@ export class LendEventFeed {
     private readonly stellar: StellarReader,
     private readonly contractId: string,
     private readonly startLedger: number | undefined,
+    private readonly otherContractIds: readonly string[] = [],
   ) {}
 
   async read(stored: StoredCursor | null): Promise<EventBatch> {
     const { oldestLedger, latestLedger } = await this.stellar.retention();
-    const filters = [{ type: "contract" as const, contractIds: [this.contractId] }];
+    const contractIds = [this.contractId, ...this.otherContractIds];
+    const filters = [{ type: "contract" as const, contractIds }];
 
     let gap: EventGap | null = null;
     let request: Parameters<StellarReader["getEvents"]>[0];
@@ -89,8 +94,11 @@ export class LendEventFeed {
     for (let page = 0; page < MAX_PAGES; page++) {
       const res = await this.stellar.getEvents(request);
       for (const e of res.events) {
+        const contractId = e.contractId?.contractId() ?? (contractIds.length === 1 ? this.contractId : undefined);
+        if (contractId === undefined || !contractIds.includes(contractId)) throw new Error(`event ${e.id} names no contract this feed reads`);
         events.push({
           id: e.id,
+          contractId,
           ledger: e.ledger,
           ledgerClosedAt: e.ledgerClosedAt,
           txHash: e.txHash,

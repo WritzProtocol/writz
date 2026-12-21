@@ -56,7 +56,8 @@ export interface RunnerDeps {
  * - A check that is inconclusive or fails `blindAfterRuns` times in a row
  *   raises a `page` finding about the watchtower itself.
  * - Only checks that declare `readsLendEvents` are given the new writz-lend
- *   events, and those run on every poll: the constructor refuses one with an
+ *   events, with the bitcoin-spv events read in the same pass, and those run
+ *   on every poll: the constructor refuses one with an
  *   interval. Checks on an interval are given no events at all.
  * - The event cursor moves only when every check that ran completed, so a
  *   failing check sees the same events again on the next poll. Repeated
@@ -168,9 +169,11 @@ export class Runner {
         this.mark(st, "inconclusive", "writz-lend events could not be read");
         return false;
       }
-      const lendEvents = batch.events;
+      const lendEvents = batch.events.filter((e) => e.contractId === this.opts.contracts.writzLend);
+      const spvEvents = batch.events.filter((e) => e.contractId === this.opts.contracts.bitcoinSpv);
       const lendEventsFromLedger = batch.fromLedger;
-      run = () => check.run({ ...ctx, lendEvents, lendEventsFromLedger });
+      const eventsToLedger = batch.next.ledger;
+      run = () => check.run({ ...ctx, lendEvents, spvEvents, lendEventsFromLedger, eventsToLedger });
     } else {
       run = () => check.run(ctx);
     }

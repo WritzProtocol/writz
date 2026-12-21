@@ -1,0 +1,96 @@
+import { StrKey } from "@stellar/stellar-sdk";
+import type { LendEvent } from "./lend-events.ts";
+
+/**
+ * The configuration events of the two watched contracts, as their contract
+ * code defines them (`writz-lend/src/events.rs`, `bitcoin-spv/src/lib.rs`):
+ * the event name is the first topic, the caller the second, and the other
+ * fields are the event data, a map. Every other event of `writz-lend` is a
+ * user flow; `bitcoin-spv` emits no other event.
+ */
+
+export type WatchedContract = "writz-lend" | "bitcoin-spv";
+
+export const WATCHED_CONTRACTS: readonly WatchedContract[] = ["writz-lend", "bitcoin-spv"];
+
+type FieldKind = "address" | "optional-address" | "bool" | "u32";
+
+interface EventShape {
+  /** What the caller topic is, for summaries. */
+  caller: "admin" | "guardian";
+  fields: Record<string, FieldKind>;
+}
+
+export const CONFIG_EVENTS: Record<WatchedContract, Record<string, EventShape>> = {
+  "writz-lend": {
+    paused_set: { caller: "admin", fields: { paused: "bool" } },
+    oracle_set: { caller: "admin", fields: { new_oracle: "address" } },
+    entry_ttl_set: { caller: "admin", fields: { entry_ttl_ledgers: "u32" } },
+    guardian_set: { caller: "admin", fields: { guardian: "optional-address" } },
+    guardian_paused: { caller: "guardian", fields: {} },
+  },
+  "bitcoin-spv": {
+    ttls_set: { caller: "admin", fields: { header_ttl_ledgers: "u32", consumed_ttl_ledgers: "u32" } },
+    submitter_set: { caller: "admin", fields: { submitter: "optional-address" } },
+    consumer_set: { caller: "admin", fields: { consumer: "address", allowed: "bool" } },
+    admin_set: { caller: "admin", fields: { new_admin: "address" } },
+  },
+};
+
+/** writz-lend's user-flow events: watched by other checks, never configuration. */
+export const LEND_USER_EVENTS: ReadonlySet<string> = new Set(["deposit", "borrow", "repay", "repay_full", "liquidate", "supply", "withdraw"]);
+
+export interface ConfigEvent {
+  contract: WatchedContract;
+  name: string;
+  /** The address in the caller topic. */
+  caller: string;
+  /** Each data field as text: an address, `true` or `false`, a decimal number, or `null` for an unset option. */
+  fields: Record<string, string | null>;
+}
+
+function isAddress(value: unknown): value is string {
+  return typeof value === "string" && (StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value));
+}
+
+function field(kind: FieldKind, value: unknown, what: string): string | null {
+  switch (kind) {
+    case "address":
+      if (!isAddress(value)) throw new TypeError(`${what} is not an address`);
+      return value;
+    case "optional-address":
+      if (value === null || value === undefined) return null;
+      if (!isAddress(value)) throw new TypeError(`${what} is not an address or unset`);
+      return value;
+    case "bool":
+      if (typeof value !== "boolean") throw new TypeError(`${what} is not a boolean`);
+      return String(value);
+    case "u32":
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new TypeError(`${what} is not a u32`);
+      return String(value);
+  }
+}
+
+/**
+ * Decode a configuration event, or throw a `TypeError` when its shape is not
+ * the one the contract code defines. Returns `null` for a writz-lend user-flow
+ * event. A name that is neither throws: an event this check does not know
+ * must never pass unnoticed.
+ */
+export function decodeConfigEvent(contract: WatchedContract, e: Pick<LendEvent, "topics" | "value">): ConfigEvent | null {
+  const name = e.topics[0];
+  if (typeof name !== "string") throw new TypeError("the event has no name topic");
+  if (contract === "writz-lend" && LEND_USER_EVENTS.has(name)) return null;
+  const shape = CONFIG_EVENTS[contract][name];
+  if (shape === undefined) throw new TypeError(`${contract} emitted an event this watchtower does not know: ${name}`);
+  if (e.topics.length !== 2 || !isAddress(e.topics[1])) throw new TypeError(`${name} does not carry its caller as its one other topic`);
+  const names = Object.keys(shape.fields);
+  const value = names.length === 0 && (e.value === null || e.value === undefined) ? {} : e.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) throw new TypeError(`${name} data is not a map`);
+  const data = value as Record<string, unknown>;
+  const keys = Object.keys(data).sort();
+  if (keys.join(",") !== [...names].sort().join(",")) throw new TypeError(`${name} data has fields ${keys.join(", ") || "none"}, expected ${names.join(", ") || "none"}`);
+  const fields: Record<string, string | null> = {};
+  for (const [f, kind] of Object.entries(shape.fields)) fields[f] = field(kind, data[f], `${name}.${f}`);
+  return { contract, name, caller: e.topics[1], fields };
+}
