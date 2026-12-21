@@ -16,10 +16,6 @@ const validMainnet = {
   rpcUrl: "https://mainnet.sorobanrpc.com",
   horizonUrl: "https://horizon.stellar.org",
   relayerUrl: "https://api.app.writz.xyz",
-  required: {
-    NEXT_PUBLIC_EARN_ASSET_ISSUER: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
-    NEXT_PUBLIC_EARN_VAULT_ID: "CVAULTMAINNET",
-  },
   lendingOnly: {
     NEXT_PUBLIC_WRITZ_LEND_ID: "",
   },
@@ -146,16 +142,6 @@ describe("findTargetConflicts - mainnet", () => {
     ).toMatch(/test deployment/);
   });
 
-  it("requires the Earn settings to be set explicitly", () => {
-    const problems = findTargetConflicts({
-      ...validMainnet,
-      required: { NEXT_PUBLIC_EARN_ASSET_ISSUER: "", NEXT_PUBLIC_EARN_VAULT_ID: undefined },
-    });
-    expect(problems).toHaveLength(2);
-    expect(problems.join("\n")).toMatch(/NEXT_PUBLIC_EARN_ASSET_ISSUER is not set/);
-    expect(problems.join("\n")).toMatch(/NEXT_PUBLIC_EARN_VAULT_ID is not set/);
-  });
-
   it("refuses lending settings, since lending is off on mainnet", () => {
     const problems = findTargetConflicts({
       ...validMainnet,
@@ -197,11 +183,10 @@ describe("findTargetConflicts - mainnet", () => {
       rpcUrl: "https://soroban-testnet.stellar.org",
       horizonUrl: "https://horizon-testnet.stellar.org",
       relayerUrl: "",
-      required: { NEXT_PUBLIC_EARN_VAULT_ID: "" },
       lendingOnly: { NEXT_PUBLIC_WRITZ_LEND_ID: "CTESTNET" },
     });
-    // Passphrase, test RPC, test Horizon, unset relayer URL, unset vault, a lending id.
-    expect(problems).toHaveLength(6);
+    // Passphrase, test RPC, test Horizon, unset relayer URL, a lending id.
+    expect(problems).toHaveLength(5);
   });
 });
 

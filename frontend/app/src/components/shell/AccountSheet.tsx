@@ -398,11 +398,6 @@ export function AccountSheetBody() {
               Test XLM from Friendbot
             </ExternalLink>
           )}
-          {config.earn.faucetUrl ? (
-            <ExternalLink href={config.earn.faucetUrl} className="">
-              Blend test USDC
-            </ExternalLink>
-          ) : null}
         </section>
       ) : null}
     </div>

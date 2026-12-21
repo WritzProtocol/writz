@@ -1,6 +1,6 @@
 import * as ui from "@/components/ui/styles";
 
-/** Earn and Lend, and the page frame that Protocol and Reclaim share: a big hero figure, tiles, risk notes and the action column. */
+/** Lend, and the page frame that Protocol and Reclaim share: a big hero figure, tiles, risk notes and the action column. */
 
 export const page = "flex flex-col pt-4 max-md:pt-2";
 export const h1 = "text-[length:clamp(44px,6.2vw,92px)] font-semibold tracking-[-0.04em] leading-none text-balance";

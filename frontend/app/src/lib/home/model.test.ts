@@ -138,7 +138,6 @@ describe("homeHeadline", () => {
   });
 
   test("lenders without loans see their balance headline", () => {
-    expect(homeHeadline(facts({ lender: "earn" }))).toBe("Your USDC is earning.");
     expect(homeHeadline(facts({ lender: "lend" }))).toBe("Your USDC is in the borrow pool.");
   });
 });

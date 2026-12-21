@@ -7,7 +7,6 @@ const GROUPS: readonly { area: MockArea; label: string }[] = [
   { area: "onboarding", label: "Guided first loan" },
   { area: "deposit", label: "Borrow" },
   { area: "loan", label: "Loan" },
-  { area: "earn", label: "Earn" },
   { area: "lend", label: "Lend" },
   { area: "protocol", label: "Protocol" },
   { area: "help", label: "Reclaim" },

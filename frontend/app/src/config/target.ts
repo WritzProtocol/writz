@@ -3,8 +3,8 @@
  *
  * Every other config value in this app is a flat, independently-set
  * `NEXT_PUBLIC_*` variable, which means nothing stops a mainnet build from
- * silently shipping with testnet contract IDs, the testnet Soroban RPC, or the
- * Earn mock left switched on. This module makes the deploy target itself an
+ * silently shipping with testnet contract IDs or the testnet Soroban RPC.
+ * This module makes the deploy target itself an
  * explicit input (`NEXT_PUBLIC_WRITZ_ENV`) and then refuses to build a target
  * whose surrounding config contradicts it.
  *
@@ -62,8 +62,6 @@ export interface RawTargetEnv {
   rpcUrl?: string | undefined;
   horizonUrl?: string | undefined;
   relayerUrl?: string | undefined;
-  /** Settings every real deploy of this target needs, by variable name. Required on mainnet. */
-  required?: Record<string, string | undefined> | undefined;
   /** Settings only lending uses, by variable name. Must be unset on mainnet. */
   lendingOnly?: Record<string, string | undefined> | undefined;
   /** Settings for paths that are never offered on mainnet, by variable name. Must be unset on mainnet. */
@@ -71,9 +69,8 @@ export interface RawTargetEnv {
 }
 
 /**
- * BTC-collateralized lending stays off on mainnet until the audit: the mainnet
- * epic (#122) is Earn-only. It is a property of the target rather than a
- * variable, so turning it on is a reviewed code change, not a dashboard edit.
+ * BTC-collateralized lending stays off on mainnet until the audit. It is a
+ * property of the target rather than a variable, so turning it on is a reviewed code change, not a dashboard edit.
  */
 export function lendingEnabled(target: DeployTarget): boolean {
   return target !== "mainnet";
@@ -165,16 +162,10 @@ export function findTargetConflicts(env: RawTargetEnv): string[] {
     problems.push(`NEXT_PUBLIC_HORIZON_URL points at a test network ("${horizonUrl}") on the mainnet target.`);
   }
 
-  for (const [name, value] of Object.entries(env.required ?? {})) {
-    if (!value?.trim()) {
-      problems.push(`${name} is not set. It must be set explicitly on the mainnet target.`);
-    }
-  }
-
   for (const [name, value] of Object.entries(env.lendingOnly ?? {})) {
     if (value?.trim()) {
       problems.push(
-        `${name} is set. Lending is not enabled on the mainnet target (Earn only), so it must be unset.`,
+        `${name} is set. Lending is not enabled on the mainnet target, so it must be unset.`,
       );
     }
   }

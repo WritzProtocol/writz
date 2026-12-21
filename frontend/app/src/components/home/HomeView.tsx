@@ -13,7 +13,7 @@ import { useEntrance } from "@/components/ui/entrance";
 import { GetStarted } from "@/components/onboarding/GetStarted";
 import { useGuide } from "@/components/onboarding/useGuide";
 import type { HomeData } from "./data";
-import { EarnCard, HowALoanWorks, LendCard, LoanSkeleton, LoanSummaryCard, Preview, UrgentCard } from "./parts";
+import { HowALoanWorks, LendCard, LoanSkeleton, LoanSummaryCard, Preview, UrgentCard } from "./parts";
 import * as ui from "@/components/ui/styles";
 import * as hm from "@/components/home/styles";
 
@@ -70,7 +70,6 @@ export function HomeView({ data }: { data: HomeData }) {
   const { open, closed } = sortLoans(a.loanStatuses);
   const urgent = pickUrgent(a.loanStatuses, a.deposit);
 
-  const earn = data.earn?.kind === "ok" && data.earn.value.balanceStroops > 0n ? data.earn.value : null;
   const supplied = data.lend?.kind === "ok" && data.lend.value > 0n ? data.lend.value : null;
   const hasLoans = a.loanStatuses.length > 0 || Boolean(a.deposit);
   const connected = Boolean(a.stellar.address);
@@ -81,17 +80,17 @@ export function HomeView({ data }: { data: HomeData }) {
     urgent,
     openLoans: open.length,
     onlyLoan: only,
-    lender: hasLoans ? null : earn ? "earn" : supplied ? "lend" : null,
+    lender: hasLoans ? null : supplied ? "lend" : null,
     findingLoans: finding,
   });
   const urgentLoanId = urgent?.loan?.position.id ?? null;
-  const isNew = !hasLoans && !finding && !earn && !supplied;
+  const isNew = !hasLoans && !finding && !supplied;
   const m = config.bitcoin.minConfirmations;
   const showsPreview = !hasLoans && !finding;
   const head = useEntrance("head", "in");
   const findingIn = useEntrance("finding", "in", { step: 2, ready: finding });
   const closedIn = useEntrance("closed", "in", { step: 3, ready: closed.length > 0 });
-  const startIn = useEntrance("start", "in", { step: 3, ready: showsPreview && Boolean(earn || supplied) });
+  const startIn = useEntrance("start", "in", { step: 3, ready: showsPreview && Boolean(supplied) });
   const howIn = useEntrance("how", "in", { step: 4, ready: !hasLoans });
   const foot = useEntrance("foot", "in", { step: 4 });
   const checkDeposit = () => {
@@ -155,15 +154,14 @@ export function HomeView({ data }: { data: HomeData }) {
         </details>
       ) : null}
 
-      {earn || supplied ? (
+      {supplied ? (
         <div className={hm.grid}>
-          {supplied ? <LendCard supplied={supplied} /> : null}
-          {earn ? <EarnCard earn={earn} /> : null}
+          <LendCard supplied={supplied} />
         </div>
       ) : null}
 
       {showsPreview && !guided ? (
-        earn || supplied ? (
+        supplied ? (
           <div {...startIn(ui.actions)}>
             <Link href="/borrow/new" className={ui.btn("line")}>
               Start a loan

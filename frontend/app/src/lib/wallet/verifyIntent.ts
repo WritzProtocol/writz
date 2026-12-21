@@ -11,7 +11,6 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { config } from "@/config";
-import { verifyVaultTx, VaultTxMismatchError, type VaultTxMismatchReason } from "@/lib/earn/verifyVaultTx";
 import { describeIntent, intentUsdc, usdcText, type SigningIntent } from "./intent";
 
 /**
@@ -27,11 +26,22 @@ import { describeIntent, intentUsdc, usdcText, type SigningIntent } from "./inte
  * single Soroban authorization is the caller's and covers exactly the
  * expected invocation tree (the root call with the same arguments, then the
  * expected sub-invocations and nothing below them), the fee is bounded, and
- * the envelope is not a fee-bump. Earn reuses `verifyVaultTx`.
+ * the envelope is not a fee-bump.
  */
 
 export type IntentMismatchReason =
-  | VaultTxMismatchReason
+  | "not_configured"
+  | "unreadable"
+  | "fee_bump"
+  | "wrong_source"
+  | "fee_too_high"
+  | "operation_count"
+  | "not_contract_call"
+  | "wrong_contract"
+  | "wrong_function"
+  | "wrong_arguments"
+  | "wrong_amount"
+  | "wrong_auth"
   | "not_trustline"
   | "wrong_asset";
 
@@ -55,9 +65,6 @@ export interface SigningEnv {
   networkPassphrase: string;
   writzLend: string;
   usdcToken: string;
-  earnVault: string;
-  /** The Stellar Asset Contract of the Earn vault's asset. */
-  earnAsset: string;
   router: string;
   tokenMessengerMinter: string;
   /** Circle's CCTP domain the burn goes to. */
@@ -68,26 +75,14 @@ export interface SigningEnv {
   now: () => number;
 }
 
-function sacOf(code: string, issuer: string, passphrase: string): string {
-  if (!code || !issuer) return "";
-  try {
-    return new Asset(code, issuer).contractId(passphrase);
-  } catch {
-    return "";
-  }
-}
-
 export function signingEnv(): SigningEnv {
   const passphrase = config.networkPassphrase;
-  const earnAsset = sacOf(config.earn.asset.code, config.earn.asset.issuer, passphrase);
   const names: Record<string, string> = {};
   const name = (id: string, label: string) => {
     if (id) names[id] = label;
   };
   name(config.contracts.writzLend, "the Writz lending pool");
   name(config.contracts.usdcToken, "USDC");
-  name(config.earn.vaultId, "the Earn vault");
-  name(earnAsset, "USDC (Blend)");
   name(config.receive.soroswapRouter, "the Soroswap router");
   name(config.receive.cctp.tokenMessengerMinter, "Circle's bridge");
   name(config.receive.xlmToken, "XLM");
@@ -96,8 +91,6 @@ export function signingEnv(): SigningEnv {
     networkPassphrase: passphrase,
     writzLend: config.contracts.writzLend,
     usdcToken: config.contracts.usdcToken,
-    earnVault: config.earn.vaultId,
-    earnAsset,
     router: config.receive.soroswapRouter,
     tokenMessengerMinter: config.receive.cctp.tokenMessengerMinter,
     cctpDomain: config.receive.cctp.destination.domain,
@@ -454,17 +447,7 @@ export function checkIntent(
 ): IntentVerdict {
   if (!intent || typeof intent !== "object" || !KNOWN.has(intent.kind)) return { status: "unknown" };
   try {
-    if (intent.kind === "earn.deposit" || intent.kind === "earn.withdraw") {
-      verifyVaultTx({
-        xdr: envelope,
-        networkPassphrase: env.networkPassphrase,
-        vaultId: env.earnVault,
-        assetContractId: env.earnAsset,
-        action: intent.kind === "earn.deposit" ? "deposit" : "withdraw",
-        caller,
-        amountStroops: intent.amount,
-      });
-    } else if (intent.kind === "trustline") {
+    if (intent.kind === "trustline") {
       verifyTrustline(envelope, caller, intent.asset, env.networkPassphrase);
     } else {
       const spec = writzLendSpec(intent, caller, env) ?? receiveSpec(intent, caller, env);
@@ -472,7 +455,7 @@ export function checkIntent(
       verifyCall(envelope, caller, spec, env.networkPassphrase);
     }
   } catch (e) {
-    if (e instanceof IntentMismatchError || e instanceof VaultTxMismatchError) {
+    if (e instanceof IntentMismatchError) {
       return { status: "mismatch", intent, reason: e.reason, detail: e.detail };
     }
     return { status: "mismatch", intent, reason: "unreadable", detail: e instanceof Error ? e.message : String(e) };
@@ -481,8 +464,6 @@ export function checkIntent(
 }
 
 const KNOWN = new Set<string>([
-  "earn.deposit",
-  "earn.withdraw",
   "trustline",
   "writz-lend.deposit",
   "writz-lend.borrow",
@@ -526,9 +507,6 @@ function describeCall(call: xdr.InvokeContractArgs, caller: string, env: Signing
   }
   if (fn === "approve" && args.length === 4) {
     return `Let ${who(env, caller, addressOf(args[1]))} spend ${amount(args[2])} ${token ?? `of token ${short(contract)}`} from your wallet`;
-  }
-  if (contract === env.earnVault && (fn === "deposit" || fn === "withdraw")) {
-    return fn === "deposit" ? "Deposit into the Earn vault" : "Withdraw from the Earn vault";
   }
   if (contract === env.writzLend) {
     const plain: Record<string, string> = {

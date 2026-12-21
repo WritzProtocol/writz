@@ -3,13 +3,13 @@ import { LENDING_PATHS, routeFor } from "./routes";
 
 describe("routeFor", () => {
   it("serves everything when lending is enabled", () => {
-    for (const p of ["/", "/borrow/new", "/loans/3", "/lend", "/earn"]) {
+    for (const p of ["/", "/borrow/new", "/loans/3", "/lend", "/protocol"]) {
       expect(routeFor(p, true)).toEqual({ kind: "next" });
     }
   });
 
-  it("sends home to Earn on an Earn-only deploy", () => {
-    expect(routeFor("/", false)).toEqual({ kind: "redirect", to: "/earn" });
+  it("sends home to the Protocol page on a deploy without lending", () => {
+    expect(routeFor("/", false)).toEqual({ kind: "redirect", to: "/protocol" });
   });
 
   it("closes every lending path and anything under it", () => {
@@ -20,8 +20,8 @@ describe("routeFor", () => {
     expect(routeFor("/loans/12", false)).toEqual({ kind: "not-found" });
   });
 
-  it("leaves Earn, Protocol and lookalike paths alone", () => {
-    for (const p of ["/earn", "/protocol", "/lending", "/loansx", "/borrowed", "/help"]) {
+  it("leaves Protocol and lookalike paths alone", () => {
+    for (const p of ["/protocol", "/lending", "/loansx", "/borrowed", "/help"]) {
       expect(routeFor(p, false)).toEqual({ kind: "next" });
     }
   });

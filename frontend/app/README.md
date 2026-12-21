@@ -1,9 +1,8 @@
 # Writz app
 
-The Writz dApp: Borrow against native BTC, Lend to the pool, Earn through the
-DeFindex vault, and the public Protocol page. Next.js (App Router, React,
-TypeScript). The same code is deployed once per network, selected by
-`NEXT_PUBLIC_WRITZ_ENV`:
+The Writz dApp: Borrow against native BTC, Lend to the pool, and the public
+Protocol page. Next.js (App Router, React, TypeScript). The same code is
+deployed once per network, selected by `NEXT_PUBLIC_WRITZ_ENV`:
 
 - `testnet`, served at testnet.writz.xyz.
 - `mainnet`, reserved for app.writz.xyz, not deployed yet.
@@ -83,7 +82,7 @@ in `src/lib/contracts/`.
 ## UI mock harness (dev only)
 
 `src/lib/mock` holds fixtures for every screen state the app renders
-(wallets, positions, chain reads, relayer index, Earn, Lend, Protocol).
+(wallets, positions, chain reads, relayer index, Lend, Protocol).
 It is off unless the build sets `NEXT_PUBLIC_UI_MOCK=1`, never runs on a
 `mainnet` target, and needs a known scenario in the URL:
 

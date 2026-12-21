@@ -281,7 +281,7 @@ function mockAccount(world: MockWorld): BaseAccount {
       wrongNetwork: sw?.network === "PUBLIC" ? "Stellar mainnet" : null,
       funding: sw ? { kind: "ok", value: fundingOf(sw.xlmStroops === null ? null : { balances: [{ asset_type: "native", balance: (Number(sw.xlmStroops) / 1e7).toFixed(7) }] }) } : { kind: "checking" },
       fundBusy: false,
-      usdcAdded: fromReading(world.loan?.trustline ?? world.earn?.trustline ?? world.lend?.trustline, { kind: "ok", value: true }),
+      usdcAdded: fromReading(world.loan?.trustline ?? world.lend?.trustline, { kind: "ok", value: true }),
       switchedFrom: sw?.switchedFrom ?? null,
       feesSponsored: false,
       connect: noop,

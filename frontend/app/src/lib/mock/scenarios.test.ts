@@ -49,9 +49,8 @@ const APPENDIX_A = [
   ...range("O", 9),
   ...range("B", 38),
   ...range("L", 28),
-  ...range("E", 11),
   ...range("N", 21),
-  ...range("P", 5),
+  ...range("P", 2),
   ...range("R", 4),
   ...LIFECYCLE.map((id) => `tx.${id}`),
   ...STATUS_ROWS.map((id) => `status.${id}`),
@@ -71,7 +70,7 @@ describe("mock scenarios", () => {
     const ids = SCENARIOS.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect([...ids].sort()).toEqual([...APPENDIX_A].sort());
-    expect(APPENDIX_A.filter((id) => !id.includes(".")).length).toBe(147);
+    expect(APPENDIX_A.filter((id) => !id.includes(".")).length).toBe(133);
   });
 
   for (const scenario of SCENARIOS) {

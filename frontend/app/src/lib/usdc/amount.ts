@@ -1,11 +1,10 @@
 /**
- * USDC amount conversion for the Earn flows.
+ * USDC amount conversion.
  *
  * USDC has 7 decimals, so the on-wire and on-chain unit is the stroop. Every
  * conversion here goes through `bigint` and string manipulation, never a
- * float: `Number("12345678.1234567") * 1e7` is already wrong, and vault
- * balances reach that range. Shared by deposit (#109), the balance and APY
- * display (#110), and withdraw (#111).
+ * float: `Number("12345678.1234567") * 1e7` is already wrong, and pool
+ * balances reach that range.
  */
 
 export const STROOP = 10_000_000n;

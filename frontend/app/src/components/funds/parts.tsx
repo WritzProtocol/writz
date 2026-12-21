@@ -96,7 +96,7 @@ export function Tile({ label, value, unit = "USDC", caption }: { label: string; 
   );
 }
 
-/** The risk lines under the figures, each after the gold tick, then an optional docs link and the link to the pool or vault stats. */
+/** The risk lines under the figures, each after the gold tick, then an optional docs link and the link to the pool stats. */
 export function RiskNotes({
   lines,
   docs,

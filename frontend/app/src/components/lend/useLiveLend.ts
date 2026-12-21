@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useWallet } from "@/lib/wallet/WalletProvider";
 import { accrueBalance, getLendPool, getSupplyValue } from "@/lib/contracts/writzLend";
 import { withdrawable } from "@/lib/funds/model";
-import { usePolledValue } from "@/lib/earn/usePolledValue";
+import { usePolledValue } from "@/lib/poll/usePolledValue";
 import { supply, withdraw } from "@/lib/flows/lend";
 import { enableTrustline, getAssetBalance, POOL_ASSET } from "@/lib/flows/trustline";
 import { useFlow } from "@/lib/flow/useFlow";

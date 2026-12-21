@@ -38,9 +38,9 @@ afterEach(async () => {
 const REQUESTS: Record<SigningReview["mode"], ReviewRequest> = {
   mismatch: {
     mode: "mismatch",
-    asked: "Deposit 10.00 USDC into the Earn vault",
+    asked: "Supply 10.00 USDC to the lending pool",
     actual: ["Send 500.00 USDC to GBRP…7KQZ"],
-    detail: "wrong_contract: calls a contract other than the Earn vault",
+    detail: "wrong_contract: calls a contract other than the lending pool",
     limit: null,
     walletName: "Pollar",
   },
@@ -54,8 +54,8 @@ const REQUESTS: Record<SigningReview["mode"], ReviewRequest> = {
   },
   large: {
     mode: "large",
-    asked: "Deposit 25,000.00 USDC into the Earn vault",
-    actual: ["Deposit into the Earn vault"],
+    asked: "Supply 25,000.00 USDC to the lending pool",
+    actual: ["Supply 25,000.00 USDC to the lending pool"],
     detail: null,
     limit: 10_000_0000000n,
     walletName: "Pollar",
@@ -79,7 +79,7 @@ describe("SigningCheckView", () => {
     expect(text(el)).toContain("This isn't the transaction you asked for");
     const rows = [...el.querySelectorAll("dl > div")].map((r) => [r.querySelector("dt")?.textContent, r.querySelector("dd")?.textContent]);
     expect(rows).toEqual([
-      ["You asked to", "Deposit 10.00 USDC into the Earn vault"],
+      ["You asked to", "Supply 10.00 USDC to the lending pool"],
       ["It would instead", "Send 500.00 USDC to GBRP…7KQZ"],
     ]);
     expect(text(el)).toContain("Nothing was signed or sent.");
@@ -104,7 +104,7 @@ describe("SigningCheckView", () => {
   test("large amount: Confirm and Cancel, with the limit in the reason", async () => {
     const answers: ReviewAnswer[] = [];
     const el = await view("large", (a) => answers.push(a));
-    expect(text(el)).toContain("Deposit 25,000.00 USDC into the Earn vault?");
+    expect(text(el)).toContain("Supply 25,000.00 USDC to the lending pool?");
     expect(text(el)).toContain("more than 10,000.00 USDC");
     expect(buttons(el)).toEqual(["Confirm", "Cancel"]);
     await act(async () => (el.querySelectorAll("button")[0] as HTMLButtonElement).click());

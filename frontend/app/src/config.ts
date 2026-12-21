@@ -9,7 +9,7 @@
  */
 
 import { assertDeployTarget, lendingEnabled, TESTNET_PASSPHRASE } from "@/config/target";
-import { toStroops } from "@/lib/earn/amount";
+import { toStroops } from "@/lib/usdc/amount";
 
 const TESTNET_RPC = "https://soroban-testnet.stellar.org";
 
@@ -38,10 +38,6 @@ const deployTarget = assertDeployTarget({
   rpcUrl: process.env.NEXT_PUBLIC_SOROBAN_RPC_URL,
   horizonUrl: process.env.NEXT_PUBLIC_HORIZON_URL,
   relayerUrl: process.env.NEXT_PUBLIC_RELAYER_URL,
-  required: {
-    NEXT_PUBLIC_EARN_ASSET_ISSUER: process.env.NEXT_PUBLIC_EARN_ASSET_ISSUER,
-    NEXT_PUBLIC_EARN_VAULT_ID: process.env.NEXT_PUBLIC_EARN_VAULT_ID,
-  },
   lendingOnly: {
     NEXT_PUBLIC_BITCOIN_SPV_ID: process.env.NEXT_PUBLIC_BITCOIN_SPV_ID,
     NEXT_PUBLIC_WRITZ_LEND_ID: process.env.NEXT_PUBLIC_WRITZ_LEND_ID ?? process.env.NEXT_PUBLIC_PRIVATE_LEND_ID,
@@ -56,14 +52,12 @@ const deployTarget = assertDeployTarget({
 /** False on mainnet: lending routes, links and the co-signing API are off there (#122). */
 export const LENDING_ENABLED = lendingEnabled(deployTarget);
 
-/** The vault testnet has served from since #132; mainnet must name its own. */
 /**
  * Reflector's external-prices BTC/USD oracle on Stellar testnet, the one
  * `writz-lend` is deployed with (contracts/deployments/testnet.md). The
  * contract has no getter for its oracle, so the app names it here.
  */
 const TESTNET_BTC_ORACLE = "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63";
-const TESTNET_EARN_VAULT = "CBMHGL7GGGHODEDDJ5H2LKJEFHJWBRSQUKOXMC4FKOFDZK5HBKW6PI2S";
 const TESTNET_SOROSWAP_ROUTER = "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD";
 const TESTNET_XLM_SAC = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 /**
@@ -139,49 +133,6 @@ export const config = {
     relayerUrl: process.env.NEXT_PUBLIC_RELAYER_URL ?? "",
     proverUrl: process.env.NEXT_PUBLIC_PROVER_URL ?? "",
     depositAddress: process.env.NEXT_PUBLIC_DEPOSIT_ADDRESS ?? "",
-  },
-  /**
-   * Earn: the DeFindex USDC vault product. The vault address and the DeFindex
-   * API key live relayer-side (server-only), so the frontend needs no vault id
-   * of its own - it reads and builds transactions through the relayer's
-   * `/defindex` routes.
-   */
-  earn: {
-    /** The DeFindex vault contract, shown on the Protocol page. Reads and
-     * transactions still go through the relayer, which owns the vault id. */
-    vaultId:
-      process.env.NEXT_PUBLIC_EARN_VAULT_ID ?? (deployTarget === "mainnet" ? "" : TESTNET_EARN_VAULT),
-    /**
-     * The classic Stellar asset the vault accepts, which is NOT the same asset
-     * as `usdc` above.
-     *
-     * On testnet the lending pool runs on a DEX-liquid USDC while the DeFindex
-     * vault was created against Blend's own test USDC, because a vault only
-     * accepts its strategy's asset (`strategy.asset() == asset.address`). Two
-     * different issuers, both with the asset code "USDC", and in Stellar an
-     * asset is code *and* issuer - holding one gives you nothing of the other.
-     * Reading the wrong one is not a cosmetic bug: it shows a balance the
-     * vault will not accept and offers a trustline that costs 0.5 XLM of
-     * reserve for nothing.
-     *
-     * On mainnet both converge on Circle's USDC and this will equal `usdc`.
-     * It stays a separate variable anyway, so the day they diverge again
-     * nothing silently inherits.
-     *
-     * Source of truth for the current value: the "Underlying asset" row of
-     * contracts/deployments/defindex-vault-testnet.md.
-     */
-    asset: {
-      code: process.env.NEXT_PUBLIC_EARN_ASSET_CODE ?? "USDC",
-      issuer: process.env.NEXT_PUBLIC_EARN_ASSET_ISSUER ?? "",
-    },
-    /**
-     * Where a tester obtains the vault's asset. Shown in the Earn UI when the
-     * connected account holds none of it: the SOW's Deliverable 2 evidence is
-     * "a testnet URL anyone can open to try the flow", and that is not true if
-     * the asset cannot be obtained.
-     */
-    faucetUrl: process.env.NEXT_PUBLIC_EARN_FAUCET_URL ?? "",
   },
   /**
    * The embedded Pollar wallet signs with no window of its own, so the app
