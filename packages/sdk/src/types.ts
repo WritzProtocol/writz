@@ -114,9 +114,3 @@ export interface Position {
   status: PositionStatus;
   userPubkey: string;
 }
-
-/** `GET /defindex/position` answer. */
-export interface EarnPosition {
-  dfTokens: bigint;
-  underlyingStroops: bigint;
-}
