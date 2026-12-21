@@ -1,0 +1,50 @@
+---
+title: "Trust Model"
+description: "Every component of Writz in one table: what it holds, what it is trusted for, and what happens if it fails."
+---
+
+**One table for the whole system: who holds what, who is trusted for what, and what a failure costs.**
+
+Writz never takes possession of anyone's Bitcoin. The borrower's BTC stays in a Bitcoin script that the borrower's own key is required to spend, on every path. What Writz does rely on is listed below, component by component, with today's testnet state next to the design for mainnet. Other pages explain each row in depth; when they disagree with this table, this table is the one to fix.
+
+## The table
+
+| Component | Holds funds | Holds keys | Trusted for | If it fails or misbehaves | Testnet today | Designed for mainnet |
+|---|---|---|---|---|---|---|
+| **Borrower** | Their own BTC, in their own script | Their Bitcoin key and Stellar account | Keeping their own keys safe | A lost key cannot be recovered by anyone; Writz has no copy | Same | Same |
+| **Vault script** (P2WSH on Bitcoin) | The borrower's BTC, enforced by Bitcoin consensus | None | Nothing beyond Bitcoin's own rules | Not applicable: it is Bitcoin Script | Borrower key plus one protocol key, or the borrower alone after height H | Borrower key plus two of three protocol keys, or the borrower alone after H: `wsh(and_v(v:pk(U),or_i(multi(2,K1,K2,K3),after(H))))` |
+| **`bitcoin-spv`** (Soroban contract) | None | None | Correct proof-of-work, retarget, median-time and Merkle checks, as written in open source code | A bug could accept a false deposit proof; mitigated by tests, the most-work rule and an external audit before mainnet | Live, checkpoint-anchored, follows reorganizations of any depth | Same, audited |
+| **Header submitter** | None | A Stellar account that may call `submit_headers` | On Signet: header validity, because Signet block signatures are not checked. On mainnet: nothing, proof of work carries the weight | On Signet it could feed false headers; it cannot rewrite the checkpoint | One designated account, run by the relayer | Open to anyone on mainnet; at least two independent relayers |
+| **`writz-lend`** (Soroban contract) | The USDC lenders supplied to the pool, and the protocol reserve, held by contract rules | None | Correct accounting of positions, interest, caps and liquidation, as written in open source code | A bug could misprice or misallocate pool USDC; bounded by the global borrow cap, mitigated by tests and an external audit before mainnet | Live | Same, audited, with a per-borrower cap |
+| **Admin accounts** (both contracts) | None directly | The admin Stellar account of each contract | Choosing the oracle, keeper, relayer, caps, storage windows and the `bitcoin-spv` address; pausing new loans | A malicious admin could point the contract at a wrong price source and cause wrong liquidations or over-borrowing. It cannot move BTC, change contract code or rewrite the checkpoint | One key | 2-of-3 Stellar multisig and a public delay on address changes |
+| **Protocol co-signing keys** | None | The protocol keys in the vault script | Co-signing only a full-repayment release or the liquidation step `writz-lend` selected | Can refuse to sign: the borrower then spends alone after H. Cannot move BTC without the borrower's key. With the borrower, one key today could release collateral before repayment, a loss for the reserve and then lenders | One key, held by the relayer | Three independent signers, one key each; any two needed; signing policy published; every signature published on Stellar |
+| **Keepers** | None | A Stellar account, and a Bitcoin claim key in the design | Liquidating only positions the contract finds unhealthy or matured | Cannot liquidate a healthy position on their own; the contract checks the trigger. Two signers acting with a keeper could force one liquidation step on a healthy position; the borrower's remainder is still paid | One designated keeper; anyone may liquidate after 24 hours of keeper inactivity | Registered keepers; settlement proven on Stellar with an SPV proof of the Bitcoin transaction |
+| **Price oracle** | None | None | A fresh, correct BTC/USD price | A stale price blocks the call. A fresh but wrong price could cause wrong liquidations or over-borrowing; bounded by the borrow cap | Reflector only, one-hour staleness limit | Reflector and RedStone with a divergence guard |
+| **Relayer** (off-chain service) | None | The testnet co-signing key and the submitter account (rows above) | Liveness: building proofs, submitting headers, publishing releases | If it stops, nothing is lost: proofs can be built and submitted by hand, and the borrower can recover alone after H | One instance | Several independent relayers; co-signing moved to the separate signers |
+| **App** (testnet.writz.xyz) | None | None; wallets sign in the user's browser | Showing the right addresses and amounts | A compromised frontend could ask a user to sign something else; every signing request is checked against the contract and explained in plain words before the wallet opens | Live | Reproducible build with published hashes |
+
+## What the protocol keys can and cannot do
+
+| The protocol keys can | The protocol keys cannot |
+|---|---|
+| Co-sign a release after a loan is fully repaid | Move BTC without the borrower's key, on any path |
+| Co-sign the one liquidation step `writz-lend` selected | Change the outputs of a pre-signed step: the borrower's SIGHASH_ALL signature fixes them |
+| Delay the borrower's exit until height H by refusing to sign | Block the borrower's exit after H |
+| | Pay any output to Writz alone |
+
+## Decentralizing the protocol keys
+
+The goal is that no single party, the Writz team included, can operate the protocol side of the vault alone. Today one co-signing key exists on testnet and the relayer holds it. The design moves to three keys held by three independent signers, with any two required, so a single compromised or uncooperative signer can neither release collateral early nor stall a liquidation. Each signer reads Stellar state on its own, signs only what `writz-lend` authorized, and publishes every signature on Stellar so anyone can audit it. Whatever the signers do, the borrower's key stays in every path and the timelock path stays theirs alone.
+
+## Shared assumptions
+
+- **Bitcoin and Stellar consensus.** Both chains enforce their own rules.
+- **Cryptography.** secp256k1 (Bitcoin) and Ed25519 (Stellar) stay secure. A large quantum computer would break both chains at once; Writz cannot mitigate that alone.
+- **Open source code.** Every contract is public and tested; an external audit covers `bitcoin-spv` and `writz-lend` before mainnet.
+
+## Read more
+
+- [Security model](/security/security-model): each mechanism and every failure scenario in detail.
+- [Technical architecture](/architecture/technical-overview#trust-model): how the pieces fit, with the trust diagram.
+- [SPV vs wrapped Bitcoin](/security/spv-vs-wrapped): which bridge risks a light client removes and which it shares.
+- [STRIDE threat model](/security/stride-threat-model): threats by component and trust boundary.

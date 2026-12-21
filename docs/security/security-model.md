@@ -12,7 +12,7 @@ No protocol is risk-free. This page explains Writz's security model honestly: wh
 
 Writz v1 (Writz Lend on `bitcoin-spv` and `writz-lend`) is designed to provide two security properties to users:
 
-**1. Custody:** Your BTC cannot be taken by Writz, by an attacker, or by anyone - unless your Bitcoin wallet private key is compromised. The P2WSH script enforces this at the Bitcoin Script level.
+**1. Self-custody:** Your BTC cannot be taken by Writz, by an attacker, or by anyone - unless your Bitcoin wallet private key is compromised. The P2WSH script enforces this at the Bitcoin Script level.
 
 **2. Recoverability:** Even if Writz shuts down permanently, you can recover your BTC after the time-lock expires using only your Bitcoin wallet. No dependence on Writz's co-signing service after the lock expires.
 
@@ -22,16 +22,7 @@ Writz v1 (Writz Lend on `bitcoin-spv` and `writz-lend`) is designed to provide t
 
 ## Trust Assumptions
 
-Every security system has trust assumptions. Writz's are:
-
-| Component | Trust assumption | Risk if violated |
-|---|---|---|
-| Bitcoin Script | Bitcoin's consensus rules are enforced correctly | Catastrophic - but this is foundational Bitcoin security |
-| Soroban contracts | Smart contract code runs as written | Critical - mitigated by tests and open-source code; an external audit is planned before mainnet |
-| Protocol co-signing key | The protocol co-signing key is not compromised | High - it cannot move Bitcoin without the user's key, but with the borrower it can release collateral before the loan is repaid; a 2-of-3 protocol side in the script is planned, with a published signing policy |
-| Oracle price feed | BTC/USD price is not manipulated beyond staleness threshold | High - mitigated by a staleness check today (single Reflector source); a second source, RedStone, with a divergence guard is planned |
-| User's private keys | User's Bitcoin and Stellar keys are not compromised | Critical - user responsibility |
-| All of the above | No large-scale quantum computer capable of running Shor's algorithm exists | Catastrophic if it does, but this breaks Bitcoin's ECDSA and Stellar's Ed25519 simultaneously. Not a Writz-specific risk, and not one Writz can mitigate unilaterally |
+Every component Writz relies on, what it holds, what it is trusted for and what happens if it fails, is in one table: [Trust Model](/security/trust-model). This page explains the mechanisms behind each row and walks through the failure scenarios.
 
 Bitcoin's and Stellar's signature schemes both rest on the hardness of the elliptic curve discrete logarithm. A cryptographically relevant quantum computer would break secp256k1 (Bitcoin) and Ed25519 (Stellar) at once. This is not something Writz can fix by itself: the protocol's BTC custody depends on Bitcoin's own signature scheme remaining secure, and its USDC settlement depends on Stellar's. It is an acknowledged, industry-wide limitation, not a roadmap item.
 
