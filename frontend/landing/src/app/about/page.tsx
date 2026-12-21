@@ -214,7 +214,7 @@ export default function AboutPage() {
             </li>
             <li className={a.award}>
               <span className={a.kind}>Grants</span>
-              <span className={a.what}>Two Stellar Community Fund Instawards</span>
+              <span className={a.what}>Three Stellar Community Fund Instawards</span>
               <span className={a.detail}>Awarded in 2026</span>
               <a href="https://communityfund.stellar.org" rel="noreferrer" className={a.awardLink}>
                 About the Stellar Community Fund
