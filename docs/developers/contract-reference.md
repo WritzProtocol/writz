@@ -321,7 +321,9 @@ pub fn set_paused(caller: Address, paused: bool) -> Result<(), WritzLendError>
 
 ### `publish_release_psbt`
 
-Publishes a co-signed Path A release PSBT for a repaid position.
+Publishes a co-signed Path A release PSBT for a repaid position. Relayer only.
+
+Only a `Closed` position takes a release, whether it was closed by repaying its debt or by the zero-debt close: an `Active` or `Liquidated` position is refused with `PositionNotClosed`. A position holds one release. Publishing the same bytes again succeeds without a write, so a relayer retry is harmless, and different bytes are refused with `ReleaseAlreadyPublished`, so a stored release is never replaced.
 
 ```rust
 pub fn publish_release_psbt(relayer: Address, txid: BytesN<32>, psbt: Bytes) -> Result<(), WritzLendError>
@@ -519,3 +521,5 @@ Topic fields are in **bold**.
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
+| 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated. |
+| 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |

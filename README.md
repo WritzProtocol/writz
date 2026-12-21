@@ -90,7 +90,7 @@ Writz removes the custodian, not every assumption. This is what each party can a
 | Party | Can | Cannot |
 |---|---|---|
 | **Protocol co-signing key** (Bitcoin) | Refuse to co-sign a release, so the borrower waits for the timelock. A deposit's timelock can be up to 105,000 blocks (about two years) after it confirms | Move BTC without the borrower's key |
-| **Relayer** (Stellar account) | Submit Bitcoin headers (the only submitter on testnet); co-sign and publish the release transaction. The rule "release only after full repayment" is enforced by the relayer, not by the contract | Move BTC without the borrower's key; rewrite stored headers |
+| **Relayer** (Stellar account) | Submit Bitcoin headers (the only submitter on testnet); co-sign and publish the release transaction. The contract code takes a release only for a closed position and never replaces a stored one; the relayer checks the same before it co-signs | Move BTC without the borrower's key; rewrite stored headers |
 | **`writz-lend` admin** | Change the price source, the `bitcoin-spv` address, the keeper, the relayer, the borrow cap and other limits; pause new loans. Changes take effect immediately | Change contract code (there is no upgrade path); move BTC |
 | **`bitcoin-spv` admin** | Set the checkpoint once at deployment; choose the header submitter and which lending contracts may consume deposits | Rewrite stored headers or the checkpoint once set |
 

@@ -59,6 +59,7 @@ pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
 - `key_sig` is a BIP-137 signature by `user_pubkey` over a message naming this contract, the depositor and the txid, so nobody can register someone else's deposit
 - The timelock must lie 1,008..=105,000 blocks above the confirming block
 - Liquidation pays the liquidator a USDC bonus from the protocol reserve and never moves BTC (GHSA-5rxp-7f9g-r66x)
+- `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
 - A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
 
 **Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`.

@@ -794,10 +794,18 @@ fn get_release_psbt_returns_none_before_publish() {
     assert_eq!(s.client.get_release_psbt(&txid), None);
 }
 
+/// Deposits and closes the position through the zero-debt close, so it can
+/// take a release.
+fn closed_position(s: &Setup) -> BytesN<32> {
+    let txid = do_deposit(s);
+    s.client.repay(&s.depositor, &txid, &0_i128);
+    txid
+}
+
 #[test]
 fn publish_release_psbt_by_relayer_succeeds() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let txid = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
     s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
     assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
@@ -823,9 +831,102 @@ fn publish_release_psbt_for_unknown_txid_panics() {
 }
 
 #[test]
-fn refresh_release_psbt_ttl_returns_true_after_publish() {
+fn publish_release_psbt_refused_for_an_active_position_with_debt() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let psbt = Bytes::from_slice(&s.env, &[0x01, 0x02]);
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        Err(Ok(WritzLendError::PositionNotClosed))
+    );
+    assert_eq!(s.client.get_release_psbt(&txid), None);
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+}
+
+#[test]
+fn publish_release_psbt_refused_for_an_active_position_without_debt() {
     let s = setup();
     let txid = do_deposit(&s);
+    let psbt = Bytes::from_slice(&s.env, &[0x01]);
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        Err(Ok(WritzLendError::PositionNotClosed))
+    );
+    assert_eq!(s.client.get_release_psbt(&txid), None);
+}
+
+#[test]
+fn publish_release_psbt_refused_for_a_liquidated_position() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 25_000_000);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
+    s.client.liquidate(&s.keeper, &txid);
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Liquidated);
+
+    let psbt = Bytes::from_slice(&s.env, &[0x01]);
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        Err(Ok(WritzLendError::PositionNotClosed))
+    );
+    assert_eq!(s.client.get_release_psbt(&txid), None);
+}
+
+#[test]
+fn publish_release_psbt_accepted_after_a_full_repay() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &txid, &debt);
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Closed);
+
+    let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb]);
+    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+}
+
+#[test]
+fn publish_release_psbt_again_with_the_same_bytes_succeeds() {
+    let s = setup();
+    let txid = closed_position(&s);
+    let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
+    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+}
+
+#[test]
+fn publish_release_psbt_never_replaces_a_stored_release() {
+    let s = setup();
+    let txid = closed_position(&s);
+    let first = Bytes::from_slice(&s.env, &[0x01, 0x02]);
+    s.client.publish_release_psbt(&s.relayer, &txid, &first);
+    let second = Bytes::from_slice(&s.env, &[0xff, 0xee, 0xdd]);
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.relayer, &txid, &second),
+        Err(Ok(WritzLendError::ReleaseAlreadyPublished))
+    );
+    assert_eq!(s.client.get_release_psbt(&txid), Some(first));
+}
+
+#[test]
+fn publish_release_psbt_by_the_admin_is_unauthorized() {
+    let s = setup();
+    let txid = closed_position(&s);
+    let psbt = Bytes::from_slice(&s.env, &[0xaa]);
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.admin, &txid, &psbt),
+        Err(Ok(WritzLendError::Unauthorized))
+    );
+}
+
+#[test]
+fn refresh_release_psbt_ttl_returns_true_after_publish() {
+    let s = setup();
+    let txid = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
     s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
     assert!(s.client.refresh_release_psbt_ttl(&txid));
@@ -882,7 +983,7 @@ fn refresh_protocol_ttl_does_not_panic() {
 #[test]
 fn set_relayer_by_admin_succeeds() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let txid = closed_position(&s);
     let new_relayer = Address::generate(&s.env);
     s.client.set_relayer(&s.admin, &new_relayer);
 
@@ -2187,7 +2288,7 @@ fn refresh_position_ttl_extends_on_mainnet_too() {
 fn refresh_supply_balance_and_release_psbt_ttl_extend_to_the_full_window() {
     let s = setup_testnet_ttl();
     s.client.supply_usdc(&s.supplier, &1_000_i128);
-    let txid = do_deposit(&s);
+    let txid = closed_position(&s);
     s.client.publish_release_psbt(&s.relayer, &txid, &Bytes::from_slice(&s.env, &[0xaa; 260]));
     advance(&s, 50_000);
 
@@ -2270,7 +2371,7 @@ fn an_archived_position_is_restored_never_read_as_absent() {
 #[test]
 fn an_archived_release_psbt_stays_readable_until_the_release() {
     let s = setup_testnet_ttl();
-    let txid = do_deposit(&s);
+    let txid = closed_position(&s);
     archive(&s, &crate::storage::DataKey::Position(txid.clone()));
     // The position was archived; the relayer can still publish against it.
     let psbt = Bytes::from_slice(&s.env, &[0x70; 260]);

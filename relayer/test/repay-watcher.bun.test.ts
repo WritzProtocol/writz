@@ -3,7 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { MAX_RELEASE_ATTEMPTS, openReleaseStore, releaseRetryDelayMs } from "../src/repay-watcher/release-store";
-import { runPollCycle, runReleaseSweep } from "../src/repay-watcher/poller";
+import { runPollCycle, runReleaseSweep, withPromptRetry } from "../src/repay-watcher/poller";
 
 const CONTRACT = "CCONTRACT";
 const DEPLOY_LEDGER = 5_516_974;
@@ -144,6 +144,29 @@ describe("runReleaseSweep", () => {
     expect(store.summary(CONTRACT).pending).toBe(1);
     await sweep(store, publish, undefined, NOW + releaseRetryDelayMs(1));
     expect(store.summary(CONTRACT).pending).toBe(0);
+  });
+
+  test("a publish refused as already published after a lagging read clears on the next attempt", async () => {
+    // A read from a lagging RPC node missed the release the last attempt
+    // stored, so the handler co-signed again and writz-lend refused the
+    // different bytes with ReleaseAlreadyPublished (81). The retry reads the
+    // stored release and returns, and the row leaves the table.
+    const store = pendingWith(AA);
+    let stored = false;
+    const handle = mock(async () => {
+      if (stored) return;
+      stored = true;
+      throw new Error('Transaction simulation failed: "HostError: Error(Contract, #81)"');
+    });
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      await sweep(store, withPromptRetry(handle, { sleep: async () => {} }), async () => stored);
+    } finally {
+      console.warn = warn;
+    }
+    expect(handle).toHaveBeenCalledTimes(2);
+    expect(store.summary(CONTRACT)).toMatchObject({ pending: 0, stuck: 0 });
   });
 
   test("a failing release waits for its backoff and does not block the next one", async () => {

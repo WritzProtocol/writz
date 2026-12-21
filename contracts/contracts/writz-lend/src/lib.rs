@@ -924,6 +924,13 @@ impl WritzLendContract {
     /// on-chain (rather than e.g. IPFS) means the user can retrieve and
     /// broadcast it even if the entire Writz off-chain stack is down.
     /// Relayer only.
+    ///
+    /// Only a `Closed` position takes a release, whether it was closed by
+    /// repaying its debt or by the zero-debt close: an `Active` or
+    /// `Liquidated` position is refused with `PositionNotClosed`. A position
+    /// holds one release. Publishing the same bytes again succeeds without a
+    /// write, so a relayer retry is harmless, and different bytes are refused
+    /// with `ReleaseAlreadyPublished`, so a stored release is never replaced.
     pub fn publish_release_psbt(
         env: Env,
         relayer: Address,
@@ -936,8 +943,15 @@ impl WritzLendContract {
             return Err(WritzLendError::Unauthorized);
         }
         let ttl = config.entry_ttl_ledgers;
-        if get_position(&env, &txid, ttl).is_none() {
-            return Err(WritzLendError::PositionNotFound);
+        let pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        if pos.status != PositionStatus::Closed {
+            return Err(WritzLendError::PositionNotClosed);
+        }
+        if let Some(stored) = get_release_psbt(&env, &txid, ttl) {
+            if stored == psbt {
+                return Ok(());
+            }
+            return Err(WritzLendError::ReleaseAlreadyPublished);
         }
         set_release_psbt(&env, &txid, &psbt, ttl);
         Ok(())
