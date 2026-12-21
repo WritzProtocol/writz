@@ -61,8 +61,9 @@ pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
 - Liquidation pays the liquidator a USDC bonus from the protocol reserve and never moves BTC (GHSA-5rxp-7f9g-r66x)
 - `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
 - A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
+- The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance deployed on 2026-11-19 predates the guardian role
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`.
 
 **Deployed:** `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
 
@@ -182,6 +183,8 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `paused_set` | writz-lend | Admin paused or unpaused new deposits/borrows/supply |
 | `oracle_set` | writz-lend | Admin changed the oracle address |
 | `entry_ttl_set` | writz-lend | Admin changed `entry_ttl_ledgers` |
+| `guardian_set` | writz-lend | Admin set, changed or cleared the guardian |
+| `guardian_paused` | writz-lend | Guardian paused new deposits/borrows/supply (not emitted when the pool was already paused) |
 | `ttls_set` | bitcoin-spv | Admin changed the header and consumed-marker windows |
 | `submitter_set` | bitcoin-spv | Admin restricted header submission to an address, or reopened it to everyone |
 | `consumer_set` | bitcoin-spv | Admin registered or removed a lending contract allowed to consume deposit txids |

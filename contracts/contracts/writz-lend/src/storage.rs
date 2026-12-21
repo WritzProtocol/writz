@@ -2,7 +2,8 @@ use soroban_sdk::{contracttype, Address, Bytes, BytesN, Env, IntoVal, Val};
 
 use crate::types::{Config, Position, ProtocolState};
 
-/// Storage keys - each variant maps to an isolated persistent storage entry.
+/// Storage keys - each variant but `Guardian` maps to an isolated persistent
+/// storage entry; `Guardian` is the one entry in instance storage.
 ///
 /// Using per-entry keying (not a single growing map) prevents unbounded
 /// instance storage growth, which is the #1 Soroban vulnerability class
@@ -23,6 +24,9 @@ pub enum DataKey {
     /// retrieve and broadcast their release transaction even if the Writz
     /// frontend is unavailable.
     ReleasePsbt(BytesN<32>),
+    /// Singleton, in instance storage: the guardian allowed to pause the
+    /// pool, absent until the admin sets one with `set_guardian`.
+    Guardian,
 }
 
 // Each ledger targets a 5-second close time.
@@ -77,10 +81,11 @@ fn refresh<K: IntoVal<Env, Val>>(env: &Env, key: &K, window: u32) {
     env.storage().persistent().extend_ttl(key, window, window);
 }
 
-// The contract instance and its wasm code entry have TTLs of their own. No
-// state lives in the instance, but if either is archived every call fails
-// until someone restores it. They are kept on the Config window, and since
-// every call reads Config, any activity keeps the contract live.
+// The contract instance and its wasm code entry have TTLs of their own. The
+// instance holds one small entry, the guardian, which lives exactly as long
+// as the instance does; if either is archived every call fails until someone
+// restores it. They are kept on the Config window, and since every call reads
+// Config, any activity keeps the contract and the guardian live.
 // `instance().extend_ttl` extends the instance and the code entry together.
 
 fn touch_instance(env: &Env) {
@@ -114,6 +119,23 @@ pub fn set_config(env: &Env, config: &Config) {
     env.storage()
         .persistent()
         .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
+    touch_instance(env);
+}
+
+// ── Guardian ──────────────────────────────────────────────────────────────────
+
+/// The configured guardian, or `None` when the role is disabled. Kept in
+/// instance storage, whose TTL every call that reads Config extends.
+pub fn get_guardian(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Guardian)
+}
+
+/// Sets the guardian, or removes it when `guardian` is `None`.
+pub fn set_guardian(env: &Env, guardian: &Option<Address>) {
+    match guardian {
+        Some(addr) => env.storage().instance().set(&DataKey::Guardian, addr),
+        None => env.storage().instance().remove(&DataKey::Guardian),
+    }
     touch_instance(env);
 }
 

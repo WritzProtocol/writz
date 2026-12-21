@@ -12,8 +12,8 @@ mod test;
 
 use error::WritzLendError;
 use events::{
-    BorrowEvent, DepositEvent, EntryTtlSetEvent, LiquidateEvent, OracleSetEvent, PausedSetEvent, RepayEvent,
-    RepayFullEvent, SupplyEvent, WithdrawEvent,
+    BorrowEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent, GuardianSetEvent, LiquidateEvent,
+    OracleSetEvent, PausedSetEvent, RepayEvent, RepayFullEvent, SupplyEvent, WithdrawEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
@@ -920,6 +920,61 @@ impl WritzLendContract {
         set_config(&env, &config);
         PausedSetEvent { admin: caller, paused }.publish(&env);
         Ok(())
+    }
+
+    // ── Guardian ──────────────────────────────────────────────────────────────
+
+    /// Sets the guardian, the one account besides the admin that can pause
+    /// the pool, or disables the role with `None`. Admin only.
+    ///
+    /// The guardian is set after deployment: there is none until the admin
+    /// calls this. It can only call `guardian_pause`; it cannot unpause, and
+    /// it has no other privilege.
+    pub fn set_guardian(
+        env: Env,
+        caller: Address,
+        guardian: Option<Address>,
+    ) -> Result<(), WritzLendError> {
+        caller.require_auth();
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        if caller != config.admin {
+            return Err(WritzLendError::Unauthorized);
+        }
+        storage::set_guardian(&env, &guardian);
+        GuardianSetEvent { admin: caller, guardian }.publish(&env);
+        Ok(())
+    }
+
+    /// Pauses new deposits, borrows and USDC supply. Guardian only.
+    ///
+    /// Sets the same `Config::paused` flag as `set_paused`, so the pause has
+    /// exactly its semantics: `repay`, `withdraw_supply`, `liquidate` and
+    /// `publish_release_psbt` keep working and every user can still exit.
+    /// The guardian cannot unpause; only the admin can, with `set_paused`.
+    /// A stolen guardian key can therefore cause a pause and nothing more.
+    ///
+    /// Refused with `Unauthorized` when no guardian is set or `guardian` is
+    /// not the configured one. On a pool that is already paused the call
+    /// succeeds without a write or an event, so `guardian_paused` is emitted
+    /// only when the guardian actually paused the pool.
+    pub fn guardian_pause(env: Env, guardian: Address) -> Result<(), WritzLendError> {
+        guardian.require_auth();
+        let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        if storage::get_guardian(&env) != Some(guardian.clone()) {
+            return Err(WritzLendError::Unauthorized);
+        }
+        if config.paused {
+            return Ok(());
+        }
+        config.paused = true;
+        set_config(&env, &config);
+        GuardianPausedEvent { guardian }.publish(&env);
+        Ok(())
+    }
+
+    /// The configured guardian, or `None` when the role is disabled.
+    pub fn get_guardian(env: Env) -> Option<Address> {
+        storage::get_guardian(&env)
     }
 
     // ── Auto-cosign relayer watcher ─────────────────────────────────────────────

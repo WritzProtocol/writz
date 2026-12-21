@@ -343,6 +343,30 @@ Pauses or unpauses new deposits/borrows/USDC supply. Admin only.
 pub fn set_paused(caller: Address, paused: bool) -> Result<(), WritzLendError>
 ```
 
+### `set_guardian`
+
+Sets the guardian, the one account besides the admin that can pause the pool, or disables the role with `None`. Admin only; emits `guardian_set`. There is no guardian until the admin sets one: the guardian is set after deployment, not by the constructor. The testnet instance deployed on 2026-11-19 predates the guardian role.
+
+```rust
+pub fn set_guardian(caller: Address, guardian: Option<Address>) -> Result<(), WritzLendError>
+```
+
+### `guardian_pause`
+
+Pauses new deposits, borrows and USDC supply. Guardian only: refused with `Unauthorized` when no guardian is set or the caller is not the configured one. It sets the same flag as `set_paused`, so `repay`, `withdraw_supply`, `liquidate` and `publish_release_psbt` keep working, and it emits `guardian_paused`. On a pool that is already paused the call succeeds without a write or an event. The guardian cannot unpause and has no other privilege; only the admin unpauses, with `set_paused`.
+
+```rust
+pub fn guardian_pause(guardian: Address) -> Result<(), WritzLendError>
+```
+
+### `get_guardian`
+
+Returns the configured guardian, or `None` when the role is disabled.
+
+```rust
+pub fn get_guardian() -> Option<Address>
+```
+
 ### `publish_release_psbt`
 
 Publishes a co-signed Path A release PSBT for a repaid position. Relayer only.
@@ -500,6 +524,8 @@ Topic fields are in **bold**.
 | `PausedSetEvent` | `paused_set` | **admin**, paused |
 | `OracleSetEvent` | `oracle_set` | **admin**, new_oracle |
 | `EntryTtlSetEvent` | `entry_ttl_set` | **admin**, entry_ttl_ledgers |
+| `GuardianSetEvent` | `guardian_set` | **admin**, guardian (`None` when the role is disabled) |
+| `GuardianPausedEvent` | `guardian_paused` | **guardian** |
 
 `scaled_amount` is the number of scaled units minted (`supply`, rounded down) or burned (`withdraw`, rounded up, or the whole balance on a full withdrawal), and `supply_index` is the index it was scaled at, after accrual. A lender's `scaled_amount` summed over its `supply` events, minus its `withdraw` events, equals its stored scaled balance; that balance times the current supply index, divided by `10^18`, is what `get_supply_balance` returns. `total_supply_assets` is the pool's total lender assets after the call.
 
@@ -511,7 +537,7 @@ Topic fields are in **bold**.
 |---|---|---|
 | 1 | `AlreadyInitialized` | Contract has already been initialized. |
 | 2 | `NotInitialized` | Contract has not been initialized yet. |
-| 3 | `Unauthorized` | Caller is not the admin. |
+| 3 | `Unauthorized` | Caller is not the account the entry point is restricted to: the admin, the keeper, the relayer, the guardian or the position's depositor. |
 | 4 | `SpvVerificationFailed` | The SPV verification call to the bitcoin-spv contract failed. |
 | 5 | `OutputNotFound` | No P2WSH output matching the provided scriptPubKey was found in the transaction. |
 | 6 | `DepositTooSmall` | The BTC deposit is below the minimum required amount. |
