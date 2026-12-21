@@ -50,7 +50,8 @@
           {
             "group": "Architecture",
             "pages": [
-              "architecture/technical-overview"
+              "architecture/technical-overview",
+              "architecture/watchtower-runbook"
             ]
           },
           {

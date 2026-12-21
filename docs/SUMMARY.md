@@ -15,6 +15,7 @@
 ## Architecture
 
 * [Technical Overview](/architecture/technical-overview)
+* [Watchtower Runbook](/architecture/watchtower-runbook)
 
 ## Guides
 
