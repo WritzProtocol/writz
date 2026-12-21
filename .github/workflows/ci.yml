@@ -344,11 +344,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: examples/spv-payment-check
+      - name: Install stellar-cli 30.1.0
+        run: |
+          curl -fL -o /tmp/stellar-cli.tar.gz \
+            https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
+          "$HOME/.local/bin/stellar" --version 2>/dev/null
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: spv-payment-check (test + wasm build)
         working-directory: examples/spv-payment-check
         run: |
           cargo test --locked
-          cargo build --release --target wasm32v1-none --locked
+          stellar contract build --locked
 
   bitcoin-script:
     name: bitcoin-script (bun · test)

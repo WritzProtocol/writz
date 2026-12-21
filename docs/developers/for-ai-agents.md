@@ -200,7 +200,7 @@ let proof = match BitcoinSpvClient::new(&env, &spv_id)
 { Ok(Ok(r)) => r, _ => return Err(Error::ProofRejected) };
 
 // Output check, with spv-types as a git dependency:
-// spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "0a1065991ee0498ad2c54367e0ffa69ca4a59a9a" }
+// spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6aae263c27983eb40485a11c5e99d7" }
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_script_pubkey); // any script type
 ```
 

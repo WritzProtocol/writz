@@ -24,7 +24,7 @@ The unit tests use a mock `bitcoin-spv` and a real signet transaction.
 ## Run against testnet
 
 ```bash
-cargo build --release --target wasm32v1-none
+stellar contract build   # stellar-cli 30 or later, which soroban-sdk 30 requires
 stellar keys generate me --network testnet --fund
 stellar contract deploy --wasm target/wasm32v1-none/release/spv_payment_check.wasm \
   --source-account me --network testnet -- \

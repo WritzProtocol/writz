@@ -12,13 +12,13 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [dependencies]
-soroban-sdk = "26"
+soroban-sdk = "30"
 # Shared Writz types and the on-chain Bitcoin output parser.
 # Pinned to a commit so a later change on main cannot break this example.
-spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "0a1065991ee0498ad2c54367e0ffa69ca4a59a9a" }
+spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6aae263c27983eb40485a11c5e99d7" }
 
 [dev-dependencies]
-soroban-sdk = { version = "26", features = ["testutils"] }
+soroban-sdk = { version = "30", features = ["testutils"] }
 
 [profile.release]
 opt-level = "z"
