@@ -49,6 +49,8 @@ Get the five arguments of `verify_transaction` from the Writz relayer, `GET http
 
 `merkle_proof` must be exactly as long as the block's transaction tree is deep, and `tx_index` must be below `2^merkle_proof.len()`. The light client records each block's depth once, from its coinbase: `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)` checks that the transaction has the shape of a coinbase without witness data (one input, null previous outpoint) and that it folds to the block's Merkle root at index 0, then stores the branch length. Anyone can call it, and calling it again returns the recorded depth. Until a block's depth is recorded, `verify_transaction` returns `BlockDepthUnknown`; `get_block_depth` tells you whether it is.
 
+The transaction at index 0 is the block's coinbase. `verify_transaction` accepts it only once the block has at least 100 confirmations, whatever `min_confirmations` is, and returns `CoinbaseImmature` before that.
+
 ## Deployment
 
 Stellar testnet, tracking Bitcoin signet. The `bitcoin-spv` contract ID of record is in [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md). Testnet only, not audited.

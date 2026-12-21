@@ -88,6 +88,7 @@ That is the complete result. It says nothing about the transaction's outputs: if
 | 32 | `TxIndexOutOfRange` | `tx_index` is not below `2^merkle_proof.len()` |
 | 33 | `BlockDepthUnknown` | The block's tree depth is not recorded yet; call `register_block_depth` first |
 | 34 | `MerkleDepthMismatch` | `merkle_proof` is not exactly as long as the block's recorded tree depth |
+| 36 | `CoinbaseImmature` | The transaction is the block's coinbase (`tx_index` 0) and the block has fewer than 100 confirmations |
 
 `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)` records a block's tree depth from its coinbase, once per block, and returns it. Anyone can call it. Besides 31, 22 and 24 it can return `CoinbaseMalformed` (35) for a transaction that is not a coinbase without witness data (exactly one input, null previous outpoint, not 64 bytes), and `MerkleProofInvalid` (5) for a branch that does not fold to the block's Merkle root at index 0. A second call returns the recorded depth.
 

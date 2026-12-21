@@ -131,4 +131,8 @@ pub enum SPVError {
     /// previous outpoint is null (32 zero bytes, index `0xFFFFFFFF`), and it
     /// must not be empty or 64 bytes long.
     CoinbaseMalformed = 35,
+    /// The transaction proven is the block's coinbase (index 0) and the block
+    /// has fewer than 100 confirmations. A coinbase output cannot be spent
+    /// before then and vanishes if its block is reorganized away.
+    CoinbaseImmature = 36,
 }
