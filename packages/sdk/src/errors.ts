@@ -79,6 +79,7 @@ export const SPV_ERRORS: Readonly<Record<number, string>> = {
   33: "BlockDepthUnknown",
   34: "MerkleDepthMismatch",
   35: "CoinbaseMalformed",
+  36: "CoinbaseImmature",
 };
 
 /** Error names of `writz-lend`, by code. Codes are stable. */

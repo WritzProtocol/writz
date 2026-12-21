@@ -130,6 +130,20 @@ fn block_txs(tx_count: usize) -> std::vec::Vec<std::vec::Vec<u8>> {
         .collect()
 }
 
+/// A transaction that is not a coinbase, 12 bytes, distinct per `tag`.
+fn payment_tx(tag: u8) -> std::vec::Vec<u8> {
+    let mut v = std::vec![0x02u8, 0x00, 0x00, 0x00];
+    v.extend_from_slice(&[tag; 8]);
+    v
+}
+
+/// The Merkle root of a two-transaction block: `coinbase_tx(0)`, then
+/// `payment` at index 1.
+fn payment_root(env: &Env, payment: &[u8]) -> [u8; 32] {
+    let txids = [sha256d_bytes(env, &coinbase_tx(0)), sha256d_bytes(env, payment)];
+    compute_merkle_root(env, &txids)
+}
+
 /// Constructs a Bitcoin Merkle root over `txids`.
 ///
 /// Duplicates the last node at each level when the count is odd, matching
@@ -263,7 +277,9 @@ fn run_full_verification(
         roots.push([k as u8 + 1; 32]);
     }
     let headers = mine_chain(env, &CP_HASH, &roots, T0 + 1);
-    light.client.submit_headers(&to_sdk_headers(env, &headers));
+    for c in headers.chunks(16) {
+        light.client.submit_headers(&to_sdk_headers(env, c));
+    }
 
     let block_hash = hash_header(env, &headers[0]);
     let coinbase_proof = to_sdk_proof(env, &compute_merkle_proof(env, &txids, 0));
@@ -586,19 +602,57 @@ fn hash_as_u256_matches_display_order_known_vector() {
 // Full verify_transaction integration tests
 // ══════════════════════════════════════════════════════════════════════════════
 
+/// A single-transaction block: its only transaction is the coinbase, proven
+/// with an empty branch once the block has 100 confirmations.
 #[test]
 fn full_verify_single_tx_block() {
     let env = Env::default();
-    run_full_verification(&env, 1, 0, 0, 1).expect("single-tx, 1 confirmation must succeed");
+    let result = run_full_verification(&env, 1, 0, 99, 1).expect("single-tx, 100 confirmations must succeed");
+    assert_eq!(result.confirmations, 100);
+    assert_eq!(run_full_verification(&env, 1, 0, 98, 1), Err(SPVError::CoinbaseImmature));
+}
+
+/// Asserts that the transaction at `idx` passes the Merkle check. Index 0 is
+/// the coinbase, refused below 100 confirmations only after its branch
+/// folds to the root, so `CoinbaseImmature` proves its inclusion too.
+fn assert_included(result: Result<SpvVerificationResult, SPVError>, idx: usize, what: &str) {
+    match (idx, result) {
+        (0, Err(SPVError::CoinbaseImmature)) | (1.., Ok(_)) => {}
+        (_, other) => panic!("{what} index {idx} must verify, got {other:?}"),
+    }
 }
 
 #[test]
 fn full_verify_two_tx_block_both_indices() {
     let env = Env::default();
     for idx in 0..2 {
-        run_full_verification(&env, 2, idx, 0, 1)
-            .unwrap_or_else(|_| panic!("2-tx index {} must succeed", idx));
+        assert_included(run_full_verification(&env, 2, idx, 0, 1), idx, "2-tx block");
     }
+}
+
+/// A coinbase is not settled value until it is 100 blocks deep, whatever
+/// `min_confirmations` the caller asks for.
+#[test]
+fn coinbase_at_99_confirmations_is_refused() {
+    let env = Env::default();
+    assert_eq!(run_full_verification(&env, 2, 0, 98, 1), Err(SPVError::CoinbaseImmature));
+    assert_eq!(run_full_verification(&env, 2, 0, 98, 99), Err(SPVError::CoinbaseImmature));
+}
+
+#[test]
+fn coinbase_at_100_confirmations_is_accepted() {
+    let env = Env::default();
+    let result = run_full_verification(&env, 2, 0, 99, 1).expect("a coinbase 100 blocks deep is accepted");
+    assert_eq!(result.confirmations, 100);
+    assert_eq!(result.txid.to_array(), sha256d_bytes(&env, &coinbase_tx(0)));
+}
+
+#[test]
+fn non_coinbase_at_index_1_is_unchanged() {
+    let env = Env::default();
+    let result = run_full_verification(&env, 2, 1, 0, 1).expect("index 1 needs only min_confirmations");
+    assert_eq!(result.confirmations, 1);
+    assert_eq!(run_full_verification(&env, 2, 1, 98, 1).unwrap().confirmations, 99);
 }
 
 #[test]
@@ -613,8 +667,7 @@ fn full_verify_four_tx_block_six_confirmations() {
 fn full_verify_eight_tx_block_all_indices() {
     let env = Env::default();
     for idx in 0..8usize {
-        run_full_verification(&env, 8, idx, 2, 3)
-            .unwrap_or_else(|_| panic!("8-tx block index {} must verify", idx));
+        assert_included(run_full_verification(&env, 8, idx, 2, 3), idx, "8-tx block");
     }
 }
 
@@ -622,8 +675,7 @@ fn full_verify_eight_tx_block_all_indices() {
 fn full_verify_seven_tx_block_odd_count() {
     let env = Env::default();
     for idx in 0..7usize {
-        run_full_verification(&env, 7, idx, 0, 1)
-            .unwrap_or_else(|_| panic!("7-tx (odd) block index {} must verify", idx));
+        assert_included(run_full_verification(&env, 7, idx, 0, 1), idx, "7-tx (odd) block");
     }
 }
 
@@ -785,20 +837,17 @@ fn heavier_fork_replaces_best_chain_and_orphans_old_block() {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw_a = coinbase_tx(0xaa);
-    let raw_b = coinbase_tx(0xbb);
-    let root_a = sha256d_bytes(&env, &raw_a);
-    let root_b = sha256d_bytes(&env, &raw_b);
+    let raw_a = payment_tx(0xaa);
+    let raw_b = payment_tx(0xbb);
+    let root_a = payment_root(&env, &raw_a);
+    let root_b = payment_root(&env, &raw_b);
 
     let chain_a = mine_chain(&env, &CP_HASH, &[root_a, [0xa1u8; 32]], T0 + 1);
     let chain_b = mine_chain(&env, &CP_HASH, &[root_b, [0xb1u8; 32], [0xb2u8; 32]], T0 + 100);
 
     light.client.submit_headers(&to_sdk_headers(&env, &chain_a));
     let a_block = hash_header(&env, &chain_a[0]);
-    light.client.register_block_depth(&a_block, &Bytes::from_slice(&env, &raw_a), &Vec::new(&env));
-    light
-        .client
-        .verify_transaction(&a_block, &Vec::new(&env), &0, &Bytes::from_slice(&env, &raw_a), &1);
+    verify_payment(&env, &light, &a_block, &raw_a).expect("A's block is provable");
 
     // Equal work does not displace the incumbent.
     assert_eq!(
@@ -814,25 +863,9 @@ fn heavier_fork_replaces_best_chain_and_orphans_old_block() {
     );
     assert_eq!(light.client.get_best_tip().unwrap().hash, hash_header(&env, &chain_b[2]));
 
-    assert_eq!(
-        light.client.try_verify_transaction(
-            &a_block,
-            &Vec::new(&env),
-            &0,
-            &Bytes::from_slice(&env, &raw_a),
-            &1
-        ),
-        Err(Ok(SPVError::NotOnBestChain)),
-    );
+    assert_eq!(verify_payment(&env, &light, &a_block, &raw_a), Err(SPVError::NotOnBestChain));
     let b_block = hash_header(&env, &chain_b[0]);
-    light.client.register_block_depth(&b_block, &Bytes::from_slice(&env, &raw_b), &Vec::new(&env));
-    let result = light.client.verify_transaction(
-        &b_block,
-        &Vec::new(&env),
-        &0,
-        &Bytes::from_slice(&env, &raw_b),
-        &1,
-    );
+    let result = verify_payment(&env, &light, &b_block, &raw_b).expect("B's block is provable");
     assert_eq!(result.confirmations, 3);
 }
 
@@ -1124,7 +1157,7 @@ fn error_64_byte_raw_tx_rejected_as_merkle_inner_node() {
 fn confirmations_equals_depth_under_best_tip() {
     let env = Env::default();
     for extra in [0u32, 1, 5, 11] {
-        let result = run_full_verification(&env, 1, 0, extra, 1).expect("should succeed");
+        let result = run_full_verification(&env, 2, 1, extra, 1).expect("should succeed");
         assert_eq!(result.confirmations, 1 + extra, "extra={}", extra);
     }
 }
@@ -1142,7 +1175,7 @@ fn block_hash_equals_hash_of_containing_header() {
     // exactly the block header built inside run_full_verification.
     let h0 = mine_chain(&env, &CP_HASH, &[root], T0 + 1).remove(0);
 
-    let result = run_full_verification(&env, 2, 0, 0, 1).expect("should succeed");
+    let result = run_full_verification(&env, 2, 1, 0, 1).expect("should succeed");
     assert_eq!(result.block_hash, hash_header(&env, &h0));
 }
 
@@ -1151,11 +1184,11 @@ fn block_hash_equals_hash_of_containing_header() {
 fn txid_equals_sha256d_of_raw_tx() {
     let env = Env::default();
 
-    // tx_count=1, tx_index=0: the block's only transaction is its coinbase.
-    let raw = coinbase_tx(0);
-    let expected_txid = sha256d_bytes(&env, &raw);
+    // tx_count=2, tx_index=1: the transaction after the block's coinbase.
+    let raw = &block_txs(2)[1];
+    let expected_txid = sha256d_bytes(&env, raw);
 
-    let result = run_full_verification(&env, 1, 0, 0, 1).expect("should succeed");
+    let result = run_full_verification(&env, 2, 1, 0, 1).expect("should succeed");
     assert_eq!(result.txid.to_array(), expected_txid);
 }
 
@@ -1590,14 +1623,15 @@ fn a_deposit_block_stays_provable_after_its_header_is_archived() {
     let env = Env::default();
     testnet_ledger(&env);
     let light = light_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
-    let raw_tx = &coinbase_tx(0x42);
-    let block_hash = submit_single_block(&env, &light, sha256d_bytes(&env, raw_tx));
-    light.client.register_block_depth(&block_hash, &Bytes::from_slice(&env, raw_tx), &Vec::new(&env));
+    let raw_tx = &payment_tx(0x42);
+    let block_hash = submit_single_block(&env, &light, payment_root(&env, raw_tx));
+    assert_eq!(register_payment_block(&env, &light, &block_hash, raw_tx), Ok(1));
 
     let key = crate::storage::DataKey::Header(block_hash.clone());
     advance_ledgers(&env, spv_ttl(&env, &light.client.address, &key) + 1);
 
-    let r = light.client.verify_transaction(&block_hash, &Vec::new(&env), &0, &Bytes::from_slice(&env, raw_tx), &1);
+    let branch = to_sdk_proof(&env, &[sha256d_bytes(&env, &coinbase_tx(0))]);
+    let r = light.client.verify_transaction(&block_hash, &branch, &1, &Bytes::from_slice(&env, raw_tx), &1);
     assert_eq!(r.block_hash, block_hash);
     assert_eq!(r.block_height, CP_HEIGHT + 1);
 }
@@ -1766,16 +1800,33 @@ fn roots_tagged(tag: u8, n: usize) -> std::vec::Vec<[u8; 32]> {
         .collect()
 }
 
-/// `verify_transaction` for a single-transaction block (empty proof), whose
-/// only transaction `raw` is its coinbase, after recording the block's depth.
-fn verify_single(
+/// Records the depth of a block whose Merkle root is `payment_root(payment)`,
+/// from its coinbase `coinbase_tx(0)`. Returns the call's result.
+fn register_payment_block(
     env: &Env,
     light: &Light<'_>,
     block: &BytesN<32>,
-    raw: &[u8],
+    payment: &[u8],
+) -> Result<u32, SPVError> {
+    let branch = to_sdk_proof(env, &[sha256d_bytes(env, payment)]);
+    match light.client.try_register_block_depth(block, &Bytes::from_slice(env, &coinbase_tx(0)), &branch) {
+        Ok(Ok(d)) => Ok(d),
+        Err(Ok(e)) => Err(e),
+        _ => panic!("unexpected invocation error"),
+    }
+}
+
+/// `verify_transaction` for `payment` at index 1 of a block whose Merkle
+/// root is `payment_root(payment)`, after recording the block's depth.
+fn verify_payment(
+    env: &Env,
+    light: &Light<'_>,
+    block: &BytesN<32>,
+    payment: &[u8],
 ) -> Result<SpvVerificationResult, SPVError> {
-    let _ = light.client.try_register_block_depth(block, &Bytes::from_slice(env, raw), &Vec::new(env));
-    match light.client.try_verify_transaction(block, &Vec::new(env), &0, &Bytes::from_slice(env, raw), &1) {
+    let _ = register_payment_block(env, light, block, payment);
+    let branch = to_sdk_proof(env, &[sha256d_bytes(env, &coinbase_tx(0))]);
+    match light.client.try_verify_transaction(block, &branch, &1, &Bytes::from_slice(env, payment), &1) {
         Ok(Ok(r)) => Ok(r),
         Err(Ok(e)) => Err(e),
         _ => panic!("unexpected invocation error"),
@@ -1815,10 +1866,10 @@ fn deep_reorg_is_adopted(depth: usize, order: Order) {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw_a = coinbase_tx(0xa5);
-    let raw_b = coinbase_tx(0xb5);
+    let raw_a = payment_tx(0xa5);
+    let raw_b = payment_tx(0xb5);
     let mut roots_a = roots_tagged(0xa0, depth + 5);
-    roots_a[5] = sha256d_bytes(&env, &raw_a);
+    roots_a[5] = payment_root(&env, &raw_a);
     let a = mine_chain(&env, &CP_HASH, &roots_a, T0 + 1);
     for c in a.chunks(16) {
         light.client.submit_headers(&to_sdk_headers(&env, c));
@@ -1828,7 +1879,7 @@ fn deep_reorg_is_adopted(depth: usize, order: Order) {
 
     let fork = hash_header(&env, &a[4]).to_array();
     let mut roots_b = roots_tagged(0xb0, depth + 16);
-    roots_b[0] = sha256d_bytes(&env, &raw_b);
+    roots_b[0] = payment_root(&env, &raw_b);
     let b = mine_chain(&env, &fork, &roots_b, T0 + 10_000);
     let b_first = hash_header(&env, &b[0]);
 
@@ -1837,7 +1888,7 @@ fn deep_reorg_is_adopted(depth: usize, order: Order) {
         light.client.submit_headers(&to_sdk_headers(&env, headers));
         if light.client.get_pending_reorg().is_some() {
             saw_pending = true;
-            assert_eq!(verify_single(&env, &light, &b_first, &raw_b), Err(SPVError::ReorgPending));
+            assert_eq!(verify_payment(&env, &light, &b_first, &raw_b), Err(SPVError::ReorgPending));
         }
     };
     match order {
@@ -1866,10 +1917,10 @@ fn deep_reorg_is_adopted(depth: usize, order: Order) {
     assert_eq!(light.client.get_canonical_hash(&(CP_HEIGHT + 5)), Some(hash_header(&env, &a[4])));
     assert_eq!(light.client.get_canonical_hash(&(tip.height + 1)), None);
 
-    let proven = verify_single(&env, &light, &b_first, &raw_b).expect("B's block is provable");
+    let proven = verify_payment(&env, &light, &b_first, &raw_b).expect("B's block is provable");
     assert_eq!(proven.confirmations, depth as u32 + 16);
     assert_eq!(
-        verify_single(&env, &light, &hash_header(&env, &a[5]), &raw_a),
+        verify_payment(&env, &light, &hash_header(&env, &a[5]), &raw_a),
         Err(SPVError::NotOnBestChain)
     );
 }
@@ -1912,15 +1963,15 @@ fn verify_transaction_is_refused_while_a_reorg_is_pending() {
     let env = Env::default();
     let light = new_light(&env);
 
-    let raw = coinbase_tx(0x5a);
+    let raw = payment_tx(0x5a);
     let mut roots_a = roots_tagged(0xa0, 40);
-    roots_a[0] = sha256d_bytes(&env, &raw);
+    roots_a[0] = payment_root(&env, &raw);
     let a = mine_chain(&env, &CP_HASH, &roots_a, T0 + 1);
     for c in a.chunks(16) {
         light.client.submit_headers(&to_sdk_headers(&env, c));
     }
     let shared = hash_header(&env, &a[0]);
-    assert_eq!(verify_single(&env, &light, &shared, &raw).unwrap().confirmations, 40);
+    assert_eq!(verify_payment(&env, &light, &shared, &raw).unwrap().confirmations, 40);
 
     let b = mine_chain(&env, &shared.to_array(), &roots_tagged(0xb0, 48), T0 + 10_000);
     for c in b[..32].chunks(16) {
@@ -1931,12 +1982,12 @@ fn verify_transaction_is_refused_while_a_reorg_is_pending() {
 
     let pending = light.client.get_pending_reorg().expect("48 index writes do not fit in one call");
     assert_eq!(light.client.get_best_tip().unwrap().height, CP_HEIGHT + 49);
-    assert_eq!(verify_single(&env, &light, &shared, &raw), Err(SPVError::ReorgPending));
+    assert_eq!(verify_payment(&env, &light, &shared, &raw), Err(SPVError::ReorgPending));
     // Slots the switch has not reached yet are not reported as canonical.
     assert_eq!(light.client.get_canonical_hash(&pending.next_height), None);
 
     finish_reorg(&light);
-    assert_eq!(verify_single(&env, &light, &shared, &raw).unwrap().confirmations, 49);
+    assert_eq!(verify_payment(&env, &light, &shared, &raw).unwrap().confirmations, 49);
 }
 
 /// `continue_reorg` adds no data, so it needs no authorization even with a
@@ -2076,10 +2127,10 @@ fn a_shorter_heavier_fork_and_the_switch_back_leave_no_stale_index_slot() {
     client.set_checkpoint(&admin, &2014, &BytesN::<32>::from_array(&env, &CP_HASH), &BITS, &(T0 + 10), &T0);
     let light = Light { client, admin };
 
-    let raw_a = coinbase_tx(0xa5);
-    let raw_b = coinbase_tx(0xb5);
+    let raw_a = payment_tx(0xa5);
+    let raw_b = payment_tx(0xb5);
     let mut roots_a = roots_tagged(0xa0, 11);
-    roots_a[1] = sha256d_bytes(&env, &raw_a);
+    roots_a[1] = payment_root(&env, &raw_a);
     let a = native_chain(&env, BITS, &CP_HASH, &roots_a, T0 + 6_048_000);
     for c in a.chunks(16) {
         light.client.submit_headers(&to_sdk_headers(&env, c));
@@ -2100,7 +2151,7 @@ fn a_shorter_heavier_fork_and_the_switch_back_leave_no_stale_index_slot() {
     let hard = expected_bits(&env, &b2015_entry, 2016, &bits_to_target(&env, BITS).unwrap()).unwrap();
     assert_ne!(hard, BITS, "the retarget must make B harder");
     let mut roots_b = roots_tagged(0xc0, 3);
-    roots_b[0] = sha256d_bytes(&env, &raw_b);
+    roots_b[0] = payment_root(&env, &raw_b);
     let mut b = std::vec![b2015];
     b.extend(native_chain(&env, hard, &hash_header(&env, &b[0]).to_array(), &roots_b, T0 + 200));
 
@@ -2115,9 +2166,9 @@ fn a_shorter_heavier_fork_and_the_switch_back_leave_no_stale_index_slot() {
         assert_eq!(light.client.get_canonical_hash(&height), None, "slot {height} above the tip");
     }
     let b2016 = hash_header(&env, &b[1]);
-    assert_eq!(verify_single(&env, &light, &b2016, &raw_b).unwrap().confirmations, 3);
+    assert_eq!(verify_payment(&env, &light, &b2016, &raw_b).unwrap().confirmations, 3);
     assert_eq!(
-        verify_single(&env, &light, &hash_header(&env, &a[1]), &raw_a),
+        verify_payment(&env, &light, &hash_header(&env, &a[1]), &raw_a),
         Err(SPVError::NotOnBestChain)
     );
 
@@ -2131,12 +2182,12 @@ fn a_shorter_heavier_fork_and_the_switch_back_leave_no_stale_index_slot() {
     }
     for h in &b {
         assert_eq!(
-            verify_single(&env, &light, &hash_header(&env, h), &raw_b),
+            verify_payment(&env, &light, &hash_header(&env, h), &raw_b),
             Err(SPVError::NotOnBestChain),
             "no block of the abandoned branch stays provable"
         );
     }
-    assert_eq!(verify_single(&env, &light, &hash_header(&env, &a[1]), &raw_a).unwrap().confirmations, 13);
+    assert_eq!(verify_payment(&env, &light, &hash_header(&env, &a[1]), &raw_a).unwrap().confirmations, 13);
 }
 
 // ── Median time past ─────────────────────────────────────────────────────────
@@ -2226,10 +2277,10 @@ fn reorg_call_resources() {
     light.client.submit_headers(&to_sdk_headers(&env, &b[65..81]));
     report("submit 16 new headers after switch");
 
-    let raw = coinbase_tx(0x5a);
-    let c = mine_chain(&env, &hash_header(&env, &b[80]).to_array(), &[sha256d_bytes(&env, &raw)], T0 + 20_000);
+    let raw = payment_tx(0x5a);
+    let c = mine_chain(&env, &hash_header(&env, &b[80]).to_array(), &[payment_root(&env, &raw)], T0 + 20_000);
     light.client.submit_headers(&to_sdk_headers(&env, &c));
-    verify_single(&env, &light, &hash_header(&env, &c[0]), &raw).unwrap();
+    verify_payment(&env, &light, &hash_header(&env, &c[0]), &raw).unwrap();
     report("verify_transaction");
 }
 

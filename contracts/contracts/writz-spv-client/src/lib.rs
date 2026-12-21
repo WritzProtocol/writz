@@ -86,7 +86,7 @@ pub struct Checkpoint {
 /// Error codes of `bitcoin-spv`. Codes are stable and never reassigned.
 ///
 /// A caller of `verify_transaction` can hit 2, 3, 5, 7, 10, 13, 15, 22, 23,
-/// 24, 29, 31, 32, 33 and 34; a caller of `register_block_depth` 5, 10, 13,
+/// 24, 29, 31, 32, 33, 34 and 36; a caller of `register_block_depth` 5, 10, 13,
 /// 22, 24, 31 and 35. The others come from header submission and admin
 /// functions.
 #[contracterror]
@@ -149,6 +149,9 @@ pub enum SPVError {
     /// The transaction given to `register_block_depth` is not a coinbase
     /// without witness data (one input, null previous outpoint, not 64 bytes).
     CoinbaseMalformed = 35,
+    /// The transaction proven is the block's coinbase (index 0) and the
+    /// block has fewer than 100 confirmations.
+    CoinbaseImmature = 36,
 }
 
 /// The read interface of `bitcoin-spv`. `#[contractclient]` generates
@@ -165,7 +168,8 @@ pub trait BitcoinSpvInterface {
     /// `block_hash` and every `merkle_proof` item are in internal byte order.
     /// `merkle_proof` must be exactly as long as the block's tree depth
     /// recorded with `register_block_depth`, and `tx_index` below
-    /// `2^merkle_proof.len()`. Read-only and needs no authorisation.
+    /// `2^merkle_proof.len()`. A coinbase (`tx_index` 0) also needs at least
+    /// 100 confirmations. Read-only and needs no authorisation.
     fn verify_transaction(
         env: Env,
         block_hash: BytesN<32>,

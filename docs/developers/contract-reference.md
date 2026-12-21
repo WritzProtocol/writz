@@ -177,7 +177,7 @@ pub fn register_block_depth(block_hash: BytesN<32>, coinbase_raw_tx: Bytes, coin
 
 ### `verify_transaction`
 
-Verify that a Bitcoin transaction is included in a confirmed block of the most-work chain this contract tracks. `merkle_proof` must be at most 24 hashes (`MerkleProofTooLong`), `tx_index` below `2^merkle_proof.len()` (`TxIndexOutOfRange`), and `merkle_proof` exactly as long as the block's tree depth recorded with `register_block_depth` (`BlockDepthUnknown` until it is recorded, `MerkleDepthMismatch` otherwise).
+Verify that a Bitcoin transaction is included in a confirmed block of the most-work chain this contract tracks. `merkle_proof` must be at most 24 hashes (`MerkleProofTooLong`), `tx_index` below `2^merkle_proof.len()` (`TxIndexOutOfRange`), and `merkle_proof` exactly as long as the block's tree depth recorded with `register_block_depth` (`BlockDepthUnknown` until it is recorded, `MerkleDepthMismatch` otherwise). The transaction at index 0 is the block's coinbase, accepted only once the block has at least 100 confirmations, whatever `min_confirmations` is (`CoinbaseImmature`).
 
 ```rust
 pub fn verify_transaction(block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, min_confirmations: u32) -> Result<SpvVerificationResult, SPVError>

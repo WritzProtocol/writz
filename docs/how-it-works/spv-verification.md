@@ -83,9 +83,10 @@ pub fn verify_transaction(
 - Its depth below the best tip must be at least `min_confirmations`
 - The block's tree depth must be recorded (`BlockDepthUnknown` before it is), and the Merkle proof exactly that long (`MerkleDepthMismatch`)
 - Compute `txid = SHA256d(raw_tx)`, walk the Merkle proof (alternating left/right by `tx_index`), and the result must equal the stored block's `merkle_root`
+- The transaction at index 0 is the block's coinbase: it is accepted only once the block has at least 100 confirmations, whatever `min_confirmations` is (`CoinbaseImmature`). A coinbase output cannot be spent before then and disappears if its block is reorganized away
 - Return `SpvVerificationResult { txid, block_hash, block_height, confirmations }`, where `confirmations` is the block's real depth
 
-The tree depth rules are in the contract source on `main`; the testnet instance deployed on 2026-11-19 predates them.
+The tree depth and coinbase maturity rules are in the contract source on `main`; the testnet instance deployed on 2026-11-19 predates them.
 
 There is no output-parsing step - the contract does not extract or return the transaction's outputs. A caller that needs to know which output paid a given address parses `raw_tx` itself, as `writz-lend::deposit` does; see the [SPV SDK](/developers/spv-sdk).
 
@@ -169,7 +170,7 @@ The SPV contract's tests cover:
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
 - Confirmation depth, blocks at or before the checkpoint, and the consumed-deposit registry
 
-All 111 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
+All 114 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
 
 ---
 

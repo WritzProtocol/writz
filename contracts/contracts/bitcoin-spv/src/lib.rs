@@ -70,6 +70,12 @@ const MEDIAN_TIME_SPAN: u32 = 11;
 /// Bitcoin rejects headers more than two hours ahead of network time.
 const MAX_FUTURE_DRIFT_SECS: u64 = 2 * 60 * 60;
 
+/// Confirmations a coinbase needs before `verify_transaction` accepts it.
+/// Bitcoin lets a coinbase output be spent only once its block is 100 deep;
+/// before that it cannot move, and a reorganization that drops its block
+/// erases it, so it is not settled value.
+const COINBASE_MATURITY: u32 = 100;
+
 /// Writz Protocol - Bitcoin SPV light client.
 ///
 /// Stores Bitcoin block headers that descend from an admin-set checkpoint,
@@ -541,7 +547,10 @@ impl BitcoinSpvContract {
     ///
     /// - `tx_index`
     ///   The 0-based index of the transaction within the block. Must be
-    ///   below `2^merkle_proof.len()` (`TxIndexOutOfRange`).
+    ///   below `2^merkle_proof.len()` (`TxIndexOutOfRange`). Index 0 is the
+    ///   block's coinbase: it is accepted only once the block has at least
+    ///   100 confirmations (`CoinbaseImmature`), whatever `min_confirmations`
+    ///   is.
     ///
     /// - `raw_tx`
     ///   Raw transaction bytes **without witness data**. The txid is
@@ -608,6 +617,12 @@ impl BitcoinSpvContract {
 
         let txid: BytesN<32> = sha256d(&env, &raw_tx);
         verify_merkle_inclusion(&env, &txid, tx_index, &merkle_proof, &entry.merkle_root)?;
+
+        // The branch is as long as the block's tree is deep, so index 0 can
+        // only be the coinbase.
+        if tx_index == 0 && confirmations < COINBASE_MATURITY {
+            return Err(SPVError::CoinbaseImmature);
+        }
 
         Ok(SpvVerificationResult {
             txid,
