@@ -115,20 +115,20 @@ describe("BitcoinCoreSource", () => {
   test("reads the spend status from the UTXO set", async () => {
     const utxo = { result: { value: 0.1 } };
     const spentInBlock = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(3) });
-    expect(await spentInBlock.src.outspend(TXID, 0)).toEqual({ status: "spent-confirmed", spendingTxid: null });
+    expect(await spentInBlock.src.outspend(TXID, 0)).toEqual({ status: "spent-confirmed", spendingTxid: null, spendingHeight: null });
     const spentInMempool = node({ gettxout: ([, , mempool]) => (mempool ? { result: null } : utxo) });
-    expect(await spentInMempool.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null });
+    expect(await spentInMempool.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null, spendingHeight: null });
     const unspent = node({ gettxout: () => utxo });
-    expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null });
+    expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null, spendingHeight: null });
   });
 
   test("an output of an unconfirmed parent is never reported spent in a block", async () => {
     const utxo = { result: { value: 0.1 } };
     // The parent is only in the mempool: the confirmed UTXO set does not have the output.
     const unspent = node({ gettxout: ([, , mempool]) => (mempool ? utxo : { result: null }), getrawtransaction: () => rawTx() });
-    expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null });
+    expect(await unspent.src.outspend(TXID, 0)).toEqual({ status: "unspent", spendingTxid: null, spendingHeight: null });
     const spent = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(), getmempoolentry: () => ({ result: { vsize: 150 } }) });
-    expect(await spent.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null });
+    expect(await spent.src.outspend(TXID, 0)).toEqual({ status: "spent-mempool", spendingTxid: null, spendingHeight: null });
   });
 
   test("a spend in a block is reported only once the parent is confirmed", async () => {
@@ -141,10 +141,23 @@ describe("BitcoinCoreSource", () => {
     // The parent's block left the best chain and the parent is not in the mempool either.
     const stale = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(-1), getmempoolentry: () => ({ error: { code: -5, message: "Transaction not in mempool" } }) });
     await expect(stale.src.outspend(TXID, 0)).rejects.toBeInstanceOf(SourceUnavailable);
-    // With the block named, a pruned node can still confirm the parent.
-    const hinted = node({ gettxout: () => ({ result: null }), getrawtransaction: () => rawTx(BLOCK), getblockheader: () => header(3) });
-    expect(await hinted.src.outspend(TXID, 0, { blockHash: BLOCK })).toEqual({ status: "spent-confirmed", spendingTxid: null });
-    expect(JSON.parse(String(hinted.calls.find((c) => String(c.init?.body).includes("getrawtransaction"))!.init?.body)).params).toEqual([TXID, true, BLOCK]);
+  });
+
+  test("with the parent's block named, a pruned node answers from the block header alone", async () => {
+    const pruned = () => ({ error: { code: -1, message: "Block not available (pruned data)" } });
+    const hinted = node({ gettxout: () => ({ result: null }), getrawtransaction: pruned, getblockheader: () => header(3) });
+    expect(await hinted.src.outspend(TXID, 0, { blockHash: BLOCK })).toEqual({ status: "spent-confirmed", spendingTxid: null, spendingHeight: null });
+    expect(hinted.calls.some((c) => String(c.init?.body).includes("getrawtransaction"))).toBe(false);
+    expect(JSON.parse(String(hinted.calls.find((c) => String(c.init?.body).includes("getblockheader"))!.init?.body)).params).toEqual([BLOCK, true]);
+    // The named block left this node's best chain: the answer is unknown.
+    const stale = node({ gettxout: () => ({ result: null }), getblockheader: () => header(-1) });
+    await expect(stale.src.outspend(TXID, 0, { blockHash: BLOCK })).rejects.toThrow(/not on this node's best chain/);
+    // A block this node does not know: unknown too.
+    const unknown = node({ gettxout: () => ({ result: null }), getblockheader: () => ({ error: { code: -5, message: "Block not found" } }) });
+    await expect(unknown.src.outspend(TXID, 0, { blockHash: BLOCK })).rejects.toThrow(/unknown to this node/);
+    // An unspent output needs no block at all.
+    const unspent = node({ gettxout: () => ({ result: { value: 0.1 } }) });
+    expect(await unspent.src.outspend(TXID, 0, { blockHash: BLOCK })).toEqual({ status: "unspent", spendingTxid: null, spendingHeight: null });
   });
 
   test("RPC errors, HTTP errors and bad answers make the source unavailable", async () => {

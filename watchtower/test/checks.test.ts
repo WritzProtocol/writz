@@ -6,7 +6,7 @@ import { StateStore } from "../src/state.ts";
 import { baseConfig, FakeHorizon } from "./helpers.ts";
 
 describe("buildChecks", () => {
-  test("registers the checks with their cadence: W1 hourly, the others every poll, W8 to W10 on contract events", () => {
+  test("registers the checks with their cadence: W1 hourly, W11 every 10 minutes, the others every poll, W8 to W10 on contract events", () => {
     const checks = buildChecks(baseConfig(), { horizon: new FakeHorizon(), store: new StateStore(":memory:") });
     expect(() => validateChecks(checks)).not.toThrow();
     expect(checks.map((c) => [c.id, c.everyMs, c.readsLendEvents ?? false])).toEqual([
@@ -20,6 +20,7 @@ describe("buildChecks", () => {
       ["W8", undefined, true],
       ["W9", undefined, true],
       ["W10", undefined, true],
+      ["W11", 600_000, false],
     ]);
   });
 });

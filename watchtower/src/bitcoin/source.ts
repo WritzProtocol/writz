@@ -51,6 +51,8 @@ export interface Outspend {
   status: OutspendStatus;
   /** The spending transaction, when the source can name it (Esplora can, Bitcoin Core cannot). */
   spendingTxid: string | null;
+  /** Height of the block that confirmed the spend, when the source can name it. */
+  spendingHeight: number | null;
 }
 
 export interface TxHint {
@@ -73,7 +75,7 @@ export interface BitcoinSource {
    * Whether an output is spent. Only ask about an output of a transaction a
    * quorum says exists: some sources cannot tell "spent" from "never existed".
    * `hint` names the block of that transaction, for a node without a
-   * transaction index.
+   * transaction index or that has pruned the block.
    */
   outspend(txid: string, vout: number, hint?: TxHint): Promise<Outspend>;
 }

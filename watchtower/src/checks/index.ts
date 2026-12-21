@@ -12,10 +12,11 @@ import { relayerHealthCheck, relayerHealthProbe } from "./w7-header-submitter.ts
 import { configChangeCheck } from "./w8-config-changes.ts";
 import { DepositVerifier, depositCheck } from "./w9-deposits.ts";
 import { borrowAnomalyCheck } from "./w10-borrow-anomaly.ts";
+import { collateralCheck } from "./w11-collateral.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
-  /** Durable state, for the checks that keep their own records (W5, W6, W8, W9, W10). */
+  /** Durable state, for the checks that keep their own records (W5, W6, W8 to W11). */
   store: StateStore;
   fetch?: typeof fetch;
 }
@@ -47,5 +48,6 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
     configChangeCheck(config.configChanges, deps.store),
     depositCheck(deposits, deps.store, config.deposits),
     borrowAnomalyCheck(config.anomaly, deps.store, deposits),
+    collateralCheck(config.collateral, deps.store),
   ];
 }

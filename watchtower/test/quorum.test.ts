@@ -56,9 +56,9 @@ describe("decide", () => {
 
   test("a projection decides on the projected field only", () => {
     const votes: Vote<Outspend>[] = [
-      up("a", { status: "spent-confirmed", spendingTxid: "t1" }),
-      up("b", { status: "spent-confirmed", spendingTxid: null }),
-      up("c", { status: "unspent", spendingTxid: null }),
+      up("a", { status: "spent-confirmed", spendingTxid: "t1", spendingHeight: 5 }),
+      up("b", { status: "spent-confirmed", spendingTxid: null, spendingHeight: null }),
+      up("c", { status: "unspent", spendingTxid: null, spendingHeight: null }),
     ];
     const r = decide(votes, 3, (v) => v.status);
     expect(r.ok && r.value.status).toBe("spent-confirmed");

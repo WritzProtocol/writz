@@ -94,6 +94,13 @@ export type PlannedChange =
       expiresMs: number;
     };
 
+export interface CollateralCheckConfig {
+  /** W11 runs at most this often. */
+  everyMs: number;
+  /** Positions checked per run at most, least recently checked first. */
+  checkPerRun: number;
+}
+
 export interface ConfigCheckConfig {
   planned: PlannedChange[];
 }
@@ -126,6 +133,7 @@ export interface Config {
   deposits: DepositCheckConfig;
   anomaly: AnomalyCheckConfig;
   configChanges: ConfigCheckConfig;
+  collateral: CollateralCheckConfig;
 }
 
 export class ConfigError extends Error {
@@ -339,6 +347,15 @@ export function loadConfigCheck(env: Env, nowMs: number = Date.now()): ConfigChe
   return { planned };
 }
 
+/** W11: its interval and per-run budget. */
+export function loadCollateralCheck(env: Env): CollateralCheckConfig {
+  const minutes = positiveInt(env, "WATCHTOWER_W11_EVERY_MINUTES", 10);
+  if (minutes > 1_440) throw new ConfigError(`WATCHTOWER_W11_EVERY_MINUTES must be at most 1440, got: ${minutes}`);
+  const checkPerRun = positiveInt(env, "WATCHTOWER_W11_CHECK_PER_RUN", 100);
+  if (checkPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W11_CHECK_PER_RUN must be at most 1000, got: ${checkPerRun}`);
+  return { everyMs: minutes * 60_000, checkPerRun };
+}
+
 export function loadConfig(env: Env): Config {
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
@@ -390,5 +407,6 @@ export function loadConfig(env: Env): Config {
     deposits: loadDepositCheck(env),
     anomaly: loadAnomalyCheck(env),
     configChanges: loadConfigCheck(env),
+    collateral: loadCollateralCheck(env),
   };
 }
