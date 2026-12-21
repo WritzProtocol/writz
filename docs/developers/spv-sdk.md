@@ -178,8 +178,8 @@ A complete, tested contract built this way is [`examples/spv-payment-check`](htt
 
 ```toml
 [dependencies]
-soroban-sdk = "26"
-spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "0a1065991ee0498ad2c54367e0ffa69ca4a59a9a" }
+soroban-sdk = "30"
+spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6aae263c27983eb40485a11c5e99d7" }
 ```
 
 ```rust
