@@ -18,7 +18,6 @@ describe("dev scenarios index", () => {
       "Guided first loan",
       "Borrow",
       "Loan",
-      "Earn",
       "Lend",
       "Protocol",
       "Reclaim",

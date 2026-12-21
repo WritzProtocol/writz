@@ -1,5 +1,5 @@
 import { RelayerError } from "./errors.js";
-import type { EarnPosition, NetworkPreset, SpvProof } from "./types.js";
+import type { NetworkPreset, SpvProof } from "./types.js";
 
 /** The part of `fetch` this client uses. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -64,43 +64,6 @@ export class RelayerClient {
   async getSpvProof(txid: string, opts: GetSpvProofOptions = {}): Promise<SpvProof> {
     const q = opts.confirmations === undefined ? "" : `?confirmations=${opts.confirmations}`;
     return (await this.request("GET", `/spv-proof/${txid.toLowerCase()}${q}`, undefined, opts.maxRetries)) as SpvProof;
-  }
-
-  /** Earn vault APY as a fraction (0.0731 is 7.31%). */
-  async getEarnApy(): Promise<number> {
-    const body = (await this.request("GET", "/defindex/apy")) as { apy: number };
-    return body.apy;
-  }
-
-  /** A Stellar account's Earn vault position. */
-  async getEarnPosition(address: string): Promise<EarnPosition> {
-    const body = (await this.request("GET", `/defindex/position?address=${encodeURIComponent(address)}`)) as {
-      dfTokens: string;
-      underlyingStroops: string;
-    };
-    return { dfTokens: BigInt(body.dfTokens), underlyingStroops: BigInt(body.underlyingStroops) };
-  }
-
-  /**
-   * An unsigned Earn deposit for `caller` (base64 XDR). The relayer never
-   * signs: the caller's wallet signs and submits it. `amountStroops` is USDC
-   * with 7 decimals.
-   */
-  async buildEarnDeposit(caller: string, amountStroops: bigint): Promise<string> {
-    return this.buildEarn("/defindex/deposit", caller, amountStroops);
-  }
-
-  /** An unsigned Earn withdrawal of `amountStroops` of USDC for `caller` (base64 XDR). */
-  async buildEarnWithdraw(caller: string, amountStroops: bigint): Promise<string> {
-    return this.buildEarn("/defindex/withdraw", caller, amountStroops);
-  }
-
-  private async buildEarn(path: string, caller: string, amountStroops: bigint): Promise<string> {
-    if (amountStroops <= 0n) throw new RangeError("amountStroops must be positive");
-    const body = (await this.request("POST", path, { caller, amountStroops: amountStroops.toString() })) as {
-      xdr: string;
-    };
-    return body.xdr;
   }
 
   private async request(method: "GET" | "POST", path: string, json?: unknown, maxRetries = this.maxRetries): Promise<unknown> {

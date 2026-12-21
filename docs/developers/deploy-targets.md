@@ -7,8 +7,8 @@ Writz runs the same two applications, the Next.js app in `frontend/app` and the 
 | Target | Frontend origin | Stellar network | Bitcoin network | Status |
 |---|---|---|---|---|
 | `local` | `http://localhost:3000` | Testnet | Signet | Developer machines. Validates nothing. |
-| `testnet` | `testnet.writz.xyz` | Testnet | Signet | Live: borrow and lend, plus the separate Earn product. |
-| `mainnet` | `app.writz.xyz` | Public | Mainnet | Not deployed. The code serves Earn only on this target (#122); lending stays off until the audit. |
+| `testnet` | `testnet.writz.xyz` | Testnet | Signet | Live: borrow and lend. |
+| `mainnet` | `app.writz.xyz` | Public | Mainnet | Not deployed. Lending stays off on this target until the audit. |
 
 The apex `writz.xyz` serves the marketing site and press page from a separate Next.js app, `frontend/landing`. It is not a deploy target in this sense: it has no chain configuration and never reads `NEXT_PUBLIC_WRITZ_ENV`. Its only link to a target is `NEXT_PUBLIC_APP_URL`, where its "Launch App" buttons point.
 
@@ -16,7 +16,7 @@ The apex `writz.xyz` serves the marketing site and press page from a separate Ne
 
 ## Why targets are declared rather than inferred
 
-Both applications read flat, independently-set environment variables. Nothing in that shape prevents a mainnet deployment from running with testnet contract addresses, the testnet Soroban RPC, the testnet vault, or the Earn mock left switched on, and none of those mistakes announce themselves. The realistic failure is not a typo; it is a **copy**: cloning the testnet service to create the mainnet one and changing nine of the twelve variables.
+Both applications read flat, independently-set environment variables. Nothing in that shape prevents a mainnet deployment from running with testnet contract addresses, or the testnet Soroban RPC, and none of those mistakes announce themselves. The realistic failure is not a typo; it is a **copy**: cloning the testnet service to create the mainnet one and changing nine of the twelve variables.
 
 So each target declares itself, and the declaration is checked against everything around it:
 
@@ -33,17 +33,15 @@ Leaving the variable unset means `local` and validates nothing. That is delibera
 |---|---|---|
 | Stellar network passphrase must match the target | yes | yes |
 | Bitcoin network must match the target (relayer) | signet | mainnet |
-| `DEFINDEX_VAULT_ID` must be set (relayer) | yes | yes |
 | Soroban RPC must not be a test endpoint | - | yes |
-| Earn settings set: `NEXT_PUBLIC_EARN_ASSET_ISSUER`, `NEXT_PUBLIC_EARN_VAULT_ID` (frontend) | - | yes |
 | Lending settings unset: lending contract ids, `NEXT_PUBLIC_PROTOCOL_BTC_PUBKEY` (frontend) | - | yes |
 | `NEXT_PUBLIC_HORIZON_URL` set and not a test network (frontend) | - | yes |
 | `NEXT_PUBLIC_RELAYER_URL` set, https, and not a test deployment (frontend) | - | yes |
-| Earn mock forbidden (frontend) | - | yes |
+| UI mock harness ignored (frontend) | - | yes |
 | No signing key or lending setting: `KMS_KEY_ID`, `PROTOCOL_SIGNING_KEY`, `ADMIN_SECRET`, `RELAYER_SECRET`, `WRITZ_LEND_ID`, `BITCOIN_SPV_ID`, `FAUCET_SIGNET_WIF`, `CCTP_RELAY_EVM_KEY`, `POLLAR_SECRET_KEY` all unset (relayer) | - | yes |
 | `CORS_ORIGIN` must name explicit origins, not `*` (relayer) | - | yes |
 
-Testnet is deliberately looser: it may run with the Earn mock and with optional pieces missing. Mainnet inherits nothing by omission.
+Testnet is deliberately looser: it may run the UI mock harness and with optional pieces missing. Mainnet inherits nothing by omission.
 
 ---
 
@@ -115,8 +113,6 @@ BITCOIN_NETWORK=signet
 STELLAR_NETWORK_PASSPHRASE=Test SDF Network ; September 2015
 STELLAR_RPC_URL=https://soroban-testnet.stellar.org
 CORS_ORIGIN=https://testnet.writz.xyz
-DEFINDEX_VAULT_ID=<the testnet vault, from contracts/deployments/defindex-vault-testnet.md>
-DEFINDEX_API_KEY=<from console.defindex.io>
 WRITZ_LEND_ID=<the current writz-lend, from contracts/deployments/testnet.md>
 RELAYER_SECRET=<the account writz-lend names as its relayer>
 KMS_KEY_ID=<a KMS key id> plus AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION, or PROTOCOL_SIGNING_KEY=<the protocol co-signing key>
@@ -127,55 +123,27 @@ POLLAR_APPLICATION_ID=<the same app's App ID, Pollar dashboard, Settings>
 
 The last three run the Signet faucet, which funds only accounts created through the testnet app's social login (one claim per Pollar account, Stellar address and Signet address). The relayer checks each claim's Pollar access token with Pollar's Server API, so without `POLLAR_SECRET_KEY` and `POLLAR_APPLICATION_ID` the faucet stays off (`503 faucet_disabled`); it never falls back to paying any address. The relayer refuses to start with a `sec_mainnet_` key, and the mainnet target refuses `POLLAR_SECRET_KEY` altogether.
 
-`RELAYER_SECRET` and a protocol signer run the repay watcher, which co-signs every release after a full repayment and publishes it on `writz-lend`. The relayer accepts either a KMS key id (`KMS_KEY_ID` with the AWS credentials) or a signing key via `PROTOCOL_SIGNING_KEY`, and prefers `KMS_KEY_ID` when both are set; see the signing policy in the [security model](/security/security-model). `PROTOCOL_SIGNING_KEY` is accepted on test networks only, and the mainnet target refuses both while it serves Earn only. Without `RELAYER_SECRET` and one of the two the relayer logs `auto-cosign watcher disabled` at startup and no testnet position can release its BTC. The key must be the one whose public key `writz-lend` was deployed with. With no cursor, the watcher starts from `WRITZ_LEND_DEPLOY_LEDGER` and refuses to start without it, so a position repaid before the watcher was configured is still released as long as that ledger is inside RPC retention ([Relayer recovery](/developers/relayer-recovery)).
+`RELAYER_SECRET` and a protocol signer run the repay watcher, which co-signs every release after a full repayment and publishes it on `writz-lend`. The relayer accepts either a KMS key id (`KMS_KEY_ID` with the AWS credentials) or a signing key via `PROTOCOL_SIGNING_KEY`, and prefers `KMS_KEY_ID` when both are set; see the signing policy in the [security model](/security/security-model). `PROTOCOL_SIGNING_KEY` is accepted on test networks only, and the mainnet target refuses both while lending is off there. Without `RELAYER_SECRET` and one of the two the relayer logs `auto-cosign watcher disabled` at startup and no testnet position can release its BTC. The key must be the one whose public key `writz-lend` was deployed with. With no cursor, the watcher starts from `WRITZ_LEND_DEPLOY_LEDGER` and refuses to start without it, so a position repaid before the watcher was configured is still released as long as that ledger is inside RPC retention ([Relayer recovery](/developers/relayer-recovery)).
 
-`DEFINDEX_VAULT_ID` is per network, has no safe default, and a relayer without it serves errors from every `/defindex` route. The testnet vault address lives in [`contracts/deployments/defindex-vault-testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/defindex-vault-testnet.md) rather than being repeated here, so there is one place to change when it is redeployed.
+#### Persistence: mount a volume, or the event archive is lost on every deploy
 
-#### Persistence: mount a volume, or the metrics history is lost on every deploy
-
-The relayer keeps seven SQLite databases on local disk:
+The relayer keeps five SQLite databases on local disk:
 
 | File | Written by | What is lost without it |
 |---|---|---|
 | `data/watcher.db` | `repay-watcher/release-store.ts` | The repay watcher's cursor and pending releases. Recovered by replaying from `WRITZ_LEND_DEPLOY_LEDGER` while it is inside RPC retention |
 | `data/lend-events.db` | `lend-events/store.ts` | The `writz-lend` event archive. RPC only keeps the last 7 days, so history older than that cannot be recovered from RPC |
-| `data/vault-events.db` | `vault-watcher/event-store.ts` | **Every indexed vault deposit and withdrawal** |
-| `data/vault-watcher.db` | `vault-watcher/cursor-store.ts` | The vault watcher's cursor |
 | `data/faucet.db` | `faucet/sqlite-store.ts` | Signet faucet claims: the one-claim-per-account rule and the daily count reset, so every social-login account could claim again (testnet only) |
 | `data/cctp-relay.db` | `cctp/sqlite-store.ts` | CCTP relay records: past transfers and their Base Sepolia mint hashes; the daily mint count resets (testnet only) |
 | `data/onboarding.db` | `onboarding/sqlite-store.ts` | Onboarding funnel events behind `/metrics/onboarding` (testnet only) |
 
 The container image declares no `VOLUME`, so on a fresh service that directory is ephemeral and every redeploy starts empty.
 
-Most of these are recoverable. `vault-events.db` is not. Soroban RPC retains events for days, not indefinitely (see `relayer-recovery.md`), and this database is the only durable record beyond that window. The relayer's metrics report 30-day retention cohorts, which is longer than RPC will serve. Lose the file after the window closes and the history cannot be rebuilt from chain at all.
+Most of these are recoverable. `lend-events.db` is not. Soroban RPC retains events for days, not indefinitely (see `relayer-recovery.md`), and this database is the only durable record beyond that window. Lose the file after the window closes and the history cannot be rebuilt from RPC at all.
 
-**Mount a persistent volume at `/app/data`.** All seven paths are overridable if the platform mounts elsewhere: `WATCHER_SQLITE_PATH`, `LEND_EVENTS_SQLITE_PATH`, `VAULT_EVENTS_SQLITE_PATH`, `VAULT_WATCHER_SQLITE_PATH`, `FAUCET_SQLITE_PATH`, `CCTP_RELAY_SQLITE_PATH`, `ONBOARDING_SQLITE_PATH`.
+**Mount a persistent volume at `/app/data`.** All five paths are overridable if the platform mounts elsewhere: `WATCHER_SQLITE_PATH`, `LEND_EVENTS_SQLITE_PATH`, `FAUCET_SQLITE_PATH`, `CCTP_RELAY_SQLITE_PATH`, `ONBOARDING_SQLITE_PATH`.
 
 The watchers are always-on polling loops started in `src/index.ts`, not request-driven handlers. A platform that suspends the container when idle produces silent gaps in the same data, so scale-to-zero tiers are not suitable regardless of the volume.
-
-#### After the first deploy: rewind the cursor to capture existing history
-
-`runVaultPollCycle` starts a first-ever run from the current ledger tip rather than backfilling, which is deliberate (a gap here undercounts metrics, it does not risk funds). The consequence is that a newly deployed relayer indexes nothing that happened before it booted.
-
-If vault activity predates the deployment and should appear in the metrics, rewind once after the service is healthy. `insertVaultEvent` is idempotent, with a UNIQUE constraint across tx hash, depositor, kind and amount, so a re-scan cannot double count:
-
-```bash
-# The oldest ledger you want indexed, from the vault's transaction history on a
-# Stellar explorer. cursorForLedger builds the cursor: an RPC events cursor is
-# a 19-digit zero-padded TOID plus a 10-digit index, not "<ledger>-<index>",
-# and a hand-written one is rejected by the RPC in a way that stalls the
-# watcher silently. `writeCursor` refuses a malformed cursor rather than
-# storing it, so a mistake here fails at the command instead of at the next
-# poll.
-bun -e 'import {writeCursor} from "./src/vault-watcher/cursor-store.js"; import {cursorForLedger} from "./src/rpc-cursor.js"; writeCursor(cursorForLedger(<ledger>))'
-```
-
-Events arrive over several poll cycles rather than all at once: the RPC bounds
-the ledger span it will scan per call, so the poller walks forward in batches,
-persisting the cursor after each. Watch the count climb rather than expecting
-the final number on the first check.
-
-Do this while the events are still inside RPC's retention window. After that, only a deep-history source such as Hubble can recover them.
 
 Confirm the running service is the target you think it is:
 
@@ -210,11 +178,11 @@ When mainnet goes live, `NEXT_PUBLIC_APP_URL` moves to `https://app.writz.xyz`.
 
 ---
 
-## Provisioning `app.writz.xyz` (mainnet, Earn only)
+## Provisioning `app.writz.xyz` (mainnet)
 
-Mainnet serves Earn alone (#122). Lending is a property of the target, not a variable: on `mainnet`, `lendingEnabled()` is false in both apps, so
+Mainnet is not deployed, and lending stays off there until the audit. Lending is a property of the target, not a variable: on `mainnet`, `lendingEnabled()` is false in both apps, so
 
-- the app's `proxy.ts` answers 404 on `/borrow`, `/loans`, `/lend`, `/help/reclaim` and `/dev`, and sends `/` to `/earn`;
+- the app's `proxy.ts` answers 404 on `/borrow`, `/loans`, `/lend`, `/help/reclaim` and `/dev`, and sends `/` to `/protocol`;
 - the relayer mounts none of the lending routes (`/spv-proof`, `/deposit-status`, `/timeline`, `/lend-events`, `/faucet`, `/cctp`) and starts neither the header sync, the repay watcher nor the event archive;
 - both refuse to start with any lending setting or signing key present, so the mainnet services hold no Bitcoin or admin key at all.
 
@@ -231,12 +199,9 @@ NEXT_PUBLIC_NETWORK_PASSPHRASE=Public Global Stellar Network ; September 2015
 NEXT_PUBLIC_SOROBAN_RPC_URL=<a mainnet Soroban RPC provider; SDF runs no public one>
 NEXT_PUBLIC_HORIZON_URL=https://horizon.stellar.org
 NEXT_PUBLIC_RELAYER_URL=https://api.app.writz.xyz
-NEXT_PUBLIC_EARN_ASSET_CODE=USDC
-NEXT_PUBLIC_EARN_ASSET_ISSUER=GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN
-NEXT_PUBLIC_EARN_VAULT_ID=CDODNWQY54F4WS7AZ5Z3AAIWRLKBFUMXHNOFEM4H3UNCTMFK4RF2A6GU
 ```
 
-No lending contract ids, no `NEXT_PUBLIC_POLLAR_API_KEY` (the build refuses it: Pollar holds the key of the wallets it creates), no `NEXT_PUBLIC_PROTOCOL_BTC_PUBKEY`, no `PROTOCOL_SIGNING_KEY` or `KMS_KEY_ID`, no `NEXT_PUBLIC_EARN_FAUCET_URL`. The vault and asset come from [`defindex-vault-mainnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/defindex-vault-mainnet.md).
+No lending contract ids, no `NEXT_PUBLIC_POLLAR_API_KEY` (the build refuses it: Pollar holds the key of the wallets it creates), no `NEXT_PUBLIC_PROTOCOL_BTC_PUBKEY`, no `PROTOCOL_SIGNING_KEY` or `KMS_KEY_ID`.
 
 ### Relayer (Railway, new service)
 
@@ -248,8 +213,6 @@ BITCOIN_NETWORK=mainnet
 STELLAR_NETWORK_PASSPHRASE=Public Global Stellar Network ; September 2015
 STELLAR_RPC_URL=<a mainnet Soroban RPC provider>
 CORS_ORIGIN=https://app.writz.xyz
-DEFINDEX_VAULT_ID=CDODNWQY54F4WS7AZ5Z3AAIWRLKBFUMXHNOFEM4H3UNCTMFK4RF2A6GU
-DEFINDEX_API_KEY=<the mainnet-only key; never the testnet one>
 ```
 
 No `FAUCET_SIGNET_WIF` and no `POLLAR_SECRET_KEY`: the Signet faucet does not exist on mainnet, and the relayer refuses to boot with either set.
@@ -268,9 +231,5 @@ Then point the landing at it: `NEXT_PUBLIC_APP_URL=https://app.writz.xyz` on the
 ```bash
 curl -s https://api.app.writz.xyz/health      # "target":"mainnet","lending":false
 curl -s -o /dev/null -w '%{http_code}\n' https://app.writz.xyz/borrow/new   # 404
-curl -sI https://app.writz.xyz/ | grep -i location                         # /earn
+curl -sI https://app.writz.xyz/ | grep -i location                         # /protocol
 ```
-
-### Metrics history
-
-The vault was deployed on 2026-10-01. A new relayer indexes vault events from its first poll, and Soroban RPC keeps events for days, not weeks, so the seed deposit and anything else older than the RPC window cannot be backfilled from RPC. Rewind the cursor (above) to the oldest ledger RPC still serves; anything earlier needs a deep-history source such as Hubble.

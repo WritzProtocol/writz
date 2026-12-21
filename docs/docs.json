@@ -231,6 +231,10 @@
       "destination": "/roadmap/vision"
     },
     {
+      "source": "/products/earn",
+      "destination": "/products/writz-lend"
+    },
+    {
       "source": "/products/zk-proof-of-reserve",
       "destination": "/roadmap/vision"
     },

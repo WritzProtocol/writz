@@ -42,8 +42,6 @@ const TX_LABEL: Record<PendingTx["kind"], string> = {
   repay: "Repay",
   supply: "Supply to the pool",
   withdraw: "Withdraw from the pool",
-  earn_deposit: "Deposit to Earn",
-  earn_withdraw: "Withdraw from Earn",
 };
 
 const loanName = (index: number | undefined) => (index === undefined ? null : `Loan ${index + 1}`);

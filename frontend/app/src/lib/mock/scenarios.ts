@@ -24,7 +24,6 @@ import {
 import { borrowRateBp } from "@/lib/contracts/writzLend";
 import type {
   MockArea,
-  MockEarn,
   MockLend,
   MockLoanPage,
   MockOnboarding,
@@ -44,9 +43,8 @@ import type {
  *   O1-O9     guided first loan        /  (social sign-in with a Signet test key)
  *   B1-B37    deposit journey          /borrow/new
  *   L1-L28    loan detail              /loans/1
- *   E1-E11    earn                     /earn
  *   N1-N21    lend                     /lend
- *   P1-P5     protocol                 /protocol
+ *   P1-P2     protocol                 /protocol
  *   R1-R4     reclaim help             /help/reclaim
  *   tx.<id>   transaction lifecycle    draft, preparing, awaiting_signature, signature_cancelled,
  *                                      submitted, confirming, confirmed, timed_out, failed, needs_attention
@@ -59,7 +57,6 @@ const AREAS: Record<string, MockArea> = {
   O: "onboarding",
   B: "deposit",
   L: "loan",
-  E: "earn",
   N: "lend",
   P: "protocol",
   R: "help",
@@ -93,17 +90,6 @@ const loanPage = (over: Partial<MockLoanPage> = {}): MockLoanPage => ({
 const loanWorld = (position: MockPosition, over: Partial<MockWorld> = {}, page: Partial<MockLoanPage> = {}) =>
   baseWorld({ route: "/loans/1", positions: [position], loan: loanPage(page), ...over });
 
-const earnState = (over: Partial<MockEarn> = {}): MockEarn => ({
-  apy: ok(0.0731),
-  trustline: ok(true),
-  walletStroops: ok(usdc(1240.5)),
-  vaultStroops: ok(usdc(1003.412)),
-  earnedStroops: ok(usdc(3.412)),
-  ...over,
-});
-const earn = (over: Partial<MockEarn> = {}, world: Partial<MockWorld> = {}) =>
-  baseWorld({ route: "/earn", wallets: STELLAR_ONLY, earn: earnState(over), ...world });
-
 /** A lend pool with `borrowed` of `supplied` lent out, at the rate the contract would charge. */
 const lendPool = (supplied: bigint, borrowed: bigint) => ({
   totalSupplied: supplied,
@@ -125,8 +111,6 @@ const lend = (over: Partial<MockLend> = {}, world: Partial<MockWorld> = {}) =>
 
 const protocolState = (over: Partial<MockProtocol> = {}): MockProtocol => ({
   pool: ok(POOL),
-  vault: ok({ totalStroops: usdc(48_210), depositors: 37, apy: 0.0731 }),
-  cohortDays: 45,
   ...over,
 });
 const protocol = (over: Partial<MockProtocol> = {}) =>
@@ -181,10 +165,10 @@ const HOME: Scenario[] = [
   ),
   define("H16", "Reclaim available", (now) => home({ positions: [loans.reclaimable(1, now)] })),
   define("H17", "Lender only", () =>
-    home({ wallets: STELLAR_ONLY, earn: earnState(), lend: lendState() }),
+    home({ wallets: STELLAR_ONLY, lend: lendState() }),
   ),
-  define("H18", "Loans and vault or pool supply", (now) =>
-    home({ positions: [loans.healthy(1, now)], earn: earnState(), lend: lendState() }),
+  define("H18", "Loans and pool supply", (now) =>
+    home({ positions: [loans.healthy(1, now)], lend: lendState() }),
   ),
   define("H19", "Loan status checking", (now) => home({ positions: [loans.checking(1, now)] })),
   define("H20", "Read failure", (now) =>
@@ -390,24 +374,6 @@ const LOAN: Scenario[] = [
   ),
 ];
 
-const EARN: Scenario[] = [
-  define("E1", "Disconnected", () =>
-    earn({ trustline: loading(), walletStroops: loading(), vaultStroops: loading(), earnedStroops: loading() }, { wallets: NO_WALLETS }),
-  ),
-  define("E2", "Checking balance", () => earn({ vaultStroops: loading(), earnedStroops: loading() })),
-  define("E3", "No Blend USDC trustline", () => earn({ trustline: ok(false), walletStroops: ok(0n), vaultStroops: ok(0n), earnedStroops: ok(0n) })),
-  define("E4", "Trustline, 0 balance", () => earn({ walletStroops: ok(0n), vaultStroops: ok(0n), earnedStroops: ok(0n) })),
-  define("E5", "Wallet balance, nothing in vault", () => earn({ vaultStroops: ok(0n), earnedStroops: ok(0n) })),
-  define("E6", "Has vault balance", () => earn()),
-  define("E7", "Deposit or withdraw in flight", () => earn({}, { flow: flow("earn_deposit", "submitted") })),
-  define("E8", "Done", () => earn({}, { flow: flow("earn_deposit", "confirmed") })),
-  define("E9", "Read failure", (now) =>
-    earn({ vaultStroops: failed(usdc(1003.412), now - 5 * 60_000), earnedStroops: failed(usdc(3.412), now - 5 * 60_000) }),
-  ),
-  define("E10", "Strategy paused", () => earn({ strategyPaused: true })),
-  define("E11", "Unfunded or wrong network", () => earn({}, { wallets: unfunded })),
-];
-
 const LEND: Scenario[] = [
   define("N1", "Disconnected", () =>
     lend({ trustline: loading(), walletUsdcStroops: loading(), suppliedStroops: loading() }, { wallets: NO_WALLETS }),
@@ -442,10 +408,7 @@ const LEND: Scenario[] = [
 
 const PROTOCOL: Scenario[] = [
   define("P1", "Loaded", () => protocol()),
-  define("P2", "Partial read failure", () => protocol({ vault: failed() })),
-  define("P3", "All reads failed", () => protocol({ pool: failed(), vault: failed() })),
-  define("P4", "No vault deposits", () => protocol({ vault: ok({ totalStroops: 0n, depositors: 0, apy: 0.0731 }) })),
-  define("P5", "Cohort under 30 days", () => protocol({ cohortDays: 12 })),
+  define("P2", "Read failure", () => protocol({ pool: failed() })),
 ];
 
 const HELP: Scenario[] = [
@@ -513,7 +476,6 @@ export const SCENARIOS: readonly Scenario[] = [
   ...ONBOARDING,
   ...DEPOSIT,
   ...LOAN,
-  ...EARN,
   ...LEND,
   ...PROTOCOL,
   ...HELP,

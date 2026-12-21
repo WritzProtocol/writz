@@ -5,7 +5,7 @@ import { routeFor } from "@/config/routes";
 // Inlined at build time, like every NEXT_PUBLIC_* read.
 const LENDING = lendingEnabled(resolveDeployTarget(process.env.NEXT_PUBLIC_WRITZ_ENV));
 
-/** Closes the lending surface on an Earn-only deploy (mainnet, #122). */
+/** Closes the lending surface on a deploy without lending (mainnet, until the audit). */
 export function proxy(request: NextRequest) {
   const decision = routeFor(request.nextUrl.pathname, LENDING);
   if (decision.kind === "redirect") return NextResponse.redirect(new URL(decision.to, request.url));

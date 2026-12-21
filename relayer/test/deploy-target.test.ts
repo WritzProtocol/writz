@@ -15,7 +15,6 @@ const validTestnet: RawTargetEnv = {
   networkPassphrase: TESTNET_PASSPHRASE,
   stellarRpcUrl: 'https://soroban-testnet.stellar.org',
   corsOrigin: 'https://testnet.writz.xyz',
-  defindexVaultId: 'CVAULTTESTNET',
 };
 
 /** A mainnet relayer with nothing wrong with it. */
@@ -25,7 +24,6 @@ const validMainnet: RawTargetEnv = {
   networkPassphrase: MAINNET_PASSPHRASE,
   stellarRpcUrl: 'https://mainnet.sorobanrpc.com',
   corsOrigin: 'https://app.writz.xyz',
-  defindexVaultId: 'CVAULTMAINNET',
 };
 
 describe('resolveDeployTarget', () => {
@@ -57,7 +55,6 @@ describe('findTargetConflicts - local', () => {
         target: 'local',
         bitcoinNetwork: 'mainnet',
         networkPassphrase: MAINNET_PASSPHRASE,
-        defindexVaultId: '',
         corsOrigin: '*',
       }),
     ).toEqual([]);
@@ -86,12 +83,6 @@ describe('findTargetConflicts - testnet', () => {
     });
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/STELLAR_NETWORK_PASSPHRASE/);
-  });
-
-  test('requires its own vault id - the point of scoping config per target', () => {
-    const problems = findTargetConflicts({ ...validTestnet, defindexVaultId: '' });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toMatch(/DEFINDEX_VAULT_ID/);
   });
 
   test('does not impose the mainnet-only custody and CORS rules', () => {
@@ -129,7 +120,7 @@ describe('findTargetConflicts - mainnet', () => {
     ).toMatch(/test network/);
   });
 
-  test('holds no Bitcoin signing key at all: Earn-only refuses both KMS and the WIF fallback', () => {
+  test('holds no Bitcoin signing key at all: refuses both KMS and the WIF fallback', () => {
     expect(findTargetConflicts({ ...validMainnet, kmsKeyId: 'alias/writz-protocol-key' })[0]).toMatch(/KMS_KEY_ID/);
     expect(
       findTargetConflicts({ ...validMainnet, protocolSigningKeyWif: 'cVj...' })[0],

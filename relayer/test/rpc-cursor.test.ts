@@ -37,7 +37,7 @@ describe("isValidCursor", () => {
   it("rejects the shapes a person writes by hand", () => {
     // Every one of these is what someone reaches for when told to "rewind the
     // cursor to ledger N". The first is the one that actually stalled the
-    // vault watcher in production.
+    // event watcher in production.
     for (const bad of [
       "4575790-0",
       "4575790",

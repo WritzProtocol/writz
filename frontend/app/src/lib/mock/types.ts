@@ -71,7 +71,7 @@ export type TxLifecycleId =
   | "failed"
   | "needs_attention";
 
-export type FlowKind = "deposit" | "borrow" | "repay" | "release" | "supply" | "withdraw" | "earn_deposit" | "earn_withdraw";
+export type FlowKind = "deposit" | "borrow" | "repay" | "release" | "supply" | "withdraw";
 
 export interface MockFlow {
   kind: FlowKind;
@@ -109,15 +109,6 @@ export interface MockLoanPage {
   timeline?: TimelineEvent[];
 }
 
-export interface MockEarn {
-  apy: Reading<number>;
-  trustline: Reading<boolean>;
-  walletStroops: Reading<bigint>;
-  vaultStroops: Reading<bigint>;
-  earnedStroops: Reading<bigint>;
-  strategyPaused?: boolean;
-}
-
 export interface MockLend {
   trustline: Reading<boolean>;
   walletUsdcStroops: Reading<bigint>;
@@ -128,9 +119,6 @@ export interface MockLend {
 
 export interface MockProtocol {
   pool: Reading<{ totalSupplied: bigint; totalBorrowed: bigint; available: bigint }>;
-  vault: Reading<{ totalStroops: bigint; depositors: number; apy: number }>;
-  /** Days since the first cohort; under 30 shows a partial bar. */
-  cohortDays: number;
 }
 
 export interface MockReclaim {
@@ -157,13 +145,12 @@ export interface MockWorld {
   flow?: MockFlow;
   deposit?: MockDeposit;
   loan?: MockLoanPage;
-  earn?: MockEarn;
   lend?: MockLend;
   protocol?: MockProtocol;
   reclaim?: MockReclaim;
 }
 
-export type MockArea = "global" | "home" | "onboarding" | "deposit" | "loan" | "earn" | "lend" | "protocol" | "help" | "tx" | "status";
+export type MockArea = "global" | "home" | "onboarding" | "deposit" | "loan" | "lend" | "protocol" | "help" | "tx" | "status";
 
 export interface Scenario {
   id: string;

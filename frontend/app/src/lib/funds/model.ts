@@ -1,6 +1,6 @@
 import { parseUsdcAmount } from "@/lib/loan/model";
 
-/** Money going into the vault or pool, or coming back out. */
+/** Money going into the pool, or coming back out. */
 export type FundsSide = "in" | "out";
 
 export interface Withdrawable {

@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { EarnView } from "@/components/earn/EarnView";
-import { useMockEarn } from "@/components/earn/useMockEarn";
+import { LendView } from "@/components/lend/LendView";
+import { useMockLend } from "@/components/lend/useMockLend";
 import { getScenario } from "@/lib/mock/scenarios";
 import type { MockWorld } from "@/lib/mock/types";
 import { ReviewsContext } from "@/lib/wallet/reviewsContext";
@@ -12,15 +12,15 @@ import { SigningReviews, type ReviewMode, type ReviewRequest } from "@/lib/walle
 import * as ui from "@/components/ui/styles";
 import * as dv from "../styles";
 
-/** What the check shows for a Pollar deposit into Earn, in each of its three states. */
+/** What the check shows for a Pollar supply to the Lend pool, in each of its three states. */
 const REQUESTS: Record<ReviewMode, { title: string; request: ReviewRequest }> = {
   mismatch: {
     title: "Stopped: not what was asked",
     request: {
       mode: "mismatch",
-      asked: "Deposit 10.00 USDC into the Earn vault",
-      actual: ["Send 500.00 USDC (Blend) to GDQP…4W37"],
-      detail: "wrong_contract: calls a contract other than the Earn vault",
+      asked: "Supply 10.00 USDC to the lending pool",
+      actual: ["Send 500.00 USDC to GDQP…4W37"],
+      detail: "wrong_contract: calls a contract other than the lending pool",
       limit: null,
       walletName: "Pollar",
     },
@@ -40,8 +40,8 @@ const REQUESTS: Record<ReviewMode, { title: string; request: ReviewRequest }> = 
     title: "Large amount: confirm",
     request: {
       mode: "large",
-      asked: "Deposit 25,000.00 USDC into the Earn vault",
-      actual: ["Deposit into the Earn vault"],
+      asked: "Supply 25,000.00 USDC to the lending pool",
+      actual: ["Supply 25,000.00 USDC to the lending pool"],
       detail: null,
       limit: 10_000_0000000n,
       walletName: "Pollar",
@@ -51,13 +51,13 @@ const REQUESTS: Record<ReviewMode, { title: string; request: ReviewRequest }> = 
 
 const MODES: ReviewMode[] = ["mismatch", "unknown", "large"];
 
-function earnWorld(): MockWorld {
-  const world = getScenario("E6")!.build(Date.now());
-  return { ...world, flow: { kind: "earn_deposit", lifecycle: "awaiting_signature", state: { phase: "awaiting_signature", wallet: "stellar" } } } as MockWorld;
+function lendWorld(): MockWorld {
+  const world = getScenario("N7")!.build(Date.now());
+  return { ...world, flow: { kind: "supply", lifecycle: "awaiting_signature", state: { phase: "awaiting_signature", wallet: "stellar" } } } as MockWorld;
 }
 
 function Preview({ mode }: { mode: ReviewMode }) {
-  const [world] = useState(earnWorld);
+  const [world] = useState(lendWorld);
   const [reviews] = useState(() => {
     const r = new SigningReviews();
     void r.request(REQUESTS[mode].request).then(() => {
@@ -66,10 +66,10 @@ function Preview({ mode }: { mode: ReviewMode }) {
     });
     return r;
   });
-  const m = useMockEarn(world);
+  const m = useMockLend(world);
   return (
     <ReviewsContext.Provider value={reviews}>
-      <EarnView m={{ ...m, funds: m.funds ? { ...m.funds, walletName: "Pollar" } : null }} />
+      <LendView m={{ ...m, funds: m.funds ? { ...m.funds, walletName: "Pollar" } : null }} />
     </ReviewsContext.Provider>
   );
 }

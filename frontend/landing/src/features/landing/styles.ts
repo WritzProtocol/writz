@@ -180,10 +180,10 @@ export const assureTick = cx(tick, "mt-2");
 export const products = "mt-40 max-md:mt-28";
 export const productsHeading = cx(BIG_H2, "mb-12");
 export const tiles = "grid grid-cols-[minmax(0,8fr)_minmax(0,4fr)] max-[1101px]:grid-cols-[minmax(0,1fr)] gap-[10px]";
-export function tile(earn: boolean): string {
+export function tile(lend: boolean): string {
   return cx(
     "flex flex-col p-12 max-md:pt-16 max-md:px-4 max-md:pb-8 [clip-path:polygon(40px_0,100%_0,100%_100%,0_100%,0_139.5px)] max-md:[clip-path:polygon(24px_0,100%_0,100%_100%,0_100%,0_83.7px)] scroll-mt-24 [&_h3]:text-[length:clamp(25px,2.4vw,34px)] [&_h3]:tracking-[-0.022em] [&_h3]:leading-[1.12]",
-    earn ? "bg-deep" : "bg-surface",
+    lend ? "bg-deep" : "bg-surface",
   );
 }
 export const tileText = "max-w-[44ch] mt-3";

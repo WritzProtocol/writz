@@ -13,7 +13,7 @@
  * complaint is `startLedger must be within the ledger range`, which sends
  * whoever reads it to look at ledger ranges rather than at the cursor.
  *
- * That is not hypothetical: it happened while backfilling the vault watcher,
+ * That is not hypothetical: it happened while backfilling an event watcher,
  * from a hand-written `4575790-0`.
  */
 

@@ -8,7 +8,7 @@ interface Figures {
   tiles: [string, string, string?][];
 }
 
-/** A funds page (Lend, Earn) at its loaded layout, with or without a connected wallet, until the client knows the wallet. */
+/** A funds page (Lend) at its loaded layout, with or without a connected wallet, until the client knows the wallet. */
 export function FundsSkeleton({
   title,
   lede,

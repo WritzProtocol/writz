@@ -1,5 +1,5 @@
 /**
- * Which requests an Earn-only deploy (mainnet, #122) must not serve.
+ * Which requests a deploy without lending (mainnet, until the audit) must not serve.
  *
  * Pure so it is testable; `src/proxy.ts` applies it before any route renders.
  * Hiding links is not enough on a deploy holding real funds: a lending page
@@ -14,8 +14,8 @@ export type RouteDecision = { kind: "next" } | { kind: "redirect"; to: string } 
 
 export function routeFor(pathname: string, lending: boolean): RouteDecision {
   if (lending) return { kind: "next" };
-  // Home is the loans dashboard; on an Earn-only deploy Earn is home.
-  if (pathname === "/") return { kind: "redirect", to: "/earn" };
+  // Home is the loans dashboard; without lending the Protocol page is home.
+  if (pathname === "/") return { kind: "redirect", to: "/protocol" };
   if (LENDING_PATHS.some((base) => under(pathname, base))) return { kind: "not-found" };
   return { kind: "next" };
 }

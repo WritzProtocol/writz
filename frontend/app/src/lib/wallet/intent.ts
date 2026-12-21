@@ -1,6 +1,6 @@
 import type { ClassicAsset } from "@/lib/flows/trustline";
 import { formatUsdc } from "@/lib/borrow/journey";
-import { fmtUsdc } from "@/lib/earn/amount";
+import { fmtUsdc } from "@/lib/usdc/amount";
 
 /**
  * What a signing call is for, declared by the flow that builds the
@@ -9,8 +9,6 @@ import { fmtUsdc } from "@/lib/earn/amount";
  * (`checkIntent` in `verifyIntent.ts`). Amounts are stroops (7 decimals).
  */
 export type SigningIntent =
-  | { kind: "earn.deposit"; amount: bigint }
-  | { kind: "earn.withdraw"; amount: bigint }
   | { kind: "trustline"; asset: ClassicAsset }
   | { kind: "writz-lend.deposit"; btcTxid: string }
   | { kind: "writz-lend.borrow"; txid: string; amount: bigint }
@@ -46,8 +44,6 @@ export function usdcText(stroops: bigint): string {
 /** The USDC this intent moves, for the large-amount confirmation; null when it moves none. */
 export function intentUsdc(intent: SigningIntent): bigint | null {
   switch (intent.kind) {
-    case "earn.deposit":
-    case "earn.withdraw":
     case "writz-lend.borrow":
     case "writz-lend.repay":
     case "writz-lend.supply":
@@ -68,13 +64,9 @@ export function intentUsdc(intent: SigningIntent): bigint | null {
 /** A short name for a token contract, from `names`, or its shortened id. */
 export type TokenName = (contractId: string) => string;
 
-/** The request in plain words, outcome first: "Deposit 10.00 USDC into the Earn vault". */
+/** The request in plain words, outcome first: "Borrow 200.00 USDC against your loan". */
 export function describeIntent(intent: SigningIntent, tokenName: TokenName): string {
   switch (intent.kind) {
-    case "earn.deposit":
-      return `Deposit ${usdcText(intent.amount)} USDC into the Earn vault`;
-    case "earn.withdraw":
-      return `Withdraw ${usdcText(intent.amount)} USDC from the Earn vault`;
     case "trustline":
       return `Add ${intent.asset.code} to your wallet`;
     case "writz-lend.deposit":

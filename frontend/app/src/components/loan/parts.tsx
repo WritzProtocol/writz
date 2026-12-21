@@ -445,7 +445,7 @@ export function AmountField({
   hint: ReactNode;
   disabled?: boolean;
   unit?: string;
-  /** The panel it sits in: the loan's action panel drops the figure to 20px on phones; Earn and Lend use a taller input and a larger hint. */
+  /** The panel it sits in: the loan's action panel drops the figure to 20px on phones; Lend uses a taller input and a larger hint. */
   variant?: "loan" | "funds";
 }) {
   return (

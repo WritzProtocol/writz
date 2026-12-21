@@ -85,9 +85,7 @@ const STATUS = [
 
 const PROOF = [
   { name: "Source code", note: "Every contract and app, Apache 2.0.", where: "GitHub", href: GITHUB_URL, mono: false },
-  ...ledger
-    .filter((c) => c.name !== "Earn vault")
-    .map((c) => ({ name: c.name, note: `${c.role}.`, where: "Stellar Expert", href: explorerUrl(c.address), mono: true })),
+  ...ledger.map((c) => ({ name: c.name, note: `${c.role}.`, where: "Stellar Expert", href: explorerUrl(c.address), mono: true })),
   { name: "Whitepaper", note: "Version 1.0, archived on Zenodo with a DOI.", where: "Whitepaper", href: "/whitepaper", mono: false },
   { name: "Documentation", note: "How it works, including the security model.", where: "Docs", href: DOCS_URL, mono: false },
 ];

@@ -8,7 +8,6 @@ import { formatBtc, formatUsd, formatUsdc, maxBorrowStroops, parseBtcAmount, tim
 import { btcTxUrl } from "@/lib/explorer";
 import type { HomeLoan, Urgent } from "@/lib/home/model";
 import { BTC_FAUCETS } from "@/lib/links";
-import { VAULT_NAME } from "@/components/shell/nav";
 import { setDraftAmount } from "@/lib/borrow/draft";
 import { blockDate, healthOf, liquidationPriceFor, loanHref, repayToSafeStroops, type Read } from "@/lib/loan/model";
 import { networkName } from "@/lib/wallet/precheck";
@@ -17,7 +16,6 @@ import { ConfirmationSlots, ExternalLink, Notice } from "@/components/ui";
 import { HealthMeter, HealthText, StatusBadge } from "@/components/loan/parts";
 import { useEntrance, type EntranceProps } from "@/components/ui/entrance";
 import { SkBtn, T } from "@/components/ui/skeleton";
-import type { EarnSummary } from "./data";
 import * as ui from "@/components/ui/styles";
 import * as hm from "@/components/home/styles";
 import * as ln from "@/components/loan/styles";
@@ -597,32 +595,7 @@ export function HowALoanWorks({ enter }: { enter: (className?: string) => Entran
   );
 }
 
-// ── Earn and Lend ────────────────────────────────────────────────────────
-
-export function EarnCard({ earn }: { earn: EarnSummary }) {
-  const open = useEntrance("earn", "open");
-  return (
-    <section {...open(ui.cx(hm.card, "cut-sm"))} aria-labelledby="earn-title">
-      <h2 id="earn-title" className={ui.label}>
-        {VAULT_NAME}
-      </h2>
-      <p className={ui.cx(hm.big, "mono")}>
-        {formatUsdc(earn.balanceStroops)} <span>USDC</span>
-      </p>
-      {earn.earnedStroops !== null ? <p className={ui.hint}>Earned so far: {formatUsdc(earn.earnedStroops)} USDC (Blend).</p> : null}
-      {earn.apy !== null ? (
-        <p className={ui.hint}>
-          {(earn.apy * 100).toFixed(2)}% APY from Blend lending, via DeFindex.
-        </p>
-      ) : null}
-      <div className={ui.actions}>
-        <Link href="/earn" className={ui.btn("line", "sm")}>
-          Open the vault
-        </Link>
-      </div>
-    </section>
-  );
-}
+// ── Lend ─────────────────────────────────────────────────────────────────
 
 export function LendCard({ supplied }: { supplied: bigint }) {
   const open = useEntrance("lend", "open");

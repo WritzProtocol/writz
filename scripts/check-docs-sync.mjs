@@ -106,27 +106,8 @@ const canonicalCounts = new Set([
 const ADDRESS_RE = /\bC[A-Z2-7]{55}\b/g;
 const COUNT_RE = /\b(\d+)(?:\s*\/\s*\d+)?\s+(?:unit\s+|integration\s+)?tests?\b/gi;
 
-// The defindex-vault-*.md records are third-party (DeFindex factory / Blend
-// strategy / Circle USDC) deployments, not Writz-authored contracts - their
-// addresses live outside testnet.md's source-of-truth model, so they're
-// expected to be "unknown" to it.
-const defindexVaultMdPath = path.join(repoRoot, "contracts/deployments/defindex-vault-testnet.md");
-const defindexVaultMainnetMdPath = path.join(repoRoot, "contracts/deployments/defindex-vault-mainnet.md");
-
-// Docs that cite a vault (docs/products/earn.md) are checked against these
-// records, so a redeployed vault flags them as stale like any other address.
-for (const record of [defindexVaultMdPath, defindexVaultMainnetMdPath]) {
-  for (const address of readFileSync(record, "utf8").match(/\bC[A-Z2-7]{55}\b/g) ?? []) {
-    knownAddresses.add(address);
-  }
-}
-
 const skipForCounts = new Set([testnetMdPath]); // deployment log has no test-count claims to check
-const skipForAddresses = new Set([
-  testnetMdPath,
-  defindexVaultMdPath,
-  defindexVaultMainnetMdPath,
-]); // testnetMd IS the source of truth; these others record external addresses
+const skipForAddresses = new Set([testnetMdPath]); // testnetMd IS the source of truth
 
 // docs/superpowers/plans/ holds point-in-time implementation plans, not
 // living documentation - they legitimately cite external addresses (or

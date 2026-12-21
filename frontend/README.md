@@ -4,7 +4,7 @@ Two independent Next.js apps, each its own Vercel project:
 
 - `landing/` serves writz.xyz: the marketing site, the brand page and the
   whitepaper.
-- `app/` is the dApp (Borrow, Earn, Lend and the Protocol page). It is
+- `app/` is the dApp (Borrow, Lend and the Protocol page). It is
   deployed once per network: testnet.writz.xyz today, app.writz.xyz when
   mainnet ships.
 
