@@ -10,6 +10,7 @@ import { config } from "@/config";
 import { GITHUB_ISSUES_URL } from "@/lib/links";
 import { errorMessage, walletLabel } from "@/lib/wallet/rejection";
 import { networkName, WrongNetworkError } from "@/lib/wallet/precheck";
+import { PositionAlreadyExistsError } from "@/lib/flow/pendingDeposit";
 import { resolveContractError, type ContractFailure, type ContractName } from "./contract";
 
 export type ErrorFlow =
@@ -408,11 +409,21 @@ const RULES: Rule[] = [
   {
     match: /^PositionAlreadyExists$/,
     contract: "writz-lend",
-    build: () => ({
-      headline: "This Bitcoin transaction is already recorded as a deposit.",
-      safety: "Your BTC is safe in its lock.",
-      action: "Select Find my loans to load it.",
-    }),
+    // Positions are keyed by txid: a second depositor paid by the same
+    // Bitcoin transaction has no position to find.
+    build: (_ctx, _s, error) =>
+      error instanceof PositionAlreadyExistsError && error.depositor !== error.wallet
+        ? {
+            headline: "This Bitcoin transaction already backs another wallet's deposit.",
+            safety: "Your BTC stays in its lock, and your key alone can spend it after its lock date.",
+            action: "Reclaim it after that date, then deposit again in a Bitcoin transaction of its own.",
+            report: "always",
+          }
+        : {
+            headline: "This Bitcoin transaction is already recorded as a deposit.",
+            safety: "Your BTC is safe in its lock.",
+            action: "Select Find my loans to load it.",
+          },
   },
   {
     match: /^InvalidKeyProof$/,

@@ -63,6 +63,25 @@ export interface DepositChainView {
   stellarTx: "SUCCESS" | "FAILED" | "NOT_FOUND" | null;
 }
 
+/**
+ * `deposit()` found a position for this txid already. Carries who holds it,
+ * since positions are keyed by txid and a second depositor paid by the same
+ * Bitcoin transaction can't open one.
+ */
+export class PositionAlreadyExistsError extends Error {
+  constructor(
+    /** The position's depositor on `writz-lend`. */
+    readonly depositor: string,
+    /** The Stellar wallet that tried to deposit. */
+    readonly wallet: string,
+    /** The raw failure, kept for "Technical details". */
+    message = "PositionAlreadyExists",
+  ) {
+    super(message);
+    this.name = "PositionAlreadyExistsError";
+  }
+}
+
 export type ResumeAction =
   | { action: "locate_output" }
   | { action: "wait_confirmations" }
