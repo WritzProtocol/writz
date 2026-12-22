@@ -111,7 +111,8 @@ fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError
 // height minus 287. Reserve first, then every lender's balance through supply_index.
 fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>;
 // The payer signs: brings USDC into an impaired pool, unabsorbed loss first, then every lender
-// back towards its value before the loss. Takes at most get_recovery_need(); returns what it used.
+// back to its value before the loss. All or nothing: amount below get_recovery_need() fails with
+// #88 CoverBelowNeed. Pulls amount, refunds amount - used in the same call, returns used.
 fn cover_loss(from: Address, amount: i128) -> Result<i128, WritzLendError>;
 fn get_recovery_need() -> Result<i128, WritzLendError>;  // USDC stroops; 0 when the pool is not impaired
 ```

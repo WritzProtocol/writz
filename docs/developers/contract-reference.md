@@ -273,13 +273,15 @@ pub fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>
 
 ### `cover_loss`
 
-Brings USDC from `from` into an impaired pool to repair a loss, and returns the USDC it used. Permissionless: `from` signs and pays, no other authorization is needed, and it works while the pool is paused. A cover is voluntary: nothing in the protocol commits anyone, Writz included, to cover a loss.
+Brings USDC from `from` into an impaired pool to repair a loss in full, and returns the USDC it used. Permissionless: `from` signs and pays, no other authorization is needed, and it works while the pool is paused. A cover is voluntary: nothing in the protocol commits anyone, Writz included, to cover a loss.
 
-The USDC pays `unabsorbed_loss` first, then raises `supply_index` for every lender at once, in proportion to their scaled balance, up to `recovery_index` and never above it. A cover can therefore restore each lender to at most the value they held just before the impairing loss, and lender assets rise by at most the USDC brought in, the index raise rounded down. Only what that needs (`get_recovery_need`) is taken from `from`; the rest of `amount` stays with them. The reserve and `total_borrowed` are not touched, and the covered USDC can be withdrawn at once.
+A cover pays the whole need or is refused: `amount` must be at least `get_recovery_need` when the call executes, otherwise it fails with `CoverBelowNeed` and no USDC moves. Payers who want to share a cover pool their funds first. The need pays `unabsorbed_loss` first, then raises `supply_index` for every lender at once, in proportion to their scaled balance, to `recovery_index` and never above it. A cover therefore restores each lender to at most the value they held just before the impairing loss, and lender assets rise by at most the USDC brought in, the index raise rounded down. It clears `recovery_index` and reopens the pool; a further cover is refused with `PoolNotImpaired`. The reserve and `total_borrowed` are not touched, and the covered USDC can be withdrawn at once.
 
-It is accepted only while the pool is impaired, when `supply_usdc` is refused, so every scaled unit that receives a cover was held when the loss was absorbed and a new supplier cannot capture it. A lender who withdraws during the impairment takes what is there and receives nothing from a later cover. A partial cover never reopens the pool; only paying the full need does. A cover of less than `get_recovery_need` pays the unabsorbed loss, then raises the index at most to just below one tenth of its starting value, takes only what that raise needs and leaves `recovery_index` in place, so a small payment cannot end a recovery that a full cover would complete. A cover of the full need restores the index to `recovery_index`, clears it and reopens the pool; a further cover is then refused with `PoolNotImpaired`. A pool that interest lifts back above one tenth also reopens, and its recovery ends there.
+The contract pulls exactly `amount`, the amount `from` signed for, and sends `amount - used` back in the same call. Interest only lowers the need, so an amount that met the need at simulation still meets it when the call lands ledgers later. The `loss_covered` event records `used` and `refunded`.
 
-Refused with `InvalidCoverAmount` (zero or negative amount), `PoolNotImpaired`, `NothingToCover` (impaired, but no lender holds a claim and nothing is unabsorbed, or a cover short of the full need when the index already stands just below one tenth) or `Overflow`. Emits `loss_covered`.
+It is accepted only while the pool is impaired, when `supply_usdc` is refused, so every scaled unit that receives a cover was held when the loss was absorbed and a new supplier cannot capture it. A lender who withdraws during the impairment takes what is there and receives nothing from a later cover. A pool that interest lifts back above one tenth reopens on its own; its recovery ends there and `recovery_index` is cleared at the next accrual. An impaired pool that every lender has left has no need to cover and stays closed to new supply and borrows.
+
+Refused with `InvalidCoverAmount` (zero or negative amount), `PoolNotImpaired`, `NothingToCover` (impaired, but the need is zero: no lender holds a claim and nothing is unabsorbed), `CoverBelowNeed` or `Overflow`. Emits `loss_covered`.
 
 ```rust
 pub fn cover_loss(from: Address, amount: i128) -> Result<i128, WritzLendError>
@@ -287,7 +289,7 @@ pub fn cover_loss(from: Address, amount: i128) -> Result<i128, WritzLendError>
 
 ### `get_recovery_need`
 
-The USDC, in stroops, a `cover_loss` would use now to repair the pool in full: any `unabsorbed_loss` plus what restores `supply_index` to `recovery_index`, rounded up, on the state projected to the current ledger. `0` when the pool is not impaired, or when no lender holds a claim and nothing is unabsorbed.
+The USDC, in stroops, a `cover_loss` would use now to repair the pool in full: any `unabsorbed_loss` plus what restores `supply_index` to `recovery_index`, rounded up, on the state projected to the current ledger. It is the least a `cover_loss` must offer. `0` when the pool is not impaired, or when no lender holds a claim and nothing is unabsorbed.
 
 ```rust
 pub fn get_recovery_need() -> Result<i128, WritzLendError>
@@ -558,7 +560,7 @@ Topic fields are in **bold**.
 | `RepayEvent` | `repay` | **txid**, usdc_amount |
 | `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid |
 | `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, impaired_after, recovery_index |
-| `LossCoveredEvent` | `loss_covered` | **from**, used, to_unabsorbed, to_lenders, supply_index_before, supply_index_after, recovery_index, unabsorbed_after, impaired_after |
+| `LossCoveredEvent` | `loss_covered` | **from**, used, refunded, to_unabsorbed, to_lenders, supply_index_before, supply_index_after, recovery_index, unabsorbed_after, impaired_after |
 | `SupplyEvent` | `supply` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
 | `WithdrawEvent` | `withdraw` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
 | `PausedSetEvent` | `paused_set` | **admin**, paused |
@@ -625,4 +627,5 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 84 | `PoolImpaired` | `supply_usdc` or `borrow` was refused because written-off debt has impaired the pool: the supply index is below one tenth of its starting value, or some loss exceeded what the reserve and the lenders could absorb. Repay, withdraw, liquidate, write-off and `cover_loss` keep working. |
 | 85 | `InvalidCoverAmount` | The `cover_loss` amount is zero or negative. |
 | 86 | `PoolNotImpaired` | `cover_loss` was refused because the pool is not impaired: it accepts new supply, so a cover could be shared with lenders who joined after the loss. |
-| 87 | `NothingToCover` | `cover_loss` was refused because it would use nothing: no lender holds a claim on the impaired pool and no loss is unabsorbed, or the amount is short of the full need and the index already stands just below one tenth, the most a partial cover can raise it to. |
+| 87 | `NothingToCover` | `cover_loss` was refused because the pool is impaired but its need is zero: no lender holds a claim on it and no loss is unabsorbed. |
+| 88 | `CoverBelowNeed` | `cover_loss` was refused because `amount` is less than the whole need (`get_recovery_need`). A cover pays the whole need or is refused; payers who want to share a cover pool their funds first. |

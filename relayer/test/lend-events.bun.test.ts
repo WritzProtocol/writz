@@ -197,6 +197,7 @@ describe("decodeLendEvent", () => {
       value: map({
         impaired_after: xdr.ScVal.scvBool(false),
         recovery_index: i128(1_000n),
+        refunded: i128(47n),
         supply_index_after: i128(1_000n),
         supply_index_before: i128(50n),
         to_lenders: i128(950n),
@@ -210,6 +211,7 @@ describe("decodeLendEvent", () => {
     expect(JSON.parse(row.data)).toEqual({
       impaired_after: false,
       recovery_index: "1000",
+      refunded: "47",
       supply_index_after: "1000",
       supply_index_before: "50",
       to_lenders: "950",

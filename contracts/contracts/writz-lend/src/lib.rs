@@ -815,28 +815,26 @@ impl WritzLendContract {
 
     // ── Recovery after a loss ─────────────────────────────────────────────────
 
-    /// Brings USDC from `from` into an impaired pool to repair a loss, and
-    /// returns how much it used. Permissionless: `from` signs and pays, no
-    /// other authorization is needed, and it works while the pool is paused.
-    /// A cover is voluntary; nothing in the protocol commits anyone to make
-    /// one.
+    /// Brings USDC from `from` into an impaired pool to repair a loss in
+    /// full, and returns how much it used. Permissionless: `from` signs and
+    /// pays, no other authorization is needed, and it works while the pool
+    /// is paused. A cover is voluntary; nothing in the protocol commits
+    /// anyone to make one.
     ///
-    /// The USDC pays `unabsorbed_loss` first, then raises `supply_index`
-    /// additively for every lender in proportion to their scaled balance,
-    /// never above `recovery_index`, the index just before the loss that
-    /// impaired the pool. So a cover can restore each lender to at most the
-    /// value they held before that loss, and lender assets rise by at most
-    /// the USDC brought in. Only what that needs is taken from `from`
-    /// (`get_recovery_need`); the rest of `amount` stays with them.
+    /// A cover pays the whole need or is refused: `amount` must be at least
+    /// `get_recovery_need` at execution, and payers who want to share a cover
+    /// pool their funds first. The need pays `unabsorbed_loss` first, then
+    /// restores `supply_index` for every lender at once, in proportion to
+    /// their scaled balance, to `recovery_index`, the index just before the
+    /// loss that impaired the pool, and never above it. So each lender is
+    /// restored to at most the value they held before that loss, and lender
+    /// assets rise by at most the USDC brought in. The cover clears
+    /// `recovery_index` and reopens the pool to supply and borrows.
     ///
-    /// A partial cover never reopens the pool; only paying the full need
-    /// does. A cover of less than `get_recovery_need` pays the unabsorbed
-    /// loss, then raises the index at most to just below one tenth of its
-    /// starting value, keeps the pool impaired and `recovery_index` in place,
-    /// and takes only what that raise needs. So a small payment cannot end a
-    /// recovery that a full cover would complete. A cover of the full need
-    /// restores the index to `recovery_index`, clears it, and reopens the
-    /// pool to supply and borrows.
+    /// The contract pulls exactly `amount`, the amount `from` signed for,
+    /// and sends back `amount - used` in the same call. Interest only lowers
+    /// the need, so an amount that covered the need at simulation still
+    /// covers it when the call lands ledgers later.
     ///
     /// Accepted only while the pool is impaired, when `supply_usdc` is
     /// refused: every scaled unit that receives the cover was held when the
@@ -847,10 +845,9 @@ impl WritzLendContract {
     /// Refused with:
     /// - `InvalidCoverAmount` when `amount` is zero or negative;
     /// - `PoolNotImpaired` while the pool accepts supply;
-    /// - `NothingToCover` when the pool is impaired but no lender holds a
-    ///   claim and no loss is unabsorbed, or when a cover short of the full
-    ///   need would use nothing because the index already stands just below
-    ///   one tenth;
+    /// - `NothingToCover` when the pool is impaired but its need is zero: no
+    ///   lender holds a claim and no loss is unabsorbed;
+    /// - `CoverBelowNeed` when `amount` is less than the need;
     /// - `Overflow` when the need does not fit in an `i128`.
     pub fn cover_loss(env: Env, from: Address, amount: i128) -> Result<i128, WritzLendError> {
         from.require_auth();
@@ -864,20 +861,22 @@ impl WritzLendContract {
         if !loss::is_impaired(&proto) {
             return Err(WritzLendError::PoolNotImpaired);
         }
-        let (need_unabsorbed, need_lenders) = loss::recovery_need(&proto)?;
-        if need_unabsorbed == 0 && need_lenders == 0 {
-            return Err(WritzLendError::NothingToCover);
-        }
 
         let split = loss::cover(&mut proto, amount)?;
         let used = split.used();
+        let refunded = amount - used;
         let token = token::Client::new(&env, &config.usdc_token);
-        token.transfer(&from, &env.current_contract_address(), &used);
+        let pool = env.current_contract_address();
+        token.transfer(&from, &pool, &amount);
+        if refunded > 0 {
+            token.transfer(&pool, &from, &refunded);
+        }
         set_protocol(&env, &proto);
 
         LossCoveredEvent {
             from,
             used,
+            refunded,
             to_unabsorbed: split.to_unabsorbed,
             to_lenders: split.to_lenders,
             supply_index_before: split.supply_index_before,
@@ -894,9 +893,9 @@ impl WritzLendContract {
     /// The USDC, in stroops, a `cover_loss` would use now to repair the pool
     /// in full: any `unabsorbed_loss` plus what restores `supply_index` to
     /// `recovery_index`, rounded up, on the state projected to the current
-    /// ledger. `0` when the pool is not impaired, or when no lender holds a
-    /// claim and nothing is unabsorbed. `Overflow` when the need does not
-    /// fit in an `i128`.
+    /// ledger, and the least a `cover_loss` must offer. `0` when the pool is
+    /// not impaired, or when no lender holds a claim and nothing is
+    /// unabsorbed. `Overflow` when the need does not fit in an `i128`.
     pub fn get_recovery_need(env: Env) -> Result<i128, WritzLendError> {
         let (to_unabsorbed, to_lenders) = loss::recovery_need(&projected(&env))?;
         to_unabsorbed.checked_add(to_lenders).ok_or(WritzLendError::Overflow)
@@ -1479,6 +1478,9 @@ fn accrue_global(env: &Env, proto: &mut ProtocolState) {
     proto.total_borrowed = total_borrowed;
     proto.reserve_usdc = reserve;
     proto.index_ledger = current;
+    // Interest that lifts an impaired pool back to one tenth ends its
+    // recovery: no stale target stays in state.
+    loss::clear_stale_recovery(proto);
 }
 
 /// Brings `pos.usdc_debt` up to date with the global borrow index. The

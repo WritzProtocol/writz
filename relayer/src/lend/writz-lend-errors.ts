@@ -53,4 +53,5 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = Object.freeze
   85: "InvalidCoverAmount",
   86: "PoolNotImpaired",
   87: "NothingToCover",
+  88: "CoverBelowNeed",
 });

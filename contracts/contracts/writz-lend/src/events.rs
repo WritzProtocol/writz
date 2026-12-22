@@ -81,18 +81,20 @@ pub struct WrittenOffEvent {
 }
 
 /// Emitted when `cover_loss` brings USDC into an impaired pool. `used` is
-/// what was taken from `from`: `to_unabsorbed` paid against
-/// `unabsorbed_loss`, then `to_lenders` raising `supply_index`.
+/// what the pool kept: `to_unabsorbed` paid against `unabsorbed_loss`, then
+/// `to_lenders` raising `supply_index`. `refunded` is the rest of the amount
+/// `from` signed for, sent back to them in the same call.
 #[contractevent(topics = ["loss_covered"])]
 pub struct LossCoveredEvent {
     #[topic]
     pub from:                Address,
     pub used:                i128,
+    pub refunded:            i128,
     pub to_unabsorbed:       i128,
     pub to_lenders:          i128,
     pub supply_index_before: i128,
     pub supply_index_after:  i128,
-    /// The target the index was restored towards.
+    /// The target the index was restored to.
     pub recovery_index:      i128,
     pub unabsorbed_after:    i128,
     /// Whether the pool still refuses new supply and borrows.

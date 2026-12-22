@@ -106,9 +106,9 @@ pub struct ProtocolState {
     /// a lender above the value they held before that loss. `0` when no
     /// recovery is open. Set by `loss::absorb_loss` when a loss moves the
     /// pool from not impaired to impaired, kept by later losses while it
-    /// stays impaired, and cleared when a cover leaves the pool not impaired,
-    /// or by the next loss that does not impair a pool that interest had
-    /// already reopened.
+    /// stays impaired, and cleared once the pool is no longer impaired:
+    /// by the cover that repairs it, or by the first accrual after interest
+    /// lifts the index back to one tenth, which ends the recovery.
     pub recovery_index: i128,
 }
 

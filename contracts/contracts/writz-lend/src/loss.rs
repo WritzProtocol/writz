@@ -12,9 +12,10 @@
 /// the reserve credited with USDC the pool does not hold.
 ///
 /// The way back is `cover`: USDC anyone brings in while the pool is impaired
-/// pays `unabsorbed_loss` first, then raises `supply_index`, never above
+/// pays `unabsorbed_loss` first, then restores `supply_index` to
 /// `ProtocolState::recovery_index`, the index just before the loss that
-/// impaired the pool.
+/// impaired the pool, and never above it. A cover pays the whole need or is
+/// refused.
 use crate::error::WritzLendError;
 use crate::rates::{total_supply_assets, INDEX_ONE};
 use crate::types::ProtocolState;
@@ -63,6 +64,7 @@ pub struct LossSplit {
 pub fn absorb_loss(proto: &mut ProtocolState, loss: i128) -> LossSplit {
     let before = proto.supply_index;
     if loss <= 0 {
+        clear_stale_recovery(proto);
         return LossSplit {
             from_reserve: 0,
             from_lenders: 0,
@@ -122,6 +124,15 @@ pub fn is_impaired(proto: &ProtocolState) -> bool {
     proto.supply_index < MIN_OPERATIONAL_SUPPLY_INDEX || proto.unabsorbed_loss != 0
 }
 
+/// Clears `recovery_index` once the pool is no longer impaired, for example
+/// after interest lifted the index back to one tenth: a recovery ends when
+/// the pool reopens, and no target is left behind in state.
+pub fn clear_stale_recovery(proto: &mut ProtocolState) {
+    if proto.recovery_index != 0 && !is_impaired(proto) {
+        proto.recovery_index = 0;
+    }
+}
+
 /// The USDC, in stroops, a cover would use to repair the pool in full, as
 /// `(to_unabsorbed, to_lenders)`: all of `unabsorbed_loss`, then what lifts
 /// `supply_index` back to `recovery_index`, rounded up, so that paying
@@ -157,7 +168,7 @@ pub struct CoverSplit {
     pub to_lenders: i128,
     pub supply_index_before: i128,
     pub supply_index_after: i128,
-    /// The target the index was restored towards: `recovery_index` as it
+    /// The target the index was restored to: `recovery_index` as it
     /// stood before the cover.
     pub recovery_index: i128,
     pub unabsorbed_after: i128,
@@ -165,59 +176,50 @@ pub struct CoverSplit {
 }
 
 impl CoverSplit {
-    /// The USDC the cover uses; never more than the amount offered.
+    /// The USDC the cover uses: the whole need, never more than offered.
     pub fn used(&self) -> i128 {
         self.to_unabsorbed + self.to_lenders
     }
 }
 
-/// Applies up to `amount` USDC to an impaired pool: `unabsorbed_loss` first,
-/// then `supply_index` raised additively by `floor(x * INDEX_ONE /
-/// total_scaled_supply)`, the same arithmetic as accrual.
+/// Applies a cover of `amount` USDC to an impaired pool, all or nothing: it
+/// is refused unless `amount` is at least the whole `recovery_need`, and it
+/// uses exactly that need. `unabsorbed_loss` is paid first, then
+/// `supply_index` is raised additively by `floor(x * INDEX_ONE /
+/// total_scaled_supply)`, the same arithmetic as accrual, capped at
+/// `recovery_index`. Lender assets rise by at most `to_lenders`, the index
+/// reaches the target exactly, and a cover that leaves the pool not impaired
+/// clears `recovery_index`.
 ///
-/// Only a cover that pays the whole of `recovery_need` can reopen the pool:
-/// it takes exactly that need, restores the index to `recovery_index` and
-/// clears it. A cover of less never reopens the pool: after the unabsorbed
-/// loss, it raises the index at most to just below
-/// `MIN_OPERATIONAL_SUPPLY_INDEX` and takes only what that allows, so a small
-/// payment cannot end a recovery that a full cover would complete. Either
-/// way lender assets rise by at most `to_lenders` and the index never passes
-/// the target.
+/// There is no partial cover: one that stopped short would leave the index
+/// where a little interest could reopen the pool and end the recovery, so a
+/// small payment could block a full one. Payers who want to share a cover
+/// pool their funds first.
 ///
 /// The caller must have accrued interest to the current ledger first and
 /// checked that the pool is impaired. Never touches `reserve_usdc` or
 /// `total_borrowed`. Refused, with the state unchanged, with
-/// `NothingToCover` when the cover would use nothing, and with `Overflow`
-/// when a product does not fit in an `i128`.
+/// `NothingToCover` when the need is zero, `CoverBelowNeed` when `amount`
+/// is less than the need, and `Overflow` when a product does not fit in an
+/// `i128`.
 pub fn cover(proto: &mut ProtocolState, amount: i128) -> Result<CoverSplit, WritzLendError> {
-    let (need_unabsorbed, need_lenders) = recovery_need(proto)?;
-    let need = need_unabsorbed.checked_add(need_lenders).ok_or(WritzLendError::Overflow)?;
-    let before = proto.supply_index;
-    let target = proto.recovery_index;
-    let scaled = proto.total_scaled_supply;
-
-    let amount = amount.max(0);
-    let full = amount >= need;
-    let to_unabsorbed = amount.min(need_unabsorbed);
-    let (to_lenders, cap) = if full {
-        (need_lenders, target)
-    } else {
-        // Short of the need: stop just below the operational index.
-        let cap = target.min(MIN_OPERATIONAL_SUPPLY_INDEX - 1);
-        let room = if scaled > 0 && before < cap {
-            scaled.checked_mul(cap - before).ok_or(WritzLendError::Overflow)? / INDEX_ONE
-        } else {
-            0
-        };
-        ((amount - to_unabsorbed).min(room), cap)
-    };
-    if to_unabsorbed + to_lenders == 0 {
+    let (to_unabsorbed, to_lenders) = recovery_need(proto)?;
+    let need = to_unabsorbed.checked_add(to_lenders).ok_or(WritzLendError::Overflow)?;
+    if need == 0 {
         return Err(WritzLendError::NothingToCover);
     }
+    if amount < need {
+        return Err(WritzLendError::CoverBelowNeed);
+    }
+    let before = proto.supply_index;
+    let target = proto.recovery_index;
 
     if to_lenders > 0 {
-        let raise = to_lenders.checked_mul(INDEX_ONE).ok_or(WritzLendError::Overflow)? / scaled;
-        proto.supply_index = before.checked_add(raise).ok_or(WritzLendError::Overflow)?.min(cap);
+        let raise = to_lenders
+            .checked_mul(INDEX_ONE)
+            .ok_or(WritzLendError::Overflow)?
+            / proto.total_scaled_supply;
+        proto.supply_index = before.checked_add(raise).ok_or(WritzLendError::Overflow)?.min(target);
     }
     proto.unabsorbed_loss -= to_unabsorbed;
 
@@ -427,44 +429,57 @@ mod tests {
         let mut p = state(1_000, INDEX_ONE, 0);
         absorb_loss(&mut p, 1_500);
         assert_eq!((p.supply_index, p.unabsorbed_loss, p.recovery_index), (0, 500, INDEX_ONE));
-        let split = cover(&mut p, 300).unwrap();
-        assert_eq!((split.to_unabsorbed, split.to_lenders), (300, 0));
-        assert_eq!((p.unabsorbed_loss, p.supply_index), (200, 0));
-        assert!(split.impaired_after);
-        // Short of the need, the rest of the cover stops below a tenth.
-        let split = cover(&mut p, 700).unwrap();
-        assert_eq!((split.to_unabsorbed, split.to_lenders), (200, 99));
-        assert_eq!(p.unabsorbed_loss, 0);
-        assert!(split.impaired_after);
-        let split = cover(&mut p, i128::MAX).unwrap();
-        assert_eq!(split.to_lenders, 901);
-        assert_eq!(assets(&p), 1_000);
+        assert_eq!(recovery_need(&p), Ok((500, 1_000)));
+        let split = cover(&mut p, 1_500).unwrap();
+        assert_eq!((split.to_unabsorbed, split.to_lenders), (500, 1_000));
+        assert_eq!((p.unabsorbed_loss, p.supply_index, assets(&p)), (0, INDEX_ONE, 1_000));
         assert!(!split.impaired_after);
     }
 
-    /// A payment short of the need, however close, never reopens the pool:
-    /// it stops just below a tenth, and the full cover after it still
-    /// restores the target.
+    /// All or nothing: a cover of less than the need, by a single stroop,
+    /// is refused and changes nothing.
     #[test]
-    fn a_partial_cover_never_reopens_the_pool() {
-        let mut p = impaired(1_000_000_000, MIN_OPERATIONAL_SUPPLY_INDEX - 1_000_000_000_000);
-        let (_, need) = recovery_need(&p).unwrap();
-        let split = cover(&mut p, need - 1).unwrap();
-        assert!(split.impaired_after && is_impaired(&p));
-        assert!(p.supply_index < MIN_OPERATIONAL_SUPPLY_INDEX);
+    fn a_cover_below_the_need_is_refused() {
+        let mut p = impaired(1_000_000_000, MIN_OPERATIONAL_SUPPLY_INDEX - 1);
+        let (u, l) = recovery_need(&p).unwrap();
+        let before = cover_fields(&p);
+        for amount in [1, (u + l) / 2, u + l - 1] {
+            assert_eq!(cover(&mut p, amount), Err(WritzLendError::CoverBelowNeed));
+            assert_eq!(cover_fields(&p), before);
+        }
+        assert!(cover(&mut p, u + l).is_ok());
+    }
+
+    /// Impaired with no lender and nothing unabsorbed: the need is zero.
+    #[test]
+    fn a_cover_with_a_zero_need_is_refused() {
+        let mut p = impaired(1_000_000_000, 0);
+        p.total_scaled_supply = 0;
+        assert_eq!(recovery_need(&p), Ok((0, 0)));
+        assert_eq!(cover(&mut p, i128::MAX), Err(WritzLendError::NothingToCover));
+    }
+
+    /// A zero loss on a pool that interest reopened reports no target.
+    #[test]
+    fn a_zero_loss_clears_a_stale_target() {
+        let mut p = state(1_000_000_000, INDEX_ONE, 0);
+        p.recovery_index = 2 * INDEX_ONE;
+        let split = absorb_loss(&mut p, 0);
+        assert!(!split.impaired_after);
+        assert_eq!((split.recovery_index, p.recovery_index), (0, 0));
+        // While the pool is still impaired the target stays.
+        let mut q = impaired(1_000_000_000, 0);
+        assert_eq!(absorb_loss(&mut q, 0).recovery_index, INDEX_ONE);
+    }
+
+    #[test]
+    fn clear_stale_recovery_only_clears_a_pool_that_is_not_impaired() {
+        let mut p = impaired(1_000_000_000, MIN_OPERATIONAL_SUPPLY_INDEX - 1);
+        clear_stale_recovery(&mut p);
         assert_eq!(p.recovery_index, INDEX_ONE);
-        assert!(split.used() < need / 100, "a partial cover used {} of {need}", split.used());
-
-        // At the cap, a further partial cover buys nothing and is refused.
-        let state_before = cover_fields(&p);
-        assert_eq!(cover(&mut p, 1), Err(WritzLendError::NothingToCover));
-        assert_eq!(cover_fields(&p), state_before);
-
-        let (_, rest) = recovery_need(&p).unwrap();
-        let split = cover(&mut p, rest).unwrap();
-        assert_eq!(split.used(), rest);
-        assert_eq!(p.supply_index, INDEX_ONE);
-        assert!(!is_impaired(&p));
+        p.supply_index = MIN_OPERATIONAL_SUPPLY_INDEX;
+        clear_stale_recovery(&mut p);
+        assert_eq!(p.recovery_index, 0);
     }
 
     #[test]
@@ -490,16 +505,6 @@ mod tests {
         assert_eq!(split.used(), need);
         assert_eq!(p.supply_index, INDEX_ONE);
         assert_eq!(assets(&p), 1_000_000_000);
-    }
-
-    #[test]
-    fn a_partial_cover_keeps_the_target() {
-        let mut p = impaired(1_000_000_000, 0);
-        let split = cover(&mut p, 50_000_000).unwrap();
-        assert_eq!(split.to_lenders, 50_000_000);
-        assert!(split.impaired_after && is_impaired(&p));
-        assert_eq!(p.recovery_index, INDEX_ONE);
-        assert_eq!(assets(&p), 50_000_000);
     }
 
     #[test]
@@ -535,10 +540,10 @@ mod tests {
     /// covers: a cover uses at most what it is offered, split exactly; lender
     /// assets rise by at most what was paid to them; the index never passes
     /// the target; an unabsorbed loss implies an index of zero or no lenders;
-    /// the need is exactly what an unbounded cover uses, after which nothing
-    /// is unabsorbed and every lender is back at the target; a cover short of
-    /// the need always leaves the pool impaired, and one of the need or more
-    /// reopens it whenever lenders remain.
+    /// a cover short of the need is refused and changes nothing; one of the
+    /// need or more uses exactly the need, after which nothing is unabsorbed,
+    /// every lender is back at the target, and the pool reopens whenever
+    /// lenders remain.
     #[test]
     fn covers_never_overpay_over_random_sequences() {
         let mut seed: u64 = 0x0554;
@@ -546,7 +551,7 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((seed >> 11) % hi.max(1)) as i128
         };
-        let (mut covers, mut full) = (0u32, 0u32);
+        let (mut covers, mut below) = (0u32, 0u32);
         for _ in 0..4_000 {
             let scaled = 1 + next(10_000_000_000_000);
             let index = INDEX_ONE / 2 + next(4_000_000_000_000_000_000);
@@ -568,23 +573,30 @@ mod tests {
                         let target = p.recovery_index;
                         let before = assets(&p);
                         let need = u + l;
-                        let amount = if k == 2 { 1 + next(need as u64 + 1) } else { i128::MAX };
+                        let amount = match k {
+                            2 => 1 + next(need as u64 + 1),
+                            _ => need + next(1_000_000),
+                        };
                         let state_before = cover_fields(&p);
                         let split = match cover(&mut p, amount) {
                             Ok(split) => split,
                             Err(err) => {
-                                // Only a cover that could use nothing is refused.
-                                assert_eq!(err, WritzLendError::NothingToCover);
-                                assert!(need == 0 || (amount < need && u == 0));
+                                // A zero need, or an amount short of the need,
+                                // is refused and changes nothing.
+                                if need == 0 {
+                                    assert_eq!(err, WritzLendError::NothingToCover);
+                                } else {
+                                    assert_eq!(err, WritzLendError::CoverBelowNeed);
+                                    assert!(amount < need);
+                                    below += 1;
+                                }
                                 assert_eq!(cover_fields(&p), state_before);
                                 continue;
                             }
                         };
                         covers += 1;
-                        if amount < need {
-                            assert!(split.impaired_after && is_impaired(&p), "a partial cover reopened the pool");
-                            assert_eq!(p.recovery_index, target);
-                        } else if p.total_scaled_supply > 0 {
+                        assert!(amount >= need, "a cover below the need was accepted");
+                        if p.total_scaled_supply > 0 {
                             assert!(!is_impaired(&p), "a full cover left the pool impaired");
                         }
                         assert_eq!(split.used(), split.to_unabsorbed + split.to_lenders);
@@ -593,14 +605,10 @@ mod tests {
                         assert!(assets(&p) - before <= split.to_lenders);
                         assert!(p.supply_index <= target);
                         assert_eq!(split.recovery_index, target);
-                        if amount == i128::MAX {
-                            full += 1;
-                            assert_eq!(split.used(), u + l);
-                            assert_eq!(p.unabsorbed_loss, 0);
-                            if p.total_scaled_supply > 0 {
-                                assert_eq!(p.supply_index, target);
-                                assert!(!is_impaired(&p));
-                            }
+                        assert_eq!(split.used(), need);
+                        assert_eq!(p.unabsorbed_loss, 0);
+                        if p.total_scaled_supply > 0 {
+                            assert_eq!(p.supply_index, target);
                         }
                         if !split.impaired_after {
                             assert_eq!(p.recovery_index, 0);
@@ -615,6 +623,6 @@ mod tests {
                 }
             }
         }
-        assert!(covers > 1_000 && full > 300, "covers {covers}, full {full}");
+        assert!(covers > 1_000 && below > 300, "covers {covers}, refused below the need {below}");
     }
 }
