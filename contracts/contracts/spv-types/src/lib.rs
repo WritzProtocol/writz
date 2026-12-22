@@ -51,6 +51,14 @@ pub enum Namespace {
     Caller(Address),
 }
 
+/// A Bitcoin transaction output: the identity of a `writz-lend` position.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Outpoint {
+    pub txid: BytesN<32>,
+    pub vout: u32,
+}
+
 /// A header accepted into `bitcoin-spv`, keyed by its block hash. Shared so
 /// `writz-lend` can read the tip's timestamp (#212).
 #[contracttype]

@@ -151,20 +151,16 @@ pub fn get_protocol(env: &Env) -> ProtocolState {
             state
         }
         // No ProtocolState written yet (lazy-initialized on first activity).
-        // `last_keeper_heartbeat` defaults to "now", not epoch zero - this
-        // starts the stale-keeper window fresh from first contact
-        // rather than having liquidation open to anyone immediately after
-        // `initialize()`, before the keeper has had any chance to act.
         None => ProtocolState {
             reserve_usdc: 0,
             total_scaled_supply: 0,
             supply_index: crate::rates::INDEX_ONE,
             total_borrowed: 0,
-            last_keeper_heartbeat: env.ledger().timestamp(),
             borrow_index: crate::rates::INDEX_ONE,
             index_ledger: env.ledger().sequence(),
             unabsorbed_loss: 0,
             recovery_index: 0,
+            total_pending_liquidation: 0,
         },
     }
 }

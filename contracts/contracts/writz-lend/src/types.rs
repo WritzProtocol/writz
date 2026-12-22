@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, Vec};
 
 /// Position lifecycle states.
 #[contracttype]
@@ -9,6 +9,9 @@ pub enum PositionStatus {
     Closed,
     /// Position was undercollateralized and liquidated by the keeper.
     Liquidated,
+    /// The keeper's USDC is in escrow until the selected rung is proven on
+    /// Bitcoin or the escrow is refunded.
+    Liquidating,
     /// The loan was not repaid while it could still be liquidated: the
     /// Bitcoin tip reached 287 blocks before the timelock height with debt
     /// outstanding, and `write_off` took that debt off the books, absorbed
@@ -54,6 +57,10 @@ pub struct Position {
     /// derived from this key) from on-chain state alone, without a separate
     /// off-chain "return address" store.
     pub user_pubkey: BytesN<33>,
+    /// Index of the collateral output in `btc_txid`.
+    pub collateral_vout: u32,
+    /// Bitcoin height at which the loan is due, fixed at deposit.
+    pub maturity_height: u32,
 }
 
 /// Global protocol accounting.
@@ -76,12 +83,6 @@ pub struct ProtocolState {
     /// Total outstanding USDC debt across all active positions (in stroops).
     /// Updated on every borrow, repay, accrual, and liquidation.
     pub total_borrowed: i128,
-    /// Ledger timestamp of the most recent successful liquidation by the
-    /// designated `config.keeper`. Used to detect a stale/absent
-    /// keeper and open liquidation to any caller with a valid
-    /// undercollateralization check after `config.keeper_stale_after_secs`.
-    /// Explicit `keeper_heartbeat` calls also update this.
-    pub last_keeper_heartbeat: u64,
     /// Protocol reserve in USDC (stroops): the share of accrued interest kept
     /// back from lenders (`PROTOCOL_FEE_BP`). Pays the keeper's liquidation
     /// bonus, so the bonus never comes from BTC and never from lender principal
@@ -110,6 +111,8 @@ pub struct ProtocolState {
     /// by the cover that repairs it, or by the first accrual after interest
     /// lifts the index back to one tenth, which ends the recovery.
     pub recovery_index: i128,
+    /// Sum of the debt of every open liquidation escrow.
+    pub total_pending_liquidation: i128,
 }
 
 /// A lender's supply, projected to the current ledger (`get_supply_position`).
@@ -137,10 +140,11 @@ pub struct PoolTotals {
     /// Liquidity a lender could withdraw or a borrower draw now:
     /// `total_supply_assets - total_borrowed`, never below zero.
     pub available: i128,
+    pub pending_liquidation: i128,
 }
 
 /// Protocol configuration, set at initialization. Most fields are fixed for
-/// the contract's lifetime; `keeper`, `relayer`, `keeper_stale_after_secs`,
+/// the contract's lifetime; `keeper`, `relayer`,
 /// `borrow_timelock_margin_blocks`, `max_tip_age_secs` and `paused` are
 /// admin-mutable via their own setters - see `lib.rs`.
 ///
@@ -160,6 +164,9 @@ pub struct Config {
     pub oracle: Address,
     /// Trusted keeper address for Phase 1 liquidations.
     pub keeper: Address,
+    /// Bitcoin output script every pre-signed liquidation transaction pays
+    /// the keeper to.
+    pub keeper_script_pubkey: Bytes,
     /// Address authorized to publish a co-signed release PSBT via
     /// `publish_release_psbt` (the auto-cosign relayer watcher).
     pub relayer: Address,
@@ -178,11 +185,6 @@ pub struct Config {
     pub liquidation_bonus_bp: u32,
     /// Minimum SPV confirmation depth before a deposit is accepted, set at deployment (6 on mainnet).
     pub min_confirmations: u32,
-    /// Seconds of keeper inactivity after which liquidation opens to any
-    /// caller, not just `keeper` (default: 86_400 = 24h). This is a
-    /// liveness/censorship fallback, not a privacy mechanism (this contract
-    /// has no ZK privacy).
-    pub keeper_stale_after_secs: u64,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
     /// are refused. `repay`/`withdraw_supply`/`liquidate`/`write_off`/
     /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
@@ -208,6 +210,100 @@ pub struct Config {
     /// default): its header time for both, and for `borrow` also the ledger
     /// time it last changed. Admin-mutable via `set_max_tip_age`.
     pub max_tip_age_secs: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiquidationTrigger {
+    Maturity,
+    Price,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationReceipt {
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    pub rung: u32,
+    pub keeper_sats: u64,
+    pub keeper_pays: i128,
+    pub overshoot: i128,
+    pub shortfall: i128,
+    pub rung_txid: BytesN<32>,
+    pub deadline_height: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationQuote {
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    pub rung: u32,
+    pub keeper_sats: u64,
+    pub keeper_pays: i128,
+    pub overshoot: i128,
+    pub shortfall: i128,
+    pub rung_txid: BytesN<32>,
+    pub deadline_height: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EscrowStatus {
+    Open,
+    Settled,
+    Refunded,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Escrow {
+    pub keeper: Address,
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    pub keeper_pays: i128,
+    pub overshoot: i128,
+    pub shortfall: i128,
+    pub price: i128,
+    pub rung: u32,
+    pub keeper_sats: u64,
+    pub rung_txid: BytesN<32>,
+    pub opened_tip: u32,
+    pub deadline_height: u32,
+    pub status: EscrowStatus,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperInfo {
+    pub address: Address,
+    pub script_pubkey: Bytes,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub sigs: Vec<BytesN<65>>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LadderView {
+    pub collateral_vout: u32,
+    pub collateral_sats: u64,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub sigs: Vec<BytesN<65>>,
+    pub rung_txids: Vec<BytesN<32>>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RungCosignature {
+    pub rung: u32,
+    pub sig: BytesN<65>,
 }
 
 // The cross-contract SPV verification call's return type, `SpvVerificationResult`,

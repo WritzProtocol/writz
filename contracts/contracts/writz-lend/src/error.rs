@@ -1,5 +1,8 @@
 use soroban_sdk::contracterror;
 
+// Code ranges: 1 to 36 and 80 and above are general; 37 to 59 are maturity,
+// keeper and escrow; 60 to 79 are the ladder and its co-signature.
+
 #[contracterror]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WritzLendError {
@@ -104,6 +107,46 @@ pub enum WritzLendError {
     NotPositionOwner = 35,
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
+    /// `liquidate` was called by an account other than the registered keeper.
+    NotKeeper = 37,
+    /// The position owes nothing, so there is nothing to liquidate.
+    NothingToLiquidate = 38,
+    /// The position has no liquidation escrow.
+    EscrowNotFound = 39,
+    /// The escrow was already settled or refunded.
+    EscrowNotOpen = 40,
+    /// The proven Bitcoin transaction is not the rung selected at liquidation.
+    SettlementTxMismatch = 41,
+    /// The keeper would pay more than its `max_usdc_in`.
+    SlippageExceeded = 42,
+    /// `refund_liquidation` was called before the escrow's deadline height.
+    SettlementDeadlineNotReached = 43,
+    /// The selected rung is co-signed, so the escrow can no longer be refunded.
+    RungCosigned = 44,
+    /// The keeper's Bitcoin output script is not P2WPKH, P2WSH or P2TR.
+    InvalidKeeperScript = 45,
+    /// The position has no stored ladder.
+    LadderMissing = 60,
+    /// The ladder does not carry one signature per rung.
+    LadderLength = 61,
+    /// A ladder signature does not recover to the depositor's Bitcoin key.
+    LadderSignatureInvalid = 62,
+    /// A ladder or co-signature has a high S value.
+    LadderSignatureHighS = 63,
+    /// The collateral is too small for the rungs to be standard transactions.
+    LadderAmountTooSmall = 64,
+    /// The borrower's payout script is not a supported output script.
+    InvalidPayoutScript = 65,
+    /// More than one output of the transaction pays the deposit script.
+    VaultOutputAmbiguous = 66,
+    /// The position has no open liquidation escrow to co-sign for.
+    CosignTargetNotOpen = 67,
+    /// The co-signature is for a rung other than the selected one.
+    RungNotSelected = 68,
+    /// The co-signature does not recover to the protocol key.
+    CosignatureInvalid = 69,
+    /// The selected rung already has a co-signature.
+    AlreadyCosigned = 70,
     /// `publish_release_psbt` was called for a position that is not
     /// `Closed`: it still owes debt, was never closed, or was liquidated or
     /// written off.

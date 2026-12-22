@@ -1,4 +1,6 @@
-use soroban_sdk::{contractevent, Address, Bytes, BytesN};
+use soroban_sdk::{contractevent, Address, Bytes, BytesN, Vec};
+
+use crate::types::LiquidationTrigger;
 
 /// Emitted when a BTC deposit is registered via SPV proof.
 #[contractevent(topics = ["deposit"])]
@@ -7,6 +9,8 @@ pub struct DepositEvent {
     pub txid:             BytesN<32>,
     pub btc_satoshis:     u64,
     pub timelock_height:  u32,
+    pub vout:             u32,
+    pub maturity_height:  u32,
 }
 
 /// Emitted when a borrower draws USDC against a BTC position.
@@ -16,6 +20,7 @@ pub struct BorrowEvent {
     pub txid:        BytesN<32>,
     pub borrower:    Address,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
 /// Emitted when a repayment fully clears the outstanding debt.
@@ -28,6 +33,7 @@ pub struct RepayFullEvent {
     pub txid:                BytesN<32>,
     pub repayer:             Address,
     pub p2wsh_script_pubkey: Bytes,
+    pub vout:                u32,
 }
 
 /// Emitted when a partial repayment reduces but does not clear the debt.
@@ -36,20 +42,76 @@ pub struct RepayEvent {
     #[topic]
     pub txid:        BytesN<32>,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
-/// Emitted when a keeper liquidates an undercollateralized position.
-///
-/// Records that the debt was repaid and the keeper bonus paid from the reserve. It makes no promise about Bitcoin: the
-/// collateral stays under the user's script and the protocol does not move it
-/// (GHSA-5rxp-7f9g-r66x).
-#[contractevent(topics = ["liquidate"])]
-pub struct LiquidateEvent {
+/// Emitted when the keeper opens a liquidation and its USDC enters escrow.
+#[contractevent(topics = ["liquidation_opened"])]
+pub struct LiquidationOpenedEvent {
+    #[topic]
+    pub txid:            BytesN<32>,
+    #[topic]
+    pub keeper:          Address,
+    pub vout:            u32,
+    pub trigger:         LiquidationTrigger,
+    pub debt:            i128,
+    pub keeper_pays:     i128,
+    pub price:           i128,
+    pub rung:            u32,
+    pub keeper_sats:     u64,
+    pub rung_txid:       BytesN<32>,
+    pub tip_height:      u32,
+    pub deadline_height: u32,
+}
+
+/// Emitted when a deposit's pre-signed liquidation transactions are stored.
+#[contractevent(topics = ["ladder_stored"])]
+pub struct LadderStoredEvent {
     #[topic]
     pub txid:       BytesN<32>,
+    pub vout:       u32,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub rung_txids: Vec<BytesN<32>>,
+    pub sigs:       Vec<BytesN<65>>,
+}
+
+/// Emitted when the protocol co-signature of the selected rung is stored.
+#[contractevent(topics = ["rung_cosigned"])]
+pub struct RungCosignedEvent {
+    #[topic]
+    pub txid:      BytesN<32>,
+    pub vout:      u32,
+    pub rung:      u32,
+    pub rung_txid: BytesN<32>,
+    pub sig:       BytesN<65>,
+}
+
+/// Emitted when an SPV proof of the selected rung releases the escrow.
+#[contractevent(topics = ["liquidation_settled"])]
+pub struct LiquidationSettledEvent {
+    #[topic]
+    pub txid:          BytesN<32>,
+    pub vout:          u32,
+    pub rung_txid:     BytesN<32>,
+    pub block_hash:    BytesN<32>,
+    pub block_height:  u32,
+    pub confirmations: u32,
+    pub to_lenders:    i128,
+    pub overshoot:     i128,
+    pub shortfall:     i128,
+}
+
+/// Emitted when an escrow whose rung was never co-signed returns to the keeper.
+#[contractevent(topics = ["liquidation_refunded"])]
+pub struct LiquidationRefundedEvent {
+    #[topic]
+    pub txid:       BytesN<32>,
+    #[topic]
     pub keeper:     Address,
-    /// USDC bonus paid to the keeper from the protocol reserve (stroops).
-    pub bonus_paid: i128,
+    pub vout:       u32,
+    pub amount:     i128,
+    pub tip_height: u32,
 }
 
 /// Emitted when a defaulted position's debt is written off (`write_off`).
@@ -73,6 +135,7 @@ pub struct WrittenOffEvent {
     pub supply_index_after:  i128,
     /// The `bitcoin-spv` tip height the default was measured against.
     pub tip_height:          u32,
+    pub vout:                u32,
     /// Whether the pool refuses new supply and borrows after this loss.
     pub impaired_after:      bool,
     /// The most a `cover_loss` can restore the supply index to, or `0` when
