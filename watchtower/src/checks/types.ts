@@ -10,7 +10,7 @@ export type Severity = "info" | "warning" | "page" | "critical";
 export const SEVERITIES: readonly Severity[] = ["info", "warning", "page", "critical"];
 
 /** The checks of the watchtower epic, each its own module. */
-export type CheckId = "W1" | "W2" | "W3" | "W4" | "W5" | "W6" | "W7" | "W8" | "W9" | "W10" | "W11";
+export type CheckId = "W1" | "W2" | "W3" | "W4" | "W5" | "W6" | "W7" | "W8" | "W9" | "W10" | "W11" | "W12" | "W13";
 
 /** Findings about the watchtower itself (blind checks, event gaps) use this id. */
 export const SELF_ID = "watchtower";

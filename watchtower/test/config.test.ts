@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Keypair } from "@stellar/stellar-sdk";
-import { ConfigError, GUARDIAN_KEY_VAR, loadConfig } from "../src/config.ts";
+import { ConfigError, GUARDIAN_KEY_VAR, loadConfig, WRITE_OFF_KEY_VAR } from "../src/config.ts";
 import { LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 
 const SOURCES = JSON.stringify([
@@ -244,6 +244,81 @@ describe("pause mode and the guardian key", () => {
   test("the fee is configurable", () => {
     const c = load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, WATCHTOWER_GUARDIAN_FEE_STROOPS: "250000" });
     expect(c.guardian.pauseMode && c.guardian.feeStroops).toBe(250_000);
+  });
+});
+
+describe("the write-off job and its key", () => {
+  // Throwaway keys generated for this run only.
+  const keypair = Keypair.random();
+  const secret = keypair.secret();
+
+  test("is off without a key, with the W12 defaults", () => {
+    const c = load({});
+    expect(c.writeOff).toEqual({ enabled: false });
+    expect(c.defaults).toEqual({ unpaidBlocks: 1_008, noLiquidationBlocks: 144, readsPerRun: 200, writeOffsPerRun: 10, maxConsecutiveFailures: 3, dailyFeeCapStroops: 200_000_000 });
+  });
+
+  test("reads the key, with the default fee", () => {
+    const c = load({ [WRITE_OFF_KEY_VAR]: secret });
+    if (!c.writeOff.enabled) throw new Error("expected the job on");
+    expect(c.writeOff.signer.publicKey).toBe(keypair.publicKey());
+    expect(c.writeOff.feeStroops).toBe(100_000);
+    expect(c.writeOff.maxResourceFeeStroops).toBe(10_000_000);
+  });
+
+  test("removes the key from the environment, even when another value is invalid", () => {
+    const env: Record<string, string | undefined> = { ...ENV, [WRITE_OFF_KEY_VAR]: secret };
+    loadConfig(env);
+    expect(WRITE_OFF_KEY_VAR in env).toBe(false);
+    // The guardian loads first and fails here: the write-off key still leaves.
+    const failing: Record<string, string | undefined> = { ...ENV, WATCHTOWER_PAUSE_MODE: "on", [WRITE_OFF_KEY_VAR]: secret };
+    expect(() => loadConfig(failing)).toThrow(/WATCHTOWER_GUARDIAN_SECRET_KEY is not set/);
+    expect(WRITE_OFF_KEY_VAR in failing).toBe(false);
+  });
+
+  test("never shows the key: not in errors, JSON or inspection", () => {
+    const c = load({ [WRITE_OFF_KEY_VAR]: secret });
+    if (!c.writeOff.enabled) throw new Error("expected the job on");
+    expect(JSON.stringify(c, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v))).not.toContain(secret);
+    expect(Bun.inspect(c)).not.toContain(secret);
+    expect(String(c.writeOff.signer)).not.toContain(secret);
+    const almost = secret.slice(0, -1) + (secret.endsWith("A") ? "B" : "A");
+    let message = "";
+    try {
+      load({ [WRITE_OFF_KEY_VAR]: almost });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toBe(`${WRITE_OFF_KEY_VAR} is not a Stellar secret key (S...)`);
+  });
+
+  test("takes the heartbeat URL out of the environment even when the write-off key is invalid", () => {
+    const env: Record<string, string | undefined> = { ...ENV, WATCHTOWER_HEARTBEAT_URL: "https://hb.example/token", [WRITE_OFF_KEY_VAR]: "not-a-key" };
+    expect(() => loadConfig(env)).toThrow(/is not a Stellar secret key/);
+    expect("WATCHTOWER_HEARTBEAT_URL" in env).toBe(false);
+    expect(WRITE_OFF_KEY_VAR in env).toBe(false);
+  });
+
+  test("refuses the guardian key as the write-off key", () => {
+    expect(() => load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, [WRITE_OFF_KEY_VAR]: secret })).toThrow(/is the guardian key/);
+    const other = Keypair.random().secret();
+    expect(load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: other, [WRITE_OFF_KEY_VAR]: secret }).writeOff.enabled).toBe(true);
+  });
+
+  test.each([
+    [{ [WRITE_OFF_KEY_VAR]: keypair.publicKey() }, /is not a Stellar secret key/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_WRITE_OFF_FEE_STROOPS: "50" }, /at least 100/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_WRITE_OFF_FEE_STROOPS: "10000001" }, /at most 10000000/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS: "9999" }, /at least 10000/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS: "100000001" }, /at most 100000000/],
+    [{ WATCHTOWER_W12_NO_LIQUIDATION_BLOCKS: "1008" }, /must be below WATCHTOWER_W12_UNPAID_BLOCKS/],
+    [{ WATCHTOWER_W12_UNPAID_BLOCKS: "52561" }, /at most 52560/],
+    [{ WATCHTOWER_W12_READS_PER_RUN: "1001" }, /at most 1000/],
+    [{ WATCHTOWER_W12_WRITE_OFFS_PER_RUN: "0" }, /at least 1/],
+    [{ WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES: "101" }, /at most 100/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS: "10099999" }, /must allow at least one write-off at its highest fee/],
+  ])("refuses write-off settings %#", (env, error) => {
+    expect(() => load(env)).toThrow(error);
   });
 });
 

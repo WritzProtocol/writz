@@ -10,6 +10,9 @@ import type { GuardianChain } from "./chain.ts";
  * W11 for collateral spent below the time lock. W4, W7 and W8 never raise
  * `critical`, and the watchtower's own findings (a source on another
  * network) never pause: a misconfigured source must not stop the pool.
+ * W12's `critical` findings never pause either: a loan in default is a
+ * credit loss for the reserve and the lenders, not a failure of the light
+ * client or of a deposit, and pausing would not collect it.
  */
 export const PAUSE_TRIGGERS: ReadonlySet<FindingSource> = new Set<CheckId>(["W1", "W2", "W3", "W5", "W6", "W9", "W10", "W11"]);
 

@@ -79,6 +79,32 @@ The Bitcoin output backing an open position has been spent.
 - **Spent at or after the time lock.** The borrower can spend the time-lock path alone. Record the position, its outstanding debt and the spending transaction, escalate to the admin, and review the liquidation margin: why the position was neither repaid nor liquidated before `timelock_height`, against `borrow_timelock_margin_blocks` and the 288-block liquidation cutoff. The watchtower does not pause for this case.
 - **Resume.** Below the time lock, only on the redeploy above. At or after it, there is no pause to lift.
 
+### Unpaid loan and write-off (W12)
+
+An open loan is still unpaid as its write-off height W (`timelock_height` - 287) approaches, or it is in default: the light client's tip has reached W with the debt outstanding. Up to W - 1 an unhealthy position can still be liquidated; from W liquidation is closed, anyone may call `write_off`, and the borrower can reclaim the Bitcoin alone from `timelock_height` + 1.
+
+- **Confirm.** Read the position with `get_position` (status, `usdc_debt`, `timelock_height`) and the light client's tip with `get_best_tip`, and compare that tip with an independent source.
+- **Unpaid, 1,008 blocks or fewer before write-off (`page`).** Nothing is wrong yet. Check that the keeper is running and that the position's health is read correctly: an unhealthy position should be liquidated before W. A healthy one cannot be liquidated today and will default if it is not repaid.
+- **Not liquidated, 144 blocks or fewer before write-off (`critical`).** If the position is unhealthy and the designated keeper has not acted, start it or liquidate by hand (open to any caller once the keeper is stale). If it is healthy, record the expected loss: the debt the reserve and then the lenders will absorb.
+- **In default.** With the write-off job on, the watchtower calls `write_off` in the first run after both the light client and the Bitcoin sources reach W, and sends a `page` notice with the transaction. `critical` findings mean it was not written off:
+  - **Job off.** No `WATCHTOWER_WRITE_OFF_SECRET_KEY` is set. Anyone may call `write_off(txid)`: call it from any funded account, or configure the job.
+  - **Light client ahead of the Bitcoin sources.** The light client's tip is at or past W and the sources' is not. Do not write off: compare the light client's tip with independent sources and follow [Divergence and reorg](#divergence-and-reorg-w3-w6) or [Trust root and work](#trust-root-and-work-w1-w5).
+  - **Unconfirmed by the Bitcoin sources.** The light client is at or past W but the sources have no quorum on their tip. Nothing is sent until they do; restore the sources (`/health`).
+  - **Refused or failed.** `StaleBitcoinTip` means the light client is switching chains: it clears when the switch completes (`continue_reorg`). A send that failed after signing is retried after 1 minute, doubling up to once an hour; if the cause is the write-off account's XLM, fund it.
+  - **Write-off job stopped (`write-off-stopped`).** Three signed sends failed in a row, the pattern of a Stellar RPC that fakes defaults or simulations. Check `STELLAR_RPC_URL` against another RPC before anything else. A restart clears the stop and resumes sending, so restart only once the cause is fixed; the fee window and each position's backoff are kept across the restart.
+  - **Fee cap reached (`write-off-fee-cap`).** The write-off key has signed for `WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS` in the last 24 hours. A restart does not reset it. Find where the fees went (the account's transactions on Horizon) before raising the cap; a position that must be written off now can be written off from any funded account.
+- **When to pause.** Never for W12: a default is a credit loss, and a pause does not collect it. Repeated defaults are a reason to review the liquidation margin, `borrow_timelock_margin_blocks`, and the keeper's reliability.
+- **Resume.** Nothing to lift. Record the position, the debt written off and the `written_off` event's split between reserve and lenders.
+
+### Pools on one protocol key with different light clients (W13)
+
+Two or more unpaused `writz-lend` pools that share a protocol key point at different `bitcoin-spv` instances. Each light client keeps its own registry of credited Bitcoin outputs, so one output could be credited in each pool: the state the [Contract migration runbook](/architecture/contract-migration-runbook) forbids. W13 leaves paused pools out, since they take no deposits; for a paused pool that still has open positions, the checkpoint fence of the migration runbook remains the protection.
+
+- **Confirm.** The alert names the protocol key and every unpaused pool with its light client. Read each pool's configuration (`protocol_pubkey`, `paused`, `spv_contract`) independently, and check that `WATCHTOWER_W13_WRITZ_LEND_IDS` lists every pool on the key: W13 compares only the pools it is given.
+- **Immediate action.** Pause every pool that is not on the light client the new deposits should use, with `set_paused(admin, true)` (or `guardian_pause` on the guardian's own pool). Then list every deposit credited in any of the pools since the light clients diverged, from their `deposit` events, and check that no Bitcoin output backs a position in more than one pool.
+- **When to pause.** At once, if the migration was not planned. An `info` finding names the planned entry (`WATCHTOWER_W13_PLANNED`) that covers the state; it turns `critical` when the entry expires or the state changes.
+- **Resume.** Only once every unpaused pool on the key points at the same light client, as the migration runbook's invariant requires, and the deposit list shows no output credited twice. A pool built before the outpoint registry is never repointed: it stays paused in wind-down.
+
 ### Borrow anomaly (W10)
 
 Borrows, new positions or positions per depositor far above their recent rate, or borrows near the global cap.
@@ -120,3 +146,4 @@ Only the admin unpauses, with `set_paused(admin, false)`. The guardian cannot. B
 
 - [ ] On testnet, with redeployed contracts, a guardian set and a hosted watchtower in pause mode: simulate a W9 mismatch, confirm the guardian pause, follow the W9 procedure, confirm repay and withdraw still work while paused, and unpause as the admin, recording timestamps and transaction hashes.
 - [ ] Confirm the heartbeat monitor pages when the watchtower stops.
+- [ ] On testnet, with redeployed contracts and the write-off job on: let a test loan pass its write-off height unpaid, confirm the `page` and `critical` alerts before it, the `write_off` transaction in the first run after it, and the `written_off` event's split.
