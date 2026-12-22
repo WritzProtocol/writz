@@ -1,11 +1,11 @@
 {
   "generatedBy": "scripts/update-test-counts.mjs",
-  "generatedAt": "2026-12-22T20:49:14.556Z",
-  "contractsTotal": 400,
-  "totalTests": 920,
+  "generatedAt": "2026-12-22T23:13:56.787Z",
+  "contractsTotal": 433,
+  "totalTests": 953,
   "modules": {
     "contracts/bitcoin-spv": 133,
-    "contracts/writz-lend": 252,
+    "contracts/writz-lend": 285,
     "contracts/spv-types": 15,
     "bitcoin-script": 85,
     "relayer": 435
