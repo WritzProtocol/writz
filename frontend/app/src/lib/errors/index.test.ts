@@ -3,6 +3,7 @@ import { WritzLendError } from "@/lib/contracts/writzLendGenerated";
 import { SignatureRejectedError } from "@/lib/wallet/rejection";
 import { AccountUnfundedError, LowXlmError, WrongNetworkError } from "@/lib/wallet/precheck";
 import { XverseError } from "@/lib/bitcoin/xverse";
+import { PositionAlreadyExistsError } from "@/lib/flow/pendingDeposit";
 import { BitcoinSpvError } from "./contract";
 import { describeError, humanizeError, type ErrorContext, type FriendlyError } from "./index";
 
@@ -27,6 +28,8 @@ const SAMPLES: [unknown, ErrorContext?][] = [
   [new Error("ReleaseMismatch: recipient"), { flow: "release" }],
   [new Error("LoanNotRepaid"), { flow: "release" }],
   [new Error("PositionNotFound"), { flow: "borrow" }],
+  [new PositionAlreadyExistsError("GOTHER", "GOWNER"), { flow: "deposit" }],
+  [new PositionAlreadyExistsError("GOWNER", "GOWNER"), { flow: "deposit" }],
   [new Error("Broadcast failed: bad-txns")],
   [new Error("TxLockBusy")],
   [new Error("SubmissionThrottled")],
@@ -95,6 +98,34 @@ describe("contract codes route through the deployed variant", () => {
     const lend = describeError(code(17), { flow: "lend" });
     expect(lend.headline).toBe("Writz is paused for maintenance.");
     expect(lend.contract?.variant).toBe("Paused");
+  });
+});
+
+describe("a Bitcoin transaction that already backs a position", () => {
+  const SAME = "This Bitcoin transaction is already recorded as a deposit. Your BTC is safe in its lock. Select Find my loans to load it.";
+  const OTHER =
+    "This Bitcoin transaction already backs another wallet's deposit. Your BTC stays in its lock, and your key alone can spend it after its lock date. Reclaim it after that date, then deposit again in a Bitcoin transaction of its own.";
+
+  it("sends the wallet that made the deposit to Find my loans", () => {
+    expect(text(describeError(new PositionAlreadyExistsError("GOWNER", "GOWNER"), { flow: "deposit" }))).toBe(SAME);
+    expect(text(describeError(code(7), { flow: "deposit" }))).toBe(SAME);
+  });
+
+  it("tells another wallet its BTC stays locked until the lock date, with a support route", () => {
+    const e = describeError(new PositionAlreadyExistsError("GOTHER", "GOWNER"), { flow: "deposit" });
+    expect(text(e)).toBe(OTHER);
+    expect(e.report).toBe("always");
+    expect(humanizeError(new PositionAlreadyExistsError("GOTHER", "GOWNER"))).toContain(
+      "Report it on GitHub: https://github.com/WritzProtocol/writz/issues.",
+    );
+  });
+
+  it("keeps the contract failure behind a rejected deposit", () => {
+    const raw = code(7).message;
+    const e = describeError(new PositionAlreadyExistsError("GOTHER", "GOWNER", raw), { flow: "deposit" });
+    expect(text(e)).toBe(OTHER);
+    expect(e.raw).toBe(raw);
+    expect(e.contract).toEqual({ contract: "writz-lend", code: 7, variant: "PositionAlreadyExists" });
   });
 });
 
