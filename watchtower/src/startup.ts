@@ -41,6 +41,9 @@ export interface StartupDeps {
  *    (`get_guardian`), is neither the relayer account nor the writz-lend
  *    admin, and exists on the network to pay fees. Read-only mode holds no
  *    key and skips this.
+ * 6. With a write-off key only: its account is a dedicated one, neither the
+ *    relayer account, nor writz-lend's guardian, admin, keeper or relayer,
+ *    and it exists on the network to pay fees.
  */
 export async function startup(config: Config, deps: StartupDeps): Promise<QuorumReads> {
   try {
@@ -89,7 +92,7 @@ async function verifyWriteOff(config: Config, account: string, deps: StartupDeps
     throw new StartupError("write-off job: the write-off key is the relayer account; the write-off job needs a dedicated account");
   }
   let guardian: unknown;
-  let roles: { admin: string; keeper: string };
+  let roles: { admin: string; keeper: string; relayer: string };
   try {
     guardian = await deps.stellar.simulateRead(config.writzLendId, "get_guardian");
     roles = await readLendRoles(deps.stellar, config.writzLendId);
@@ -100,6 +103,7 @@ async function verifyWriteOff(config: Config, account: string, deps: StartupDeps
     ["guardian", guardian],
     ["admin", roles.admin],
     ["keeper", roles.keeper],
+    ["relayer", roles.relayer],
   ] as const) {
     if (holder === account) throw new StartupError(`write-off job: the write-off key is the writz-lend ${role}; the write-off job needs a dedicated account`);
   }

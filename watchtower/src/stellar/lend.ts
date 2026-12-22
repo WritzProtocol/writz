@@ -91,10 +91,14 @@ export async function readLendAdmin(stellar: StellarReader, lendId: string): Pro
   return address((await configEntry(stellar, lendId)).admin, "writz-lend configuration admin");
 }
 
-/** writz-lend's admin and designated keeper, read from its configuration entry. */
-export async function readLendRoles(stellar: StellarReader, lendId: string): Promise<{ admin: string; keeper: string }> {
+/** writz-lend's admin, designated keeper and relayer, read from its configuration entry. */
+export async function readLendRoles(stellar: StellarReader, lendId: string): Promise<{ admin: string; keeper: string; relayer: string }> {
   const c = await configEntry(stellar, lendId);
-  return { admin: address(c.admin, "writz-lend configuration admin"), keeper: address(c.keeper, "writz-lend configuration keeper") };
+  return {
+    admin: address(c.admin, "writz-lend configuration admin"),
+    keeper: address(c.keeper, "writz-lend configuration keeper"),
+    relayer: address(c.relayer, "writz-lend configuration relayer"),
+  };
 }
 
 /** What ties a writz-lend deployment to its deposits: its protocol key, whether it is paused, and its light client. */

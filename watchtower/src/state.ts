@@ -12,7 +12,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * events. W8 keeps the planned changes it matched, the ledgers of
  * configuration events and the last configuration entry hashes; W11 what it
  * last found for each position's collateral; W12 each position's timelock
- * height and the write-offs it sent. In pause mode the guardian keeps
+ * height, the write-offs it sent, the fees its key signed for over the
+ * last day, each position's failed sends and the run of failed sends. In pause mode the guardian keeps
  * every incident it paused for, so a restart never pauses twice for one.
  */
 
@@ -137,6 +138,12 @@ export interface WriteOffRecord {
   txid: string;
   transaction: string;
   sentAt: number;
+}
+
+/** A position whose write-off failed after its envelope was signed: retried no sooner than `nextAttemptMs`. */
+export interface WriteOffBackoff {
+  failures: number;
+  nextAttemptMs: number;
 }
 
 /** A header W5 has compared with the sources. */
@@ -266,6 +273,16 @@ export class StateStore {
         txid TEXT PRIMARY KEY,
         tx_hash TEXT NOT NULL,
         sent_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS write_off_fees (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at_ms INTEGER NOT NULL,
+        fee_stroops INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS write_off_backoff (
+        txid TEXT PRIMARY KEY,
+        failures INTEGER NOT NULL,
+        next_attempt_ms INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS guardian_incidents (
         source TEXT NOT NULL,
@@ -521,9 +538,35 @@ export class StateStore {
     this.db.query("INSERT OR IGNORE INTO write_offs (txid, tx_hash, sent_at) VALUES (?, ?, ?)").run(w.txid, w.transaction, w.sentAt);
   }
 
+  /** The confirmed write-off of a position, or `null` when none was recorded. */
   writeOff(txid: string): WriteOffRecord | null {
     const row = this.db.query<{ txid: string; tx_hash: string; sent_at: number }, [string]>("SELECT * FROM write_offs WHERE txid = ?").get(txid);
     return row ? { txid: row.txid, transaction: row.tx_hash, sentAt: row.sent_at } : null;
+  }
+
+  /** Record the fee of an envelope the write-off key signed, whether or not it was confirmed. */
+  addWriteOffFee(atMs: number, feeStroops: number): void {
+    this.db.query("INSERT INTO write_off_fees (at_ms, fee_stroops) VALUES (?, ?)").run(atMs, feeStroops);
+  }
+
+  /** Fees signed for at or after `fromMs`, in stroops; older records are dropped. */
+  writeOffFeesSince(fromMs: number): number {
+    this.db.query("DELETE FROM write_off_fees WHERE at_ms < ?").run(fromMs);
+    return this.db.query<{ total: number | null }, [number]>("SELECT SUM(fee_stroops) AS total FROM write_off_fees WHERE at_ms >= ?").get(fromMs)?.total ?? 0;
+  }
+
+  writeOffBackoff(txid: string): WriteOffBackoff | null {
+    const row = this.db.query<{ failures: number; next_attempt_ms: number }, [string]>("SELECT failures, next_attempt_ms FROM write_off_backoff WHERE txid = ?").get(txid);
+    return row ? { failures: row.failures, nextAttemptMs: row.next_attempt_ms } : null;
+  }
+
+  /** Set a position's backoff, or clear it with `null`. */
+  setWriteOffBackoff(txid: string, b: WriteOffBackoff | null): void {
+    if (b === null) this.db.query("DELETE FROM write_off_backoff WHERE txid = ?").run(txid);
+    else
+      this.db
+        .query("INSERT INTO write_off_backoff (txid, failures, next_attempt_ms) VALUES (?, ?, ?) ON CONFLICT (txid) DO UPDATE SET failures = excluded.failures, next_attempt_ms = excluded.next_attempt_ms")
+        .run(txid, b.failures, b.nextAttemptMs);
   }
 
   /** Record an incident once, as pending; returns whether it was new. */

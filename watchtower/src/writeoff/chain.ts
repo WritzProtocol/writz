@@ -1,3 +1,4 @@
+import { TransactionBuilder } from "@stellar/stellar-sdk";
 import { Client as WritzLendClient } from "writz-lend";
 import { errorMessage } from "../log.ts";
 import { internalHash } from "../stellar/spv.ts";
@@ -9,16 +10,33 @@ import type { WriteOffSigner } from "./signer.ts";
  * `PositionNotActive`, `StaleBitcoinTip`, ...), in which case nothing was
  * sent.
  */
-export type WriteOffOutcome = { kind: "sent"; transaction: string } | { kind: "refused"; error: string };
+export type WriteOffOutcome = { kind: "sent"; transaction: string; /** The signed envelope's fee: the most it was charged. */ feeStroops: number } | { kind: "refused"; error: string };
+
+/**
+ * A write-off that was not confirmed. `feeStroops` is the fee of the
+ * envelope the key signed, or `null` when it failed before signing: a signed
+ * envelope may have reached the network and been charged.
+ */
+export class WriteOffSendError extends Error {
+  constructor(
+    message: string,
+    readonly feeStroops: number | null,
+  ) {
+    super(message);
+    this.name = "WriteOffSendError";
+  }
+}
 
 /** The write-off job's one write to writz-lend. */
 export interface WriteOffChain {
   /** The account that signs and pays for every write-off. */
   readonly account: string;
+  /** The most one write-off transaction may cost: the bid plus the resource-fee cap. */
+  readonly maxFeeStroops: number;
   /**
    * Simulate `write_off(txid)` and, only when writz-lend accepts it, send it
-   * and wait for it. `txid` is display-order hex. Throws when a simulated
-   * write-off was not confirmed.
+   * and wait for it. `txid` is display-order hex. Throws a
+   * `WriteOffSendError` when a simulated write-off was not confirmed.
    */
   writeOff(txid: string): Promise<WriteOffOutcome>;
 }
@@ -57,11 +75,13 @@ export function sorobanWriteOff(opts: SorobanWriteOffOptions, signer: WriteOffSi
   // The bindings report a contract error by its documentation; name it instead.
   const errorNames = new Map(client.spec.errorCases().map((c) => [c.doc().toString(), c.name().toString()]));
   // The RPC URL can carry an API key, and SDK errors can quote it.
-  const redact = (err: unknown) => new Error([opts.rpcUrl, new URL(opts.rpcUrl).href].reduce((m, u) => m.split(u).join("<stellar rpc>"), errorMessage(err)));
+  const redact = (err: unknown) => ([opts.rpcUrl, new URL(opts.rpcUrl).href].reduce((m, u) => m.split(u).join("<stellar rpc>"), errorMessage(err)));
   return {
     account: signer.publicKey,
+    maxFeeStroops,
     async writeOff(txid: string): Promise<WriteOffOutcome> {
       const internal = internalHash(txid);
+      let signedFee: number | null = null;
       try {
         const tx = await client.write_off({ txid: Buffer.from(internal) }, { fee: String(opts.feeStroops), timeoutInSeconds: opts.timeoutSeconds });
         const result = tx.result;
@@ -70,14 +90,18 @@ export function sorobanWriteOff(opts: SorobanWriteOffOptions, signer: WriteOffSi
           return { kind: "refused", error: errorNames.get(message) ?? message };
         }
         const sent = await tx.signAndSend({
-          signTransaction: (txXdr: string) => signer.signWriteOff(txXdr, opts.networkPassphrase, { writzLendId: opts.writzLendId, txid: internal, maxFeeStroops }),
+          signTransaction: async (txXdr: string) => {
+            const signed = await signer.signWriteOff(txXdr, opts.networkPassphrase, { writzLendId: opts.writzLendId, txid: internal, maxFeeStroops });
+            signedFee = Number(TransactionBuilder.fromXDR(signed.signedTxXdr, opts.networkPassphrase).fee);
+            return signed;
+          },
         });
         const transaction = sent.sendTransactionResponse?.hash;
         const status = sent.getTransactionResponse?.status;
         if (transaction === undefined || status !== "SUCCESS") throw new Error(`write_off transaction ${transaction ?? "(no hash)"} ended ${status ?? "without a status"}`);
-        return { kind: "sent", transaction };
+        return { kind: "sent", transaction, feeStroops: signedFee ?? maxFeeStroops };
       } catch (err) {
-        throw redact(err);
+        throw new WriteOffSendError(redact(err), signedFee);
       }
     },
   };

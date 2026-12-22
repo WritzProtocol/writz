@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Account, Address, Keypair, Networks, Operation, scValToNative, SorobanDataBuilder, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { internalHash } from "../src/stellar/spv.ts";
-import { sorobanWriteOff } from "../src/writeoff/chain.ts";
+import { sorobanWriteOff, WriteOffSendError } from "../src/writeoff/chain.ts";
 import { WriteOffSigner } from "../src/writeoff/signer.ts";
 import { LEND_ID, SPV_ID } from "./helpers.ts";
 
@@ -115,10 +115,13 @@ describe("write_off through the writz-lend bindings", () => {
   test("sends one transaction from the write-off account, signed by it, calling write_off with the position's txid", async () => {
     const { chain, rpc, signer } = chainFor("accept");
     expect(chain.account).toBe(signer.publicKey);
-    expect(await chain.writeOff(TXID)).toEqual({ kind: "sent", transaction: HASH });
+    expect(chain.maxFeeStroops).toBe(123_456 + 1_000_000);
+    const outcome = await chain.writeOff(TXID);
     expect(rpc.sent).toHaveLength(1);
     const tx = TransactionBuilder.fromXDR(rpc.sent[0]!, PASSPHRASE);
     if (!("source" in tx)) throw new Error("expected a plain transaction");
+    // The fee reported is the signed envelope's: the most it could be charged.
+    expect(outcome).toEqual({ kind: "sent", transaction: HASH, feeStroops: Number(tx.fee) });
     expect(tx.source).toBe(signer.publicKey);
     expect(tx.signatures).toHaveLength(1);
     expect(Keypair.fromPublicKey(signer.publicKey).verify(tx.hash(), tx.signatures[0]!.signature())).toBe(true);
@@ -144,13 +147,20 @@ describe("write_off through the writz-lend bindings", () => {
 
   test("a resource fee above the ceiling is refused by the signer and nothing is sent", async () => {
     const { chain, rpc } = chainFor("inflated-fee");
-    await expect(chain.writeOff(TXID)).rejects.toThrow(/write-off signer refuses a fee of \d+ stroops, above the 1123456 allowed/);
+    const err = await chain.writeOff(TXID).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/write-off signer refuses a fee of \d+ stroops, above the 1123456 allowed/);
+    // Refused before signing: nothing could be charged.
+    expect((err as WriteOffSendError).feeStroops).toBeNull();
     expect(rpc.methods).not.toContain("sendTransaction");
   });
 
   test("a transaction that fails on chain throws with its hash", async () => {
-    const { chain } = chainFor("failed");
-    await expect(chain.writeOff(TXID)).rejects.toThrow(`write_off transaction ${HASH} ended FAILED`);
+    const { chain, rpc } = chainFor("failed");
+    const err = await chain.writeOff(TXID).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WriteOffSendError);
+    expect((err as Error).message).toBe(`write_off transaction ${HASH} ended FAILED`);
+    // It was signed and sent, so it may have been charged: the fee of the signed envelope.
+    expect((err as WriteOffSendError).feeStroops).toBe(Number(TransactionBuilder.fromXDR(rpc.sent[0]!, PASSPHRASE).fee));
   });
 
   test("errors never show the RPC URL", async () => {
@@ -197,6 +207,34 @@ describe("WriteOffSigner", () => {
     for (const [txXdr, what, error] of cases) {
       await expect(signer.signWriteOff(txXdr, PASSPHRASE, expected), what).rejects.toThrow(error);
     }
+  });
+
+  test("refuses a call carrying any authorisation entry", async () => {
+    const signer = WriteOffSigner.random();
+    const op = (auth: xdr.SorobanAuthorizationEntry[]) =>
+      Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(new xdr.InvokeContractArgs({ contractAddress: new Address(LEND_ID).toScAddress(), functionName: "write_off", args: [bytes(txid)] })), auth });
+    const entry = (fn: string, args: xdr.ScVal[]) =>
+      new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(new xdr.InvokeContractArgs({ contractAddress: new Address(LEND_ID).toScAddress(), functionName: fn, args })),
+          subInvocations: [],
+        }),
+      });
+    // Even an entry for write_off itself: the call needs none.
+    for (const e of [entry("write_off", [bytes(txid)]), entry("set_paused", [new Address(signer.publicKey).toScVal(), xdr.ScVal.scvBool(false)])]) {
+      await expect(signer.signWriteOff(envelope(signer.publicKey, op([e])), PASSPHRASE, expected)).rejects.toThrow(/refuses a call carrying authorisation entries/);
+    }
+    // Without entries the same call is signed.
+    await expect(signer.signWriteOff(envelope(signer.publicKey, op([])), PASSPHRASE, expected)).resolves.toBeDefined();
+  });
+
+  test("refuses a fee-bump envelope", async () => {
+    const signer = WriteOffSigner.random();
+    const inner = TransactionBuilder.fromXDR(envelope(signer.publicKey, call(LEND_ID, "write_off", [bytes(txid)])), PASSPHRASE);
+    if (!("source" in inner)) throw new Error("expected a plain transaction");
+    const bump = TransactionBuilder.buildFeeBumpTransaction(signer.publicKey, "200", inner, PASSPHRASE).toXDR();
+    await expect(signer.signWriteOff(bump, PASSPHRASE, expected)).rejects.toThrow(/write-off signer refuses a transaction from another source/);
   });
 
   test("shows only its public key", () => {

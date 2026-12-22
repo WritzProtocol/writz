@@ -3,7 +3,7 @@ import { errorMessage } from "../log.ts";
 import type { StateStore } from "../state.ts";
 import { type LendPosition, readPosition, usdc } from "../stellar/lend.ts";
 import { readBestTip } from "../stellar/spv.ts";
-import type { WriteOffChain } from "../writeoff/chain.ts";
+import { type WriteOffChain, WriteOffSendError } from "../writeoff/chain.ts";
 import type { CheckContext, Finding, PolledCheck } from "./types.ts";
 import { majorityTipHeight } from "./w2-tip-lag.ts";
 
@@ -21,6 +21,15 @@ export function writeOffHeight(timelockHeight: number): number {
 
 /** Errors from RPC can be long; alerts carry the start. */
 const MAX_ERROR = 300;
+
+/** After a signed write-off fails, its position waits this long, doubling with each failure... */
+export const BACKOFF_BASE_MS = 60_000;
+/** ...up to once an hour. */
+export const BACKOFF_MAX_MS = 3_600_000;
+/** The window of the fee cap. */
+export const FEE_WINDOW_MS = 86_400_000;
+/** The run of failed sends, kept across restarts; a restart clears it. */
+const BREAKER_MARKER = "W12.consecutive-failures";
 
 export interface DefaultCheckDeps {
   /** Set only when the write-off key is configured: without it the job is off and nothing is sent. */
@@ -56,7 +65,16 @@ interface Due {
  *   is simulated and sent only when writz-lend accepts it, at most
  *   `writeOffsPerRun` per run; a confirmed one is a `page` notice with its
  *   transaction, a refusal or a failure is `critical` and retried on the next
- *   run.
+ *   run. A position already recorded as written off is never sent again.
+ * - Sending is bounded, since a hostile RPC can fake both a due position and
+ *   a successful simulation and leave every send to fail on chain. After a
+ *   signed send fails, its position waits 1 minute, doubling with each
+ *   failure up to once an hour. After `maxConsecutiveFailures` failed sends
+ *   in a row the job stops sending until the service restarts (`critical`).
+ *   Every fee the key signs for is recorded, and once the next send could
+ *   take the last 24 hours past `dailyFeeCapStroops` nothing is sent
+ *   (`critical`). Both are kept in the state file; a restart clears the
+ *   stop, never the fee window.
  *
  * Positions come from every deposit W9 recorded, whatever its verdict. Each
  * position's timelock height is kept once read, so only positions within
@@ -66,10 +84,18 @@ interface Due {
  * again. A run that could not read every position it needed is inconclusive.
  */
 export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps: DefaultCheckDeps): PolledCheck {
+  let started = false;
   return {
     id: "W12",
     severity: "critical",
     async run(ctx: CheckContext): Promise<Finding[]> {
+      if (!started) {
+        started = true;
+        // A restart clears the breaker; the fee window is kept.
+        const failures = store.marker(BREAKER_MARKER) ?? 0;
+        if (failures >= config.maxConsecutiveFailures) ctx.log.warn("write-off breaker cleared by restart", { consecutiveFailures: failures });
+        store.setMarker(BREAKER_MARKER, 0);
+      }
       const tip = await readBestTip(ctx.stellar, ctx.contracts.bitcoinSpv);
       if (tip === null) {
         ctx.inconclusive("bitcoin-spv has no tip");
@@ -120,6 +146,15 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
       }
       if (reasons.size > 0) ctx.inconclusive(`positions not read: ${[...reasons].sort().join("; ")}`);
       if (due.length > 0) findings.push(...(await settle(ctx, config, store, deps, due, lightTip)));
+      if (deps.writeOff !== undefined && (store.marker(BREAKER_MARKER) ?? 0) >= config.maxConsecutiveFailures) {
+        findings.push({
+          key: "write-off-stopped",
+          severity: "critical",
+          summary: `The write-off job stopped sending after ${config.maxConsecutiveFailures} failed sends in a row: nothing is sent until the watchtower restarts`,
+          values: { maxConsecutiveFailures: config.maxConsecutiveFailures },
+          sources: [],
+        });
+      }
       ctx.log.info("W12 measured", { lightTip, followed: loans.length, read: reads.length, due: due.length });
       return findings;
     },
@@ -128,15 +163,14 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
 
 /** Write off, or report, the positions in default on the light client. */
 async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: StateStore, deps: DefaultCheckDeps, due: Due[], lightTip: number): Promise<Finding[]> {
+  const now = ctx.now.getTime();
   const q = await ctx.bitcoin.quorum("tip height", (s) => s.tipHeight());
   const sourcesTip = majorityTipHeight(q, ctx.bitcoin.sources.length);
-  if (sourcesTip === null) {
-    ctx.inconclusive(`no quorum on the sources' tip height: ${due.length} positions in default on the light client, no write-off sent`);
-    return [];
-  }
+  if (sourcesTip === null) ctx.inconclusive(`no quorum on the sources' tip height: ${due.length} positions in default on the light client, no write-off sent`);
   const sources = q.ok ? q.agreeing : [];
   const findings: Finding[] = [];
   let attempts = 0;
+  let capped = false;
   // Oldest default first: the closest to the borrower's own exit.
   for (const { txid, position, writeOffAt } of [...due].sort((a, b) => a.writeOffAt - b.writeOffAt)) {
     const values = { txid, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt };
@@ -144,12 +178,35 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
     const report = (state: string, detail: string): void =>
       void findings.push({ key: `default:${txid}`, severity: "critical", summary: `${what}: ${detail}`, values: { ...values, state }, sources: state === "light-client-ahead" ? sources : [] });
 
+    if (sourcesTip === null) {
+      report("unconfirmed", `in default on the light client, unconfirmed by the Bitcoin sources (no quorum on their tip); no write-off is sent`);
+      continue;
+    }
     if (sourcesTip < writeOffAt) {
       report("light-client-ahead", `light client tip ahead of the Bitcoin sources for a write-off: bitcoin-spv is at ${lightTip}, the sources at ${sourcesTip}; no write-off is sent`);
       continue;
     }
+    const recorded = store.writeOff(txid);
+    if (recorded !== null) {
+      report("already-written-off", `writz-lend still reports it active, but its write-off was confirmed in transaction ${recorded.transaction}; it is never sent again`);
+      continue;
+    }
     if (deps.writeOff === undefined) {
       report("job-off", "the write-off job is off (no write-off key is configured), and nobody has written it off");
+      continue;
+    }
+    if ((store.marker(BREAKER_MARKER) ?? 0) >= config.maxConsecutiveFailures) {
+      report("stopped", "the write-off job has stopped sending after failed sends in a row");
+      continue;
+    }
+    const backoff = store.writeOffBackoff(txid);
+    if (backoff !== null && now < backoff.nextAttemptMs) {
+      report("failed", `write_off failed ${backoff.failures} times and is retried after ${new Date(backoff.nextAttemptMs).toISOString()}`);
+      continue;
+    }
+    if (store.writeOffFeesSince(now - FEE_WINDOW_MS) + deps.writeOff.maxFeeStroops > config.dailyFeeCapStroops) {
+      capped = true;
+      report("fee-cap", "the write-off waits: one more could take the fees of the last 24 hours past WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS");
       continue;
     }
     if (attempts >= config.writeOffsPerRun) {
@@ -160,7 +217,10 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
     try {
       const outcome = await deps.writeOff.writeOff(txid);
       if (outcome.kind === "sent") {
-        store.recordWriteOff({ txid, transaction: outcome.transaction, sentAt: ctx.now.getTime() });
+        store.addWriteOffFee(now, outcome.feeStroops);
+        store.recordWriteOff({ txid, transaction: outcome.transaction, sentAt: now });
+        store.setWriteOffBackoff(txid, null);
+        store.setMarker(BREAKER_MARKER, 0);
         const link = deps.txLink(outcome.transaction);
         ctx.log.warn("write_off confirmed", { txid, transaction: outcome.transaction });
         findings.push({
@@ -177,9 +237,30 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
       }
     } catch (err) {
       const error = errorMessage(err).slice(0, MAX_ERROR);
-      ctx.log.error("write_off failed; retrying on the next run", { txid, error });
-      report("failed", `write_off failed and is retried on the next run: ${error}`);
+      const fee = err instanceof WriteOffSendError ? err.feeStroops : null;
+      if (fee === null) {
+        // Failed before the key signed anything: nothing was charged.
+        ctx.log.error("write_off failed before signing; retrying on the next run", { txid, error });
+        report("failed", `write_off failed and is retried on the next run: ${error}`);
+        continue;
+      }
+      store.addWriteOffFee(now, fee);
+      const failures = (backoff?.failures ?? 0) + 1;
+      const nextAttemptMs = now + Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));
+      store.setWriteOffBackoff(txid, { failures, nextAttemptMs });
+      store.setMarker(BREAKER_MARKER, (store.marker(BREAKER_MARKER) ?? 0) + 1);
+      ctx.log.error("write_off failed after signing; backing off", { txid, error, failures, nextAttemptMs });
+      report("failed", `write_off failed ${failures} times and is retried after ${new Date(nextAttemptMs).toISOString()}: ${error}`);
     }
+  }
+  if (capped) {
+    findings.push({
+      key: "write-off-fee-cap",
+      severity: "critical",
+      summary: `The write-off job reached its fee cap: ${store.writeOffFeesSince(now - FEE_WINDOW_MS)} stroops signed for in the last 24 hours, cap ${config.dailyFeeCapStroops}; nothing is sent until the window allows one more`,
+      values: { dailyFeeCapStroops: config.dailyFeeCapStroops },
+      sources: [],
+    });
   }
   return findings;
 }

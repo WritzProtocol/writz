@@ -188,10 +188,12 @@ describe("startup with the write-off job", () => {
   const GUARDIAN = WriteOffSigner.random().publicKey;
 
   /** A writz-lend with the given roles, and a Horizon where the write-off account exists. */
-  function writeOffSetup(signer: WriteOffSigner, roles: { admin?: string; keeper?: string; guardian?: string | null | Error; relayer?: string } = {}) {
+  const LEND_RELAYER = WriteOffSigner.random().publicKey;
+
+  function writeOffSetup(signer: WriteOffSigner, roles: { admin?: string; keeper?: string; lendRelayer?: string; guardian?: string | null | Error; relayer?: string } = {}) {
     const st = stellar();
     st.reads.set(`${LEND_ID}.get_guardian`, roles.guardian === undefined ? GUARDIAN : roles.guardian);
-    st.data.set(`${LEND_ID}.["Config"]`, { admin: roles.admin ?? ADMIN, keeper: roles.keeper ?? KEEPER, paused: false, min_confirmations: 1, max_total_borrowed: 1n });
+    st.data.set(`${LEND_ID}.["Config"]`, { admin: roles.admin ?? ADMIN, keeper: roles.keeper ?? KEEPER, relayer: roles.lendRelayer ?? LEND_RELAYER, paused: false, min_confirmations: 1, max_total_borrowed: 1n });
     const horizon = new FakeHorizon();
     horizon.accounts.add(signer.publicKey);
     if (roles.relayer !== undefined) horizon.accounts.add(roles.relayer);
@@ -216,6 +218,7 @@ describe("startup with the write-off job", () => {
       ["guardian", (me) => ({ guardian: me }), /is the writz-lend guardian/],
       ["admin", (me) => ({ admin: me }), /is the writz-lend admin/],
       ["keeper", (me) => ({ keeper: me }), /is the writz-lend keeper/],
+      ["writz-lend relayer", (me) => ({ lendRelayer: me }), /is the writz-lend relayer/],
     ];
     for (const [role, roles, error] of cases) {
       const signer = WriteOffSigner.random();

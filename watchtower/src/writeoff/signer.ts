@@ -33,7 +33,8 @@ export class WriteOffSigner {
    * expects, and nothing else: the envelope must come from this account,
    * hold exactly one call, `write_off(<txid>)` on `writzLendId` for the
    * position asked for (`txid`, 32 bytes in the contract's internal byte
-   * order), and cost at most `maxFeeStroops`. A faulty or hostile RPC can
+   * order), carry no authorisation entry, and cost at most `maxFeeStroops`.
+   * A faulty or hostile RPC can
    * therefore neither have the key sign another call, nor a write-off of
    * another position, nor drain it through an inflated resource fee.
    */
@@ -42,7 +43,9 @@ export class WriteOffSigner {
     networkPassphrase: string,
     expected: { writzLendId: string; txid: Uint8Array; maxFeeStroops: number },
   ): Promise<{ signedTxXdr: string; signerAddress: string }> {
-    const { tx, call } = oneContractCall(txXdr, networkPassphrase, this.publicKey, "write-off");
+    const { tx, call, auth } = oneContractCall(txXdr, networkPassphrase, this.publicKey, "write-off");
+    // write_off needs no authorisation: an entry would let this signature authorise something else.
+    if (auth.length !== 0) throw new Error("write-off signer refuses a call carrying authorisation entries");
     const args = call.args();
     const writesOff =
       Address.fromScAddress(call.contractAddress()).toString() === expected.writzLendId &&

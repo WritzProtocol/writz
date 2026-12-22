@@ -117,6 +117,10 @@ export interface DefaultCheckConfig {
   readsPerRun: number;
   /** Write-offs sent per run at most; the others wait for the next run. */
   writeOffsPerRun: number;
+  /** Failed sends in a row after which the job stops sending until the service restarts. */
+  maxConsecutiveFailures: number;
+  /** Most the write-off key may sign for in fees over any 24 hours, in stroops. */
+  dailyFeeCapStroops: number;
 }
 
 /**
@@ -444,7 +448,11 @@ export function loadDefaultCheck(env: Env): DefaultCheckConfig {
   if (readsPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W12_READS_PER_RUN must be at most 1000, got: ${readsPerRun}`);
   const writeOffsPerRun = positiveInt(env, "WATCHTOWER_W12_WRITE_OFFS_PER_RUN", 10);
   if (writeOffsPerRun > 100) throw new ConfigError(`WATCHTOWER_W12_WRITE_OFFS_PER_RUN must be at most 100, got: ${writeOffsPerRun}`);
-  return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun };
+  const maxConsecutiveFailures = positiveInt(env, "WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES", 3);
+  if (maxConsecutiveFailures > 100) throw new ConfigError(`WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES must be at most 100, got: ${maxConsecutiveFailures}`);
+  const dailyFeeCapStroops = positiveInt(env, "WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS", 200_000_000);
+  if (dailyFeeCapStroops > 10_000_000_000) throw new ConfigError(`WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS must be at most 10000000000, got: ${dailyFeeCapStroops}`);
+  return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun, maxConsecutiveFailures, dailyFeeCapStroops };
 }
 
 /**
@@ -562,9 +570,7 @@ export function loadWriteOff(env: Env, secret: string | undefined = takeSecret(e
  * from `env` once read, as it carries the monitor's token; errors never
  * show it.
  */
-export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
-  const url = optional(env, "WATCHTOWER_HEARTBEAT_URL");
-  delete env.WATCHTOWER_HEARTBEAT_URL;
+export function loadHeartbeat(env: Env, url: string | undefined = takeSecret(env, "WATCHTOWER_HEARTBEAT_URL")): HeartbeatConfig | undefined {
   const method = (optional(env, "WATCHTOWER_HEARTBEAT_METHOD") ?? "GET").toUpperCase();
   if (method !== "GET" && method !== "POST") throw new ConfigError(`WATCHTOWER_HEARTBEAT_METHOD must be "GET" or "POST", got: ${method}`);
   if (url === undefined) return undefined;
@@ -575,9 +581,10 @@ export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
 export function loadConfig(env: Env): Config {
   // First, so the keys and the token leave the environment even when another value is invalid.
   const writeOffSecret = takeSecret(env, WRITE_OFF_KEY_VAR);
+  const heartbeatUrl = takeSecret(env, "WATCHTOWER_HEARTBEAT_URL");
   const guardian = loadGuardian(env);
   const writeOff = loadWriteOff(env, writeOffSecret);
-  const heartbeat = loadHeartbeat(env);
+  const heartbeat = loadHeartbeat(env, heartbeatUrl);
   if (writeOff.enabled && guardian.pauseMode && writeOff.signer.publicKey === guardian.signer.publicKey) {
     throw new ConfigError(`${WRITE_OFF_KEY_VAR} is the guardian key; the write-off job needs its own account`);
   }
@@ -611,6 +618,10 @@ export function loadConfig(env: Env): Config {
 
   const startLedgerRaw = optional(env, "WATCHTOWER_START_LEDGER");
   const writzLendId = contractId(env, "WATCHTOWER_WRITZ_LEND_ID");
+  const defaults = loadDefaultCheck(env);
+  if (writeOff.enabled && defaults.dailyFeeCapStroops < writeOff.feeStroops + writeOff.maxResourceFeeStroops) {
+    throw new ConfigError("WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS must allow at least one write-off at its highest fee: the fee bid plus the resource-fee cap");
+  }
   return {
     network,
     sources,
@@ -633,7 +644,7 @@ export function loadConfig(env: Env): Config {
     anomaly: loadAnomalyCheck(env),
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
-    defaults: loadDefaultCheck(env),
+    defaults,
     lightClients: loadLightClientCheck(env, writzLendId),
     guardian,
     writeOff,

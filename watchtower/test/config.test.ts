@@ -255,7 +255,7 @@ describe("the write-off job and its key", () => {
   test("is off without a key, with the W12 defaults", () => {
     const c = load({});
     expect(c.writeOff).toEqual({ enabled: false });
-    expect(c.defaults).toEqual({ unpaidBlocks: 1_008, noLiquidationBlocks: 144, readsPerRun: 200, writeOffsPerRun: 10 });
+    expect(c.defaults).toEqual({ unpaidBlocks: 1_008, noLiquidationBlocks: 144, readsPerRun: 200, writeOffsPerRun: 10, maxConsecutiveFailures: 3, dailyFeeCapStroops: 200_000_000 });
   });
 
   test("reads the key, with the default fee", () => {
@@ -292,6 +292,13 @@ describe("the write-off job and its key", () => {
     expect(message).toBe(`${WRITE_OFF_KEY_VAR} is not a Stellar secret key (S...)`);
   });
 
+  test("takes the heartbeat URL out of the environment even when the write-off key is invalid", () => {
+    const env: Record<string, string | undefined> = { ...ENV, WATCHTOWER_HEARTBEAT_URL: "https://hb.example/token", [WRITE_OFF_KEY_VAR]: "not-a-key" };
+    expect(() => loadConfig(env)).toThrow(/is not a Stellar secret key/);
+    expect("WATCHTOWER_HEARTBEAT_URL" in env).toBe(false);
+    expect(WRITE_OFF_KEY_VAR in env).toBe(false);
+  });
+
   test("refuses the guardian key as the write-off key", () => {
     expect(() => load({ WATCHTOWER_PAUSE_MODE: "on", [GUARDIAN_KEY_VAR]: secret, [WRITE_OFF_KEY_VAR]: secret })).toThrow(/is the guardian key/);
     const other = Keypair.random().secret();
@@ -308,6 +315,8 @@ describe("the write-off job and its key", () => {
     [{ WATCHTOWER_W12_UNPAID_BLOCKS: "52561" }, /at most 52560/],
     [{ WATCHTOWER_W12_READS_PER_RUN: "1001" }, /at most 1000/],
     [{ WATCHTOWER_W12_WRITE_OFFS_PER_RUN: "0" }, /at least 1/],
+    [{ WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES: "101" }, /at most 100/],
+    [{ [WRITE_OFF_KEY_VAR]: secret, WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS: "10099999" }, /must allow at least one write-off at its highest fee/],
   ])("refuses write-off settings %#", (env, error) => {
     expect(() => load(env)).toThrow(error);
   });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { StrKey } from "@stellar/stellar-sdk";
+import { Address, nativeToScVal, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { type LightClientCheckConfig, loadLightClientCheck } from "../src/config.ts";
 import { lightClientCheck } from "../src/checks/w13-light-clients.ts";
 import { checkContext, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
@@ -95,6 +95,49 @@ describe("W13 pools sharing a protocol key use one light client", () => {
     expect(findings).toMatchObject([{ severity: "critical" }]);
     const missing = await run(stellarWith({ [LEND_ID]: {} }));
     expect(missing.inconclusive).toEqual([`writz-lend configuration not read: ${OLD_POOL}: writz-lend has no configuration entry`]);
+  });
+});
+
+/**
+ * writz-lend's `Config` entry as the contract stores it: a `contracttype`
+ * struct is an ScMap keyed by field-name symbols, in order, with the field
+ * types of `types.rs`. Decoded with the SDK, as `RpcStellarReader` does.
+ */
+function configScVal(protocolKey: string, paused: boolean, spv: string): xdr.ScVal {
+  const addr = (id: string) => new Address(id).toScVal();
+  const fields: [string, xdr.ScVal][] = [
+    ["admin", addr(contract(9))],
+    ["borrow_timelock_margin_blocks", nativeToScVal(4_320, { type: "u32" })],
+    ["entry_ttl_ledgers", nativeToScVal(3_110_400, { type: "u32" })],
+    ["keeper", addr(contract(10))],
+    ["keeper_stale_after_secs", nativeToScVal(86_400, { type: "u64" })],
+    ["liquidation_bonus_bp", nativeToScVal(1_000, { type: "u32" })],
+    ["liquidation_threshold_bp", nativeToScVal(12_000, { type: "u32" })],
+    ["max_tip_age_secs", nativeToScVal(21_600, { type: "u64" })],
+    ["max_total_borrowed", nativeToScVal(1_000_000_000n, { type: "i128" })],
+    ["min_collateral_ratio_bp", nativeToScVal(15_000, { type: "u32" })],
+    ["min_confirmations", nativeToScVal(6, { type: "u32" })],
+    ["min_deposit_satoshis", nativeToScVal(100_000n, { type: "u64" })],
+    ["oracle", addr(contract(11))],
+    ["paused", xdr.ScVal.scvBool(paused)],
+    ["protocol_pubkey", xdr.ScVal.scvBytes(Buffer.from(protocolKey, "hex"))],
+    ["relayer", addr(contract(12))],
+    ["spv_contract", addr(spv)],
+    ["usdc_token", addr(contract(13))],
+  ];
+  return xdr.ScVal.scvMap(fields.map(([k, v]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: v })));
+}
+
+describe("W13 reads writz-lend's real configuration entry", () => {
+  test("decodes protocol_pubkey, paused and spv_contract from the stored struct", async () => {
+    const stellar = new FakeStellar();
+    stellar.data.set(`${LEND_ID}.["Config"]`, scValToNative(configScVal(KEY, false, NEW_SPV)));
+    stellar.data.set(`${OLD_POOL}.["Config"]`, scValToNative(configScVal(KEY, false, SPV_ID)));
+    const { findings, inconclusive } = await run(stellar);
+    expect(inconclusive).toEqual([]);
+    expect(findings).toMatchObject([{ severity: "critical", values: { protocolKey: KEY, pools: { [LEND_ID]: NEW_SPV, [OLD_POOL]: SPV_ID } } }]);
+    stellar.data.set(`${OLD_POOL}.["Config"]`, scValToNative(configScVal(KEY, true, SPV_ID)));
+    expect(await run(stellar)).toEqual({ findings: [], inconclusive: [] });
   });
 });
 
