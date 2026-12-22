@@ -231,6 +231,7 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     configChanges: loadConfigCheck({}),
     collateral: loadCollateralCheck({}),
     defaults: loadDefaultCheck({}),
+    lightClients: { otherLendIds: [], planned: [] },
     guardian: { pauseMode: false, keyIgnored: false },
     writeOff: { enabled: false },
     heartbeat: undefined,

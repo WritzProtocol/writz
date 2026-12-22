@@ -31,7 +31,7 @@ This is the common case: something needs to change that isn't security-critical 
    - The relayer's repay watcher must keep watching the old contract's `repay_full` events during the wind-down period. The relayer is configured with a single `WRITZ_LEND_ID`, so this takes a second relayer instance pointed at the old contract, signing with the account set as that contract's `relayer`.
 5. Communicate clearly (docs, in-app banner) that the old contract is in wind-down: still fully functional for exit, not accepting new deposits. Set an expectation for how long you'll keep supporting it (e.g., "old contract stays live indefinitely for existing users" is the safe default - there's no cost to leaving it running).
 
-**Invariant, on either track:** every unpaused `writz-lend` that shares a protocol key points at the same `bitcoin-spv`. Check it before unpausing a repointed pool and before a new pool accepts its first deposit.
+**Invariant, on either track:** every unpaused `writz-lend` that shares a protocol key points at the same `bitcoin-spv`. Check it before unpausing a repointed pool and before a new pool accepts its first deposit. The watchtower also watches it (W13 in the [Watchtower runbook](/architecture/watchtower-runbook)), over every pool listed in its configuration: list each new pool there, and plan a deliberate migration window in `WATCHTOWER_W13_PLANNED` beforehand.
 
 ### Track 2 - Emergency migration (active exploit or critical bug with funds at risk on the currently-deployed contract)
 

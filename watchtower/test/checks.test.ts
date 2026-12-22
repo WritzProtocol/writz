@@ -22,6 +22,7 @@ describe("buildChecks", () => {
       ["W10", undefined, true],
       ["W11", 600_000, false],
       ["W12", undefined, false],
+      ["W13", undefined, false],
     ]);
   });
 });

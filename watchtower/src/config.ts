@@ -134,6 +134,25 @@ export type WriteOffConfig =
       maxResourceFeeStroops: number;
     };
 
+/**
+ * A deliberate migration window: while it lasts, the pools named here on
+ * one protocol key may point at these light clients, and W13 reports the
+ * state as `info`. It matches only that exact set of unpaused pools.
+ */
+export interface LightClientPlan {
+  id: string;
+  /** writz-lend contract ID to the bitcoin-spv contract ID it points at. */
+  pools: Record<string, string>;
+  /** The entry no longer matches once this time has passed. */
+  expiresMs: number;
+}
+
+export interface LightClientCheckConfig {
+  /** The other writz-lend deployments to compare with `WATCHTOWER_WRITZ_LEND_ID`. */
+  otherLendIds: string[];
+  planned: LightClientPlan[];
+}
+
 export interface ConfigCheckConfig {
   planned: PlannedChange[];
 }
@@ -189,6 +208,7 @@ export interface Config {
   configChanges: ConfigCheckConfig;
   collateral: CollateralCheckConfig;
   defaults: DefaultCheckConfig;
+  lightClients: LightClientCheckConfig;
   guardian: GuardianConfig;
   writeOff: WriteOffConfig;
   heartbeat: HeartbeatConfig | undefined;
@@ -427,6 +447,60 @@ export function loadDefaultCheck(env: Env): DefaultCheckConfig {
   return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun };
 }
 
+/**
+ * W13: `WATCHTOWER_W13_WRITZ_LEND_IDS`, the other writz-lend deployments, and
+ * `WATCHTOWER_W13_PLANNED`, a JSON array of `{ id, pools, expires }`. An
+ * entry that has already expired is kept and never matches, so a restart
+ * never stops the service over a stale entry.
+ */
+export function loadLightClientCheck(env: Env, primaryLendId: string, nowMs: number = Date.now()): LightClientCheckConfig {
+  const ids = (optional(env, "WATCHTOWER_W13_WRITZ_LEND_IDS") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  ids.forEach((id, i) => {
+    if (!CONTRACT_ID_RE.test(id)) throw new ConfigError(`WATCHTOWER_W13_WRITZ_LEND_IDS entry ${i + 1} must be a Stellar contract ID (C...)`);
+  });
+  const otherLendIds = [...new Set(ids)].filter((id) => id !== primaryLendId);
+  const raw = optional(env, "WATCHTOWER_W13_PLANNED");
+  if (raw === undefined) return { otherLendIds, planned: [] };
+  const fail = (what: string): never => {
+    throw new ConfigError(`WATCHTOWER_W13_PLANNED${what}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail(" must be a JSON array of planned light-client states");
+  }
+  if (!Array.isArray(parsed)) return fail(" must be a JSON array of planned light-client states");
+  const watched = new Set([primaryLendId, ...otherLendIds]);
+  const seen = new Set<string>();
+  const planned = parsed.map((entry: unknown, i): LightClientPlan => {
+    const e = entry as Record<string, unknown> | null;
+    if (typeof e !== "object" || e === null || Array.isArray(e)) return fail(`[${i}] must be an object`);
+    if (typeof e.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(e.id)) return fail(`[${i}].id must be 1 to 64 letters, digits, dots, dashes or underscores`);
+    if (seen.has(e.id)) return fail(`[${i}].id ${e.id} is used twice`);
+    seen.add(e.id);
+    const at = `[${i}] (${e.id})`;
+    const unknown = Object.keys(e).filter((k) => !["id", "pools", "expires"].includes(k));
+    if (unknown.length > 0) return fail(`${at} has unknown keys: ${unknown.join(", ")}`);
+    if (typeof e.pools !== "object" || e.pools === null || Array.isArray(e.pools) || Object.keys(e.pools).length < 2) return fail(`${at}.pools must map at least two writz-lend IDs to bitcoin-spv IDs`);
+    const pools: Record<string, string> = {};
+    for (const [lend, spv] of Object.entries(e.pools as Record<string, unknown>)) {
+      if (!CONTRACT_ID_RE.test(lend)) return fail(`${at}.pools has a key that is not a Stellar contract ID (C...)`);
+      if (!watched.has(lend)) return fail(`${at}.pools names ${lend}, which is neither WATCHTOWER_WRITZ_LEND_ID nor in WATCHTOWER_W13_WRITZ_LEND_IDS`);
+      if (typeof spv !== "string" || !CONTRACT_ID_RE.test(spv)) return fail(`${at}.pools.${lend} must be a Stellar contract ID (C...)`);
+      pools[lend] = spv;
+    }
+    const expiresMs = typeof e.expires === "string" ? Date.parse(e.expires) : NaN;
+    if (Number.isNaN(expiresMs)) return fail(`${at}.expires must be an ISO 8601 time`);
+    if (expiresMs - nowMs > MAX_PLANNED_DAYS * 86_400_000) return fail(`${at}.expires must be at most ${MAX_PLANNED_DAYS} days ahead`);
+    return { id: e.id, pools, expiresMs };
+  });
+  return { otherLendIds, planned };
+}
+
 export const GUARDIAN_KEY_VAR = "WATCHTOWER_GUARDIAN_SECRET_KEY";
 const DEFAULT_GUARDIAN_FEE_STROOPS = 100_000;
 const MAX_GUARDIAN_FEE_STROOPS = 10_000_000;
@@ -536,6 +610,7 @@ export function loadConfig(env: Env): Config {
   }
 
   const startLedgerRaw = optional(env, "WATCHTOWER_START_LEDGER");
+  const writzLendId = contractId(env, "WATCHTOWER_WRITZ_LEND_ID");
   return {
     network,
     sources,
@@ -543,7 +618,7 @@ export function loadConfig(env: Env): Config {
     stellarRpcUrl,
     stellarNetworkPassphrase: optional(env, "STELLAR_NETWORK_PASSPHRASE") ?? TESTNET_PASSPHRASE,
     bitcoinSpvId: contractId(env, "WATCHTOWER_BITCOIN_SPV_ID"),
-    writzLendId: contractId(env, "WATCHTOWER_WRITZ_LEND_ID"),
+    writzLendId,
     pollIntervalMs: positiveInt(env, "WATCHTOWER_POLL_INTERVAL_MS", 60_000, 5_000),
     requestTimeoutMs: positiveInt(env, "WATCHTOWER_REQUEST_TIMEOUT_MS", 10_000, 100),
     blindAfterRuns: positiveInt(env, "WATCHTOWER_BLIND_AFTER_RUNS", 3),
@@ -559,6 +634,7 @@ export function loadConfig(env: Env): Config {
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
     defaults: loadDefaultCheck(env),
+    lightClients: loadLightClientCheck(env, writzLendId),
     guardian,
     writeOff,
     heartbeat,

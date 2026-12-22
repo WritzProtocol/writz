@@ -93,6 +93,15 @@ An open loan is still unpaid as its write-off height W (`timelock_height` - 287)
 - **When to pause.** Never for W12: a default is a credit loss, and a pause does not collect it. Repeated defaults are a reason to review the liquidation margin, `borrow_timelock_margin_blocks`, and the keeper's reliability.
 - **Resume.** Nothing to lift. Record the position, the debt written off and the `written_off` event's split between reserve and lenders.
 
+### Pools on one protocol key with different light clients (W13)
+
+Two or more unpaused `writz-lend` pools that share a protocol key point at different `bitcoin-spv` instances. Each light client keeps its own registry of credited Bitcoin outputs, so one output could be credited in each pool: the state the [Contract migration runbook](/architecture/contract-migration-runbook) forbids.
+
+- **Confirm.** The alert names the protocol key and every unpaused pool with its light client. Read each pool's configuration (`protocol_pubkey`, `paused`, `spv_contract`) independently, and check that `WATCHTOWER_W13_WRITZ_LEND_IDS` lists every pool on the key: W13 compares only the pools it is given.
+- **Immediate action.** Pause every pool that is not on the light client the new deposits should use, with `set_paused(admin, true)` (or `guardian_pause` on the guardian's own pool). Then list every deposit credited in any of the pools since the light clients diverged, from their `deposit` events, and check that no Bitcoin output backs a position in more than one pool.
+- **When to pause.** At once, if the migration was not planned. An `info` finding names the planned entry (`WATCHTOWER_W13_PLANNED`) that covers the state; it turns `critical` when the entry expires or the state changes.
+- **Resume.** Only once every unpaused pool on the key points at the same light client, as the migration runbook's invariant requires, and the deposit list shows no output credited twice. A pool built before the outpoint registry is never repointed: it stays paused in wind-down.
+
 ### Borrow anomaly (W10)
 
 Borrows, new positions or positions per depositor far above their recent rate, or borrows near the global cap.

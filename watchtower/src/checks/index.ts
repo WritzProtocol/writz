@@ -15,6 +15,7 @@ import { DepositVerifier, depositCheck } from "./w9-deposits.ts";
 import { borrowAnomalyCheck } from "./w10-borrow-anomaly.ts";
 import { collateralCheck } from "./w11-collateral.ts";
 import { defaultCheck } from "./w12-defaults.ts";
+import { lightClientCheck } from "./w13-light-clients.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
@@ -28,7 +29,7 @@ export interface CheckDeps {
 }
 
 /**
- * The checks the service runs, in order. Each check (W1 to W12) is its own
+ * The checks the service runs, in order. Each check (W1 to W13) is its own
  * module under `src/checks/` and is added here by its own change.
  */
 export function buildChecks(config: Config, deps: CheckDeps): Check[] {
@@ -56,5 +57,6 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
     borrowAnomalyCheck(config.anomaly, deps.store, deposits),
     collateralCheck(config.collateral, deps.store),
     defaultCheck(config.defaults, deps.store, { writeOff: deps.writeOff, txLink: deps.txLink ?? (() => null) }),
+    lightClientCheck(config.lightClients),
   ];
 }
