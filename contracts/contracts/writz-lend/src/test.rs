@@ -4449,22 +4449,75 @@ fn a_partial_cover_keeps_the_pool_impaired_and_can_be_topped_up() {
     s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
 }
 
-/// A cover that lifts the index to a tenth or more, short of the target,
-/// reopens the pool: the recovery ends there, a further cover is refused,
-/// and the rest of the loss comes back only through interest. The whole
-/// need has to be brought in one call to restore lenders in full.
-#[test]
-fn a_cover_that_reopens_the_pool_ends_the_recovery() {
-    let s = setup();
-    two_lenders_after_a_heavy_write_off(&s);
-    let need = s.client.get_recovery_need();
-    let funder = funded(&s, need);
+/// The most a partial cover can raise the index to.
+const PARTIAL_COVER_CAP: i128 = crate::loss::MIN_OPERATIONAL_SUPPLY_INDEX - 1;
 
-    assert_eq!(try_cover(&s, &funder, need / 2), Ok(need / 2));
+/// A cover short of the need, however large, never reopens the pool: it
+/// stops just below a tenth and takes only what that needs. A payer who
+/// tops it up by a stroop cannot reopen it either, and the full cover that
+/// follows still restores each lender to the value before the loss.
+#[test]
+fn a_partial_cover_cannot_reopen_the_pool() {
+    let s = setup();
+    let (second, a, b) = two_lenders_after_a_heavy_write_off(&s);
+    let need = s.client.get_recovery_need();
+    let target = s.client.get_protocol_state().recovery_index;
+    let griefer = funded(&s, need);
+
+    // Half the need would have lifted the index far above a tenth.
+    let used = try_cover(&s, &griefer, need / 2).unwrap();
+    assert!(used < need / 2, "a partial cover took {used} of {}", need / 2);
     let state = s.client.get_protocol_state();
-    assert!(state.supply_index >= crate::loss::MIN_OPERATIONAL_SUPPLY_INDEX);
-    assert_eq!(state.recovery_index, 0);
-    assert_eq!(s.client.get_recovery_need(), 0);
+    assert!(state.supply_index <= PARTIAL_COVER_CAP);
+    assert!(PARTIAL_COVER_CAP - state.supply_index < crate::rates::INDEX_ONE / 1_000_000);
+    assert_eq!(state.recovery_index, target);
+    assert_eq!(
+        s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+
+    // A stroop more buys at most a stroop and still leaves the pool impaired.
+    match try_cover(&s, &griefer, 1) {
+        Ok(used) => assert_eq!(used, 1),
+        Err(err) => assert_eq!(err, WritzLendError::NothingToCover),
+    }
+    assert!(s.client.get_protocol_state().supply_index <= PARTIAL_COVER_CAP);
+    assert_eq!(s.client.get_protocol_state().recovery_index, target);
+
+    let rest = s.client.get_recovery_need();
+    let funder = funded(&s, rest);
+    assert_eq!(try_cover(&s, &funder, rest), Ok(rest));
+    assert_eq!(s.client.get_supply_index(), target);
+    for (who, before) in [(&s.supplier, a), (&second, b)] {
+        let now = s.client.get_supply_balance(who);
+        assert!((before - 1..=before).contains(&now), "balance {now}, before the loss {before}");
+    }
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+}
+
+/// From just below a tenth, where a partial cover leaves it, a cover of the
+/// full need restores the target, clears it and reopens the pool.
+#[test]
+fn a_full_cover_from_just_under_the_threshold_restores_the_target() {
+    let s = setup();
+    let (second, a, b) = two_lenders_after_a_heavy_write_off(&s);
+    let target = s.client.get_protocol_state().recovery_index;
+    let first = funded(&s, s.client.get_recovery_need());
+    try_cover(&s, &first, s.client.get_recovery_need() - 1).unwrap();
+    let index = s.client.get_supply_index();
+    assert!(index <= PARTIAL_COVER_CAP && PARTIAL_COVER_CAP - index < crate::rates::INDEX_ONE / 1_000_000);
+
+    let need = s.client.get_recovery_need();
+    let funder = funded(&s, 2 * need);
+    assert_eq!(try_cover(&s, &funder, 2 * need), Ok(need));
+    assert_eq!(usdc_balance(&s, &funder), need);
+    assert_eq!(s.client.get_supply_index(), target);
+    let state = s.client.get_protocol_state();
+    assert_eq!((state.recovery_index, state.unabsorbed_loss), (0, 0));
+    for (who, before) in [(&s.supplier, a), (&second, b)] {
+        let now = s.client.get_supply_balance(who);
+        assert!((before - 1..=before).contains(&now), "balance {now}, before the loss {before}");
+    }
     assert_eq!(try_cover(&s, &funder, need), Err(WritzLendError::PoolNotImpaired));
     s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
 }
@@ -4526,7 +4579,8 @@ fn the_loss_covered_event_carries_every_field() {
 /// Random impaired pools, then random sequences of lender exits, covers of
 /// part, all or more than the need, ledger advances and attempts to supply.
 /// After every call: the pool stays solvent, claims never exceed assets, a
-/// cover takes exactly the smaller of the amount and the need, no scaled
+/// cover of the need or more takes exactly the need and reopens the pool
+/// while lenders remain, a cover of less never reopens it, no scaled
 /// unit is ever worth more than before the impairing loss, no lender ends
 /// with more than they held before it, a lender who left has nothing, and
 /// lenders gain at most what covers brought in, give or take a stroop of
@@ -4594,7 +4648,20 @@ fn covers_keep_lenders_bounded_over_random_sequences() {
                     let (cash, paid) = (pool_cash(&s), usdc_balance(&s, &funder));
                     match s.client.try_cover_loss(&funder, &amount) {
                         Ok(Ok(used)) => {
-                            assert_eq!(used, amount.min(need), "seq {seq}");
+                            // A full cover takes exactly the need and reopens
+                            // the pool while lenders remain; a partial one
+                            // takes at most the amount and never reopens it.
+                            let state = projection(&s).stored_projected();
+                            if amount >= need {
+                                assert_eq!(used, need, "seq {seq}");
+                                if state.total_scaled_supply > 0 {
+                                    assert!(!crate::loss::is_impaired(&state), "seq {seq}: a full cover left the pool impaired");
+                                }
+                            } else {
+                                assert!(used <= amount, "seq {seq}");
+                                assert!(crate::loss::is_impaired(&state), "seq {seq}: a partial cover reopened the pool");
+                                assert_eq!(state.recovery_index, target, "seq {seq}");
+                            }
                             assert_eq!(pool_cash(&s), cash + used, "seq {seq}");
                             assert_eq!(paid - usdc_balance(&s, &funder), used, "seq {seq}");
                             brought += used;

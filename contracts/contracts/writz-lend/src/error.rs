@@ -132,7 +132,9 @@ pub enum WritzLendError {
     /// new supply, so a cover could be shared with lenders who joined after
     /// the loss.
     PoolNotImpaired = 86,
-    /// `cover_loss` was refused because the pool is impaired but nothing can
-    /// be covered: no lender holds a claim on it and no loss is unabsorbed.
+    /// `cover_loss` was refused because it would use nothing: no lender
+    /// holds a claim on the impaired pool and no loss is unabsorbed, or the
+    /// amount is short of the full need and the index already stands just
+    /// below one tenth, the most a partial cover can raise it to.
     NothingToCover = 87,
 }

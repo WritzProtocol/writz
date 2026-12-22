@@ -827,8 +827,16 @@ impl WritzLendContract {
     /// impaired the pool. So a cover can restore each lender to at most the
     /// value they held before that loss, and lender assets rise by at most
     /// the USDC brought in. Only what that needs is taken from `from`
-    /// (`get_recovery_need`); the rest of `amount` stays with them. A cover
-    /// that repairs the pool in full reopens it to supply and borrows.
+    /// (`get_recovery_need`); the rest of `amount` stays with them.
+    ///
+    /// A partial cover never reopens the pool; only paying the full need
+    /// does. A cover of less than `get_recovery_need` pays the unabsorbed
+    /// loss, then raises the index at most to just below one tenth of its
+    /// starting value, keeps the pool impaired and `recovery_index` in place,
+    /// and takes only what that raise needs. So a small payment cannot end a
+    /// recovery that a full cover would complete. A cover of the full need
+    /// restores the index to `recovery_index`, clears it, and reopens the
+    /// pool to supply and borrows.
     ///
     /// Accepted only while the pool is impaired, when `supply_usdc` is
     /// refused: every scaled unit that receives the cover was held when the
@@ -840,7 +848,9 @@ impl WritzLendContract {
     /// - `InvalidCoverAmount` when `amount` is zero or negative;
     /// - `PoolNotImpaired` while the pool accepts supply;
     /// - `NothingToCover` when the pool is impaired but no lender holds a
-    ///   claim and no loss is unabsorbed;
+    ///   claim and no loss is unabsorbed, or when a cover short of the full
+    ///   need would use nothing because the index already stands just below
+    ///   one tenth;
     /// - `Overflow` when the need does not fit in an `i128`.
     pub fn cover_loss(env: Env, from: Address, amount: i128) -> Result<i128, WritzLendError> {
         from.require_auth();
