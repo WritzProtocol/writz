@@ -8,13 +8,20 @@ import type { Position } from "@/lib/position";
 import type { SignTransaction } from "@/lib/wallet/WalletProvider";
 import type { Emit } from "@/lib/flow/engine";
 import { locks } from "@/lib/flow/lock";
-import { pendingDeposits, planResume, type PendingDeposit } from "@/lib/flow/pendingDeposit";
+import {
+  pendingDeposits,
+  planResume,
+  PositionAlreadyExistsError,
+  type PendingDeposit,
+} from "@/lib/flow/pendingDeposit";
 import { activity, type TxStatus } from "@/lib/flow/pendingTx";
 import { getTxStatus, signAndSubmit, TxTimedOutError } from "@/lib/flow/stellarTx";
 import { fetchTipHeight, findDepositOutput } from "@/lib/bitcoin/timelock";
 import { deriveP2WSH } from "@/lib/bitcoin/address";
 import { MIN_DEPOSIT_SATS } from "@/lib/borrow/journey";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
+import { resolveContractError } from "@/lib/errors/contract";
+import { errorMessage } from "@/lib/wallet/rejection";
 
 const POLL_MS = 10_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -395,7 +402,7 @@ export async function trackDeposit(
       case "finalize":
         return { status: "active", position: await finalizeDeposit(pd, deps) };
       case "conflict":
-        throw new Error("PositionAlreadyExists");
+        throw new PositionAlreadyExistsError(plan.depositor, owner);
       case "await_stellar":
         emit({ type: "submitted", hash: plan.hash });
         await deps.sleep(5_000, signal);
@@ -415,6 +422,25 @@ export async function trackDeposit(
       }
     }
   }
+}
+
+/**
+ * A `PositionAlreadyExists` raised by the contract (the txid was registered
+ * after `trackDeposit` read it) names who holds the position, so the message
+ * can tell another wallet's deposit from this one's. Any other error, or a
+ * failed read, comes back unchanged.
+ */
+async function withDepositor(
+  e: unknown,
+  btcTxid: string,
+  owner: string,
+  deps: DepositDeps,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const raw = errorMessage(e);
+  if (resolveContractError(raw)?.variant !== "PositionAlreadyExists") return e;
+  const depositor = await withRetry(() => deps.getDepositor(btcTxid), deps, signal).catch(() => null);
+  return depositor ? new PositionAlreadyExistsError(depositor, owner, raw) : e;
 }
 
 /**
@@ -472,7 +498,7 @@ export async function registerDeposit(params: {
     }));
   } catch (e) {
     if (e instanceof TxTimedOutError) emit({ type: "timed_out", hash: e.hash });
-    throw e;
+    throw await withDepositor(e, pd.btcTxid, owner, deps, signal);
   }
 
   activity.removeTx(owner, hash);
