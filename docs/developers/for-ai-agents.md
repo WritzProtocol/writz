@@ -84,7 +84,7 @@ pub struct SpvVerificationResult {
 
 Rules: `block_hash` and every `merkle_proof` item in internal byte order (reverse of explorers); `raw_tx` without witness data, never exactly 64 bytes; `min_confirmations >= 1`. Inclusion only: to check amount and recipient, parse `raw_tx`. Store accepted txids yourself (replay protection).
 
-Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmations, 5 MerkleProofInvalid, 7 EmptyTransaction, 15 AmbiguousTransactionLength, 22 HeaderNotFound, 23 NotOnBestChain, 24 BlockNotAfterCheckpoint, 29 ReorgPending (a chain switch is in progress; retry shortly).
+Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmations, 5 MerkleProofInvalid, 7 EmptyTransaction, 15 AmbiguousTransactionLength, 22 HeaderNotFound, 23 NotOnBestChain, 24 BlockNotAfterCheckpoint, 29 ReorgPending (a chain switch is in progress; retry shortly), 31 MerkleProofTooLong (over 24 hashes), 32 TxIndexOutOfRange (`tx_index` not below `2^len(merkle_proof)`), 33 BlockDepthUnknown (the block's tree depth is not recorded; the relayer records it before serving a proof, otherwise call `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)` first), 34 MerkleDepthMismatch (proof length differs from the block's tree depth), 36 CoinbaseImmature (`tx_index` 0 with fewer than 100 confirmations). `register_block_depth` can also return 35 CoinbaseMalformed (not the block's coinbase without witness data).
 
 ## `writz-lend` reads and the lender side
 
