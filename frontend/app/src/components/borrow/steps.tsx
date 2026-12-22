@@ -992,7 +992,12 @@ export function RegisterStep({ m }: { m: JourneyModel }) {
           error={v.error}
           hash={hash}
           retry={
-            <button type="button" className={ui.btn("gold")} onClick={d.register} disabled={Boolean(blocked)}>
+            <button
+              type="button"
+              className={ui.btn(d.cannotComplete ? "line" : "gold")}
+              onClick={d.register}
+              disabled={Boolean(blocked)}
+            >
               Try again
             </button>
           }
