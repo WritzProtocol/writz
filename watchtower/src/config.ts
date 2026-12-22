@@ -3,6 +3,7 @@ import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
 import { GuardianSigner } from "./guardian/signer.ts";
 import { CONFIG_EVENTS, WATCHED_CONTRACTS, type WatchedContract } from "./stellar/config-events.ts";
+import { WriteOffSigner } from "./writeoff/signer.ts";
 
 export interface SourceConfig {
   kind: SourceKind;
@@ -102,6 +103,37 @@ export interface CollateralCheckConfig {
   checkPerRun: number;
 }
 
+/**
+ * W12 thresholds, in Bitcoin blocks before a position's write-off height
+ * (its timelock height minus 287, where liquidation closes), and its
+ * per-run budgets.
+ */
+export interface DefaultCheckConfig {
+  /** Page while an open loan is unpaid this many blocks before its write-off height, or fewer. */
+  unpaidBlocks: number;
+  /** Critical while it is still not liquidated this many blocks before it, or fewer. */
+  noLiquidationBlocks: number;
+  /** Positions read per run at most; a run that cannot read every one it needs is inconclusive. */
+  readsPerRun: number;
+  /** Write-offs sent per run at most; the others wait for the next run. */
+  writeOffsPerRun: number;
+}
+
+/**
+ * The write-off job: off until its key is configured, when the watchtower
+ * holds no write-off key. On, it signs `write_off` for positions in default.
+ */
+export type WriteOffConfig =
+  | { enabled: false }
+  | {
+      enabled: true;
+      signer: WriteOffSigner;
+      /** Inclusion fee bid of `write_off`, in stroops. */
+      feeStroops: number;
+      /** The most the simulated resource fee may add, in stroops: the signer refuses a costlier transaction. */
+      maxResourceFeeStroops: number;
+    };
+
 export interface ConfigCheckConfig {
   planned: PlannedChange[];
 }
@@ -156,7 +188,9 @@ export interface Config {
   anomaly: AnomalyCheckConfig;
   configChanges: ConfigCheckConfig;
   collateral: CollateralCheckConfig;
+  defaults: DefaultCheckConfig;
   guardian: GuardianConfig;
+  writeOff: WriteOffConfig;
   heartbeat: HeartbeatConfig | undefined;
 }
 
@@ -380,6 +414,19 @@ export function loadCollateralCheck(env: Env): CollateralCheckConfig {
   return { everyMs: minutes * 60_000, checkPerRun };
 }
 
+/** W12: its thresholds and per-run budgets. */
+export function loadDefaultCheck(env: Env): DefaultCheckConfig {
+  const unpaidBlocks = positiveInt(env, "WATCHTOWER_W12_UNPAID_BLOCKS", 1_008);
+  const noLiquidationBlocks = positiveInt(env, "WATCHTOWER_W12_NO_LIQUIDATION_BLOCKS", 144);
+  if (unpaidBlocks > 52_560) throw new ConfigError(`WATCHTOWER_W12_UNPAID_BLOCKS must be at most 52560, got: ${unpaidBlocks}`);
+  if (noLiquidationBlocks >= unpaidBlocks) throw new ConfigError("WATCHTOWER_W12_NO_LIQUIDATION_BLOCKS must be below WATCHTOWER_W12_UNPAID_BLOCKS");
+  const readsPerRun = positiveInt(env, "WATCHTOWER_W12_READS_PER_RUN", 200);
+  if (readsPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W12_READS_PER_RUN must be at most 1000, got: ${readsPerRun}`);
+  const writeOffsPerRun = positiveInt(env, "WATCHTOWER_W12_WRITE_OFFS_PER_RUN", 10);
+  if (writeOffsPerRun > 100) throw new ConfigError(`WATCHTOWER_W12_WRITE_OFFS_PER_RUN must be at most 100, got: ${writeOffsPerRun}`);
+  return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun };
+}
+
 export const GUARDIAN_KEY_VAR = "WATCHTOWER_GUARDIAN_SECRET_KEY";
 const DEFAULT_GUARDIAN_FEE_STROOPS = 100_000;
 const MAX_GUARDIAN_FEE_STROOPS = 10_000_000;
@@ -409,6 +456,33 @@ export function loadGuardian(env: Env): GuardianConfig {
   return { pauseMode: true, signer, feeStroops, maxResourceFeeStroops };
 }
 
+export const WRITE_OFF_KEY_VAR = "WATCHTOWER_WRITE_OFF_SECRET_KEY";
+
+/** Read a secret variable and remove it from `env` at once. */
+function takeSecret(env: Env, key: string): string | undefined {
+  const value = env[key]?.trim();
+  delete env[key];
+  return value ? value : undefined;
+}
+
+/**
+ * The write-off job and its key. The key is removed from `env` as soon as it
+ * is read; the job is off when it is unset. No error names or echoes its
+ * value.
+ */
+export function loadWriteOff(env: Env, secret: string | undefined = takeSecret(env, WRITE_OFF_KEY_VAR)): WriteOffConfig {
+  if (secret === undefined) return { enabled: false };
+  const signer = WriteOffSigner.fromSecret(secret);
+  if (signer === null) throw new ConfigError(`${WRITE_OFF_KEY_VAR} is not a Stellar secret key (S...)`);
+  const feeStroops = positiveInt(env, "WATCHTOWER_WRITE_OFF_FEE_STROOPS", DEFAULT_GUARDIAN_FEE_STROOPS, 100);
+  if (feeStroops > MAX_GUARDIAN_FEE_STROOPS) throw new ConfigError(`WATCHTOWER_WRITE_OFF_FEE_STROOPS must be at most ${MAX_GUARDIAN_FEE_STROOPS}, got: ${feeStroops}`);
+  const maxResourceFeeStroops = positiveInt(env, "WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS", DEFAULT_GUARDIAN_MAX_RESOURCE_FEE_STROOPS, 10_000);
+  if (maxResourceFeeStroops > MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS) {
+    throw new ConfigError(`WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS must be at most ${MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS}, got: ${maxResourceFeeStroops}`);
+  }
+  return { enabled: true, signer, feeStroops, maxResourceFeeStroops };
+}
+
 /**
  * The dead-man switch heartbeat, off when no URL is set. The URL is removed
  * from `env` once read, as it carries the monitor's token; errors never
@@ -425,9 +499,14 @@ export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
 }
 
 export function loadConfig(env: Env): Config {
-  // First, so the key and the token leave the environment even when another value is invalid.
+  // First, so the keys and the token leave the environment even when another value is invalid.
+  const writeOffSecret = takeSecret(env, WRITE_OFF_KEY_VAR);
   const guardian = loadGuardian(env);
+  const writeOff = loadWriteOff(env, writeOffSecret);
   const heartbeat = loadHeartbeat(env);
+  if (writeOff.enabled && guardian.pauseMode && writeOff.signer.publicKey === guardian.signer.publicKey) {
+    throw new ConfigError(`${WRITE_OFF_KEY_VAR} is the guardian key; the write-off job needs its own account`);
+  }
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
 
@@ -479,7 +558,9 @@ export function loadConfig(env: Env): Config {
     anomaly: loadAnomalyCheck(env),
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
+    defaults: loadDefaultCheck(env),
     guardian,
+    writeOff,
     heartbeat,
   };
 }

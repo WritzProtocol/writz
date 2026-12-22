@@ -1,4 +1,5 @@
-import { Address, Keypair, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
+import { oneContractCall, refuseFeeAbove } from "../signing.ts";
 
 /**
  * The guardian key, held in memory only. Its secret is parsed once from the
@@ -36,12 +37,7 @@ export class GuardianSigner {
    * inflated resource fee.
    */
   async signGuardianPause(txXdr: string, networkPassphrase: string, expected: { writzLendId: string; maxFeeStroops: number }): Promise<{ signedTxXdr: string; signerAddress: string }> {
-    const tx = TransactionBuilder.fromXDR(txXdr, networkPassphrase);
-    if (!("source" in tx) || tx.source !== this.publicKey) throw new Error("guardian signer refuses a transaction from another source");
-    const op = tx.operations.length === 1 ? tx.operations[0] : undefined;
-    if (op?.type !== "invokeHostFunction" || op.source !== undefined) throw new Error("guardian signer refuses anything but one contract call");
-    if (op.func.switch() !== xdr.HostFunctionType.hostFunctionTypeInvokeContract()) throw new Error("guardian signer refuses anything but a contract call");
-    const call = op.func.invokeContract();
+    const { tx, call } = oneContractCall(txXdr, networkPassphrase, this.publicKey, "guardian");
     const args = call.args();
     const pausesItself =
       Address.fromScAddress(call.contractAddress()).toString() === expected.writzLendId &&
@@ -50,7 +46,7 @@ export class GuardianSigner {
       args[0]!.switch() === xdr.ScValType.scvAddress() &&
       Address.fromScAddress(args[0]!.address()).toString() === this.publicKey;
     if (!pausesItself) throw new Error("guardian signer refuses any call but guardian_pause of its own account on writz-lend");
-    if (!/^\d+$/.test(tx.fee) || Number(tx.fee) > expected.maxFeeStroops) throw new Error(`guardian signer refuses a fee of ${tx.fee} stroops, above the ${expected.maxFeeStroops} allowed`);
+    refuseFeeAbove(tx, expected.maxFeeStroops, "guardian");
     tx.sign(this.#keypair);
     return { signedTxXdr: tx.toXDR(), signerAddress: this.publicKey };
   }

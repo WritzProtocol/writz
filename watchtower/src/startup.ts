@@ -5,7 +5,7 @@ import type { Logger } from "./log.ts";
 import { buildSources } from "./sources.ts";
 import { type LendProbe, probeContracts } from "./stellar/contracts.ts";
 import type { HorizonReader } from "./stellar/horizon.ts";
-import { readLendAdmin } from "./stellar/lend.ts";
+import { readLendAdmin, readLendRoles } from "./stellar/lend.ts";
 import type { StellarReader } from "./stellar/rpc.ts";
 
 export class StartupError extends Error {
@@ -79,7 +79,33 @@ export async function startup(config: Config, deps: StartupDeps): Promise<Quorum
     throw new StartupError("WATCHTOWER_RELAYER_ACCOUNT does not exist on the configured Stellar network");
   }
   if (config.guardian.pauseMode) await verifyGuardian(config, config.guardian.signer.publicKey, deps);
+  if (config.writeOff.enabled) await verifyWriteOff(config, config.writeOff.signer.publicKey, deps);
   return reads;
+}
+
+/** The write-off job refuses to start unless its key is an account that holds no other role. */
+async function verifyWriteOff(config: Config, account: string, deps: StartupDeps): Promise<void> {
+  if (account === config.relayer.account) {
+    throw new StartupError("write-off job: the write-off key is the relayer account; the write-off job needs a dedicated account");
+  }
+  let guardian: unknown;
+  let roles: { admin: string; keeper: string };
+  try {
+    guardian = await deps.stellar.simulateRead(config.writzLendId, "get_guardian");
+    roles = await readLendRoles(deps.stellar, config.writzLendId);
+  } catch (err) {
+    throw new StartupError(`write-off job: could not read writz-lend's roles: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  for (const [role, holder] of [
+    ["guardian", guardian],
+    ["admin", roles.admin],
+    ["keeper", roles.keeper],
+  ] as const) {
+    if (holder === account) throw new StartupError(`write-off job: the write-off key is the writz-lend ${role}; the write-off job needs a dedicated account`);
+  }
+  if ((await deps.horizon.account(account)) === null) {
+    throw new StartupError(`write-off job: the write-off account ${account} does not exist on the configured Stellar network; fund it for fees`);
+  }
 }
 
 /** Pause mode refuses to start unless the key it holds is the contract's guardian and nothing else. */

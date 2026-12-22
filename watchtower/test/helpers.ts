@@ -6,7 +6,7 @@ import { silentLogger } from "../src/log.ts";
 import type { HorizonReader } from "../src/stellar/horizon.ts";
 import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import { type Config, loadAnomalyCheck, loadChainChecks, loadCollateralCheck, loadConfigCheck, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
+import { type Config, loadAnomalyCheck, loadChainChecks, loadCollateralCheck, loadConfigCheck, loadDefaultCheck, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -230,7 +230,9 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     anomaly: loadAnomalyCheck({}),
     configChanges: loadConfigCheck({}),
     collateral: loadCollateralCheck({}),
+    defaults: loadDefaultCheck({}),
     guardian: { pauseMode: false, keyIgnored: false },
+    writeOff: { enabled: false },
     heartbeat: undefined,
     ...overrides,
   };

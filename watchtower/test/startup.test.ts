@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { silentLogger } from "../src/log.ts";
 import { GuardianSigner } from "../src/guardian/signer.ts";
 import { startup, StartupError } from "../src/startup.ts";
+import { WriteOffSigner } from "../src/writeoff/signer.ts";
 import { baseConfig, fakeFetch, FakeHorizon, FakeStellar, LEND_ID, MAINNET_GENESIS, RELAYER, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
 
 type Net = "signet" | "mainnet" | "custom" | "down";
@@ -176,6 +177,65 @@ describe("startup in pause mode", () => {
 
   test("read-only mode reads nothing about the guardian", async () => {
     // No get_guardian answer, no configuration entry and no guardian account: still starts.
+    expect((await run(SIGNETS)).verifiedCount()).toBe(3);
+  });
+});
+
+describe("startup with the write-off job", () => {
+  const SIGNETS = { a: "signet", b: "signet", node: "signet" } as const;
+  const ADMIN = WriteOffSigner.random().publicKey;
+  const KEEPER = WriteOffSigner.random().publicKey;
+  const GUARDIAN = WriteOffSigner.random().publicKey;
+
+  /** A writz-lend with the given roles, and a Horizon where the write-off account exists. */
+  function writeOffSetup(signer: WriteOffSigner, roles: { admin?: string; keeper?: string; guardian?: string | null | Error; relayer?: string } = {}) {
+    const st = stellar();
+    st.reads.set(`${LEND_ID}.get_guardian`, roles.guardian === undefined ? GUARDIAN : roles.guardian);
+    st.data.set(`${LEND_ID}.["Config"]`, { admin: roles.admin ?? ADMIN, keeper: roles.keeper ?? KEEPER, paused: false, min_confirmations: 1, max_total_borrowed: 1n });
+    const horizon = new FakeHorizon();
+    horizon.accounts.add(signer.publicKey);
+    if (roles.relayer !== undefined) horizon.accounts.add(roles.relayer);
+    const overrides = {
+      writeOff: { enabled: true as const, signer, feeStroops: 100_000, maxResourceFeeStroops: 10_000_000 },
+      ...(roles.relayer === undefined ? {} : { relayer: { ...baseConfig().relayer, account: roles.relayer } }),
+    };
+    return { st, horizon, go: () => run(SIGNETS, overrides, st, async () => {}, horizon) };
+  }
+
+  test("starts when the write-off key is a dedicated account", async () => {
+    expect((await writeOffSetup(WriteOffSigner.random()).go()).verifiedCount()).toBe(3);
+  });
+
+  test("starts when writz-lend has no guardian", async () => {
+    expect((await writeOffSetup(WriteOffSigner.random(), { guardian: null }).go()).verifiedCount()).toBe(3);
+  });
+
+  test("refuses a write-off key that holds another role", async () => {
+    const cases: [string, (me: string) => Parameters<typeof writeOffSetup>[1], RegExp][] = [
+      ["relayer", (me) => ({ relayer: me }), /is the relayer account/],
+      ["guardian", (me) => ({ guardian: me }), /is the writz-lend guardian/],
+      ["admin", (me) => ({ admin: me }), /is the writz-lend admin/],
+      ["keeper", (me) => ({ keeper: me }), /is the writz-lend keeper/],
+    ];
+    for (const [role, roles, error] of cases) {
+      const signer = WriteOffSigner.random();
+      await expect(writeOffSetup(signer, roles(signer.publicKey)).go(), role).rejects.toThrow(error);
+    }
+  });
+
+  test("refuses when writz-lend's roles cannot be read", async () => {
+    await expect(writeOffSetup(WriteOffSigner.random(), { guardian: new Error("rpc down") }).go()).rejects.toThrow(/could not read writz-lend's roles/);
+  });
+
+  test("refuses when the write-off account does not exist", async () => {
+    const signer = WriteOffSigner.random();
+    const { horizon, go } = writeOffSetup(signer);
+    horizon.accounts.delete(signer.publicKey);
+    await expect(go()).rejects.toThrow(/write-off account G.* does not exist/);
+  });
+
+  test("with the job off nothing about it is read", async () => {
+    // No get_guardian answer and no configuration entry: still starts.
     expect((await run(SIGNETS)).verifiedCount()).toBe(3);
   });
 });

@@ -11,7 +11,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * saw. A restart resumes from here, so it neither replays alerts nor skips
  * events. W8 keeps the planned changes it matched, the ledgers of
  * configuration events and the last configuration entry hashes; W11 what it
- * last found for each position's collateral. In pause mode the guardian keeps
+ * last found for each position's collateral; W12 each position's timelock
+ * height and the write-offs it sent. In pause mode the guardian keeps
  * every incident it paused for, so a restart never pauses twice for one.
  */
 
@@ -121,6 +122,21 @@ export interface CollateralRecord {
   /** JSON of the finding while the collateral is spent and the loan open. */
   failure: string | null;
   lastCheckedMs: number | null;
+}
+
+/** What W12 keeps about a position: its timelock height, fixed for its life, once read. */
+export interface LoanRecord {
+  txid: string;
+  timelockHeight: number | null;
+  /** `Closed`, `Liquidated` or `Defaulted` once read so: it is not read again. */
+  finalStatus: string | null;
+}
+
+/** A `write_off` transaction W12 sent and saw confirmed. */
+export interface WriteOffRecord {
+  txid: string;
+  transaction: string;
+  sentAt: number;
 }
 
 /** A header W5 has compared with the sources. */
@@ -240,6 +256,16 @@ export class StateStore {
         final_status TEXT,
         failure TEXT,
         last_checked_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS loans (
+        txid TEXT PRIMARY KEY,
+        timelock_height INTEGER,
+        final_status TEXT
+      );
+      CREATE TABLE IF NOT EXISTS write_offs (
+        txid TEXT PRIMARY KEY,
+        tx_hash TEXT NOT NULL,
+        sent_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS guardian_incidents (
         source TEXT NOT NULL,
@@ -468,6 +494,36 @@ export class StateStore {
       )
       .all()
       .map((r) => r.failure);
+  }
+
+  /**
+   * Every position W12 still follows: each deposit recorded, whatever its
+   * W9 verdict, not yet read as closed, liquidated or written off, oldest
+   * deposit first, with its timelock height once read.
+   */
+  openLoans(): LoanRecord[] {
+    return this.db
+      .query<{ txid: string; timelock_height: number | null; final_status: string | null }, []>(
+        "SELECT d.txid, l.timelock_height, l.final_status FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
+      )
+      .all()
+      .map((r) => ({ txid: r.txid, timelockHeight: r.timelock_height, finalStatus: r.final_status }));
+  }
+
+  setLoan(l: LoanRecord): void {
+    this.db
+      .query("INSERT INTO loans (txid, timelock_height, final_status) VALUES (?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status")
+      .run(l.txid, l.timelockHeight, l.finalStatus);
+  }
+
+  /** Record a confirmed write-off; the first one recorded for a position is kept. */
+  recordWriteOff(w: WriteOffRecord): void {
+    this.db.query("INSERT OR IGNORE INTO write_offs (txid, tx_hash, sent_at) VALUES (?, ?, ?)").run(w.txid, w.transaction, w.sentAt);
+  }
+
+  writeOff(txid: string): WriteOffRecord | null {
+    const row = this.db.query<{ txid: string; tx_hash: string; sent_at: number }, [string]>("SELECT * FROM write_offs WHERE txid = ?").get(txid);
+    return row ? { txid: row.txid, transaction: row.tx_hash, sentAt: row.sent_at } : null;
   }
 
   /** Record an incident once, as pending; returns whether it was new. */

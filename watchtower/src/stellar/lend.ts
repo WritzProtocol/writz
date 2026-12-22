@@ -81,11 +81,20 @@ async function configEntry(stellar: StellarReader, lendId: string): Promise<Reco
   return struct(raw, "writz-lend configuration");
 }
 
+function address(value: unknown, what: string): string {
+  if (typeof value !== "string" || !(StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))) throw new TypeError(`${what} is not an address`);
+  return value;
+}
+
 /** writz-lend's admin, read from its configuration entry. */
 export async function readLendAdmin(stellar: StellarReader, lendId: string): Promise<string> {
-  const { admin } = await configEntry(stellar, lendId);
-  if (typeof admin !== "string" || !(StrKey.isValidEd25519PublicKey(admin) || StrKey.isValidContract(admin))) throw new TypeError("writz-lend configuration admin is not an address");
-  return admin;
+  return address((await configEntry(stellar, lendId)).admin, "writz-lend configuration admin");
+}
+
+/** writz-lend's admin and designated keeper, read from its configuration entry. */
+export async function readLendRoles(stellar: StellarReader, lendId: string): Promise<{ admin: string; keeper: string }> {
+  const c = await configEntry(stellar, lendId);
+  return { admin: address(c.admin, "writz-lend configuration admin"), keeper: address(c.keeper, "writz-lend configuration keeper") };
 }
 
 /** `total_borrowed` of `get_pool_totals`, in USDC stroops. */
