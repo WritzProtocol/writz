@@ -213,7 +213,7 @@ pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<Byt
 
 ### `supply_usdc`
 
-Lender supplies USDC to the pool, making it available for borrowing. Lenders earn `supply_rate_bp()` APR on their supplied amount.
+Lender supplies USDC to the pool, making it available for borrowing. Lenders earn `supply_rate_bp()` APR on their supplied amount. A balance can also fall, when a written-off debt exceeds the reserve (see `write_off`). Refused with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero.
 
 ```rust
 pub fn supply_usdc(supplier: Address, amount: i128) -> Result<(), WritzLendError>
@@ -229,7 +229,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 
 ### `borrow`
 
-Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`.
+Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, and any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero.
 
 ```rust
 pub fn borrow(borrower: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<(), WritzLendError>
@@ -253,6 +253,20 @@ Liquidate an undercollateralized position. Accepted only while H is at least `LI
 
 ```rust
 pub fn liquidate(keeper: Address, txid: BytesN<32>) -> Result<(), WritzLendError>
+```
+
+### `write_off`
+
+Writes off the debt of a defaulted position. Permissionless: no signature is required, no USDC moves, and it works while the pool is paused. A position is in default when it is `Active`, owes debt, and the `bitcoin-spv` tip has reached its timelock height H minus 287, exactly where `liquidate` stops accepting it, so every tip height admits one of the two and none admits both.
+
+The debt, with interest accrued to the current ledger, leaves `total_borrowed`, so it stops accruing interest and stops counting in utilization. The loss is absorbed in a fixed order: the protocol reserve first, in full; then every lender at once through `supply_index`, the decrease rounded up, against the lenders; then anything beyond what the lenders hold goes to `ProtocolState::unabsorbed_loss`. The position becomes `Defaulted` with `usdc_debt` zero, and a `written_off` event records the split. A `Defaulted` position is final: `repay`, `borrow` and `liquidate` refuse it with `PositionNotActive`, and `publish_release_psbt` with `PositionNotClosed`. Its BTC stays in its script until the timelock height.
+
+Refused with `PositionNotFound`, `PositionNotActive` (closed, liquidated or already written off), `NotDefaulted` (no debt, or the tip below H - 287), or `StaleBitcoinTip` when `bitcoin-spv` has no tip or a chain switch is pending (`get_pending_reorg`). The tip's age is not checked: an old tip under-reports the height, so it can only delay a write-off.
+
+After a write-off that leaves the supply index below one tenth of its starting value, or any `unabsorbed_loss`, `supply_usdc` and `borrow` are refused with `PoolImpaired`. `unabsorbed_loss` is never lowered and no admin call clears it, so a non-zero value stops new supply and borrows for the life of the contract.
+
+```rust
+pub fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>
 ```
 
 ### `set_max_total_borrowed`
@@ -353,7 +367,7 @@ pub fn set_guardian(caller: Address, guardian: Option<Address>) -> Result<(), Wr
 
 ### `guardian_pause`
 
-Pauses new deposits, borrows and USDC supply. Guardian only: refused with `Unauthorized` when no guardian is set or the caller is not the configured one. It sets the same flag as `set_paused`, so `repay`, `withdraw_supply`, `liquidate` and `publish_release_psbt` keep working, and it emits `guardian_paused`. On a pool that is already paused the call succeeds without a write or an event. The guardian cannot unpause and has no other privilege; only the admin unpauses, with `set_paused`.
+Pauses new deposits, borrows and USDC supply. Guardian only: refused with `Unauthorized` when no guardian is set or the caller is not the configured one. It sets the same flag as `set_paused`, so `repay`, `withdraw_supply`, `liquidate`, `write_off` and `publish_release_psbt` keep working, and it emits `guardian_paused`. On a pool that is already paused the call succeeds without a write or an event. The guardian cannot unpause and has no other privilege; only the admin unpauses, with `set_paused`.
 
 ```rust
 pub fn guardian_pause(guardian: Address) -> Result<(), WritzLendError>
@@ -371,7 +385,7 @@ pub fn get_guardian() -> Option<Address>
 
 Publishes a co-signed Path A release PSBT for a repaid position. Relayer only.
 
-Only a `Closed` position takes a release, whether it was closed by repaying its debt or by the zero-debt close: an `Active` or `Liquidated` position is refused with `PositionNotClosed`. A position holds one release. Publishing the same bytes again succeeds without a write, so a relayer retry is harmless, and different bytes are refused with `ReleaseAlreadyPublished`, so a stored release is never replaced.
+Only a `Closed` position takes a release, whether it was closed by repaying its debt or by the zero-debt close: an `Active`, `Liquidated` or `Defaulted` position is refused with `PositionNotClosed`. A position holds one release. Publishing the same bytes again succeeds without a write, so a relayer retry is harmless, and different bytes are refused with `ReleaseAlreadyPublished`, so a stored release is never replaced.
 
 ```rust
 pub fn publish_release_psbt(relayer: Address, txid: BytesN<32>, psbt: Bytes) -> Result<(), WritzLendError>
@@ -387,7 +401,7 @@ pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
 
 ### `get_position`
 
-Returns the position for the given Bitcoin txid, or `None`. An `Active` position is projected to the current ledger, as the next write would compute it: `usdc_debt` includes the interest accrued since the position was last touched, `debt_index` is the projected borrow index (the value of `get_borrow_index`) and `last_update_ledger` is the current ledger. Nothing is written. `Closed` and `Liquidated` positions are returned as stored. Repaying the returned `usdc_debt` in the same ledger closes the position.
+Returns the position for the given Bitcoin txid, or `None`. An `Active` position is projected to the current ledger, as the next write would compute it: `usdc_debt` includes the interest accrued since the position was last touched, `debt_index` is the projected borrow index (the value of `get_borrow_index`) and `last_update_ledger` is the current ledger. Nothing is written. `Closed`, `Liquidated` and `Defaulted` positions are returned as stored. Repaying the returned `usdc_debt` in the same ledger closes the position.
 
 ```rust
 pub fn get_position(txid: BytesN<32>) -> Option<Position>
@@ -437,7 +451,7 @@ pub fn get_supply_rate_bp() -> i128
 
 ### `get_protocol_state`
 
-The protocol state exactly as stored at the last write. Its indexes and totals exclude interest accrued since `index_ledger`; use the projected views for current values.
+The protocol state exactly as stored at the last write. Its indexes and totals exclude interest accrued since `index_ledger`; use the projected views for current values. `unabsorbed_loss` is the written-off debt neither the reserve nor the lenders could absorb.
 
 ```rust
 pub fn get_protocol_state() -> ProtocolState
@@ -519,6 +533,7 @@ Topic fields are in **bold**.
 | `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey |
 | `RepayEvent` | `repay` | **txid**, usdc_amount |
 | `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid |
+| `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height |
 | `SupplyEvent` | `supply` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
 | `WithdrawEvent` | `withdraw` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
 | `PausedSetEvent` | `paused_set` | **admin**, paused |
@@ -550,7 +565,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 6 | `DepositTooSmall` | The BTC deposit is below the minimum required amount. |
 | 7 | `PositionAlreadyExists` | A position already exists for this Bitcoin txid. |
 | 8 | `PositionNotFound` | No position found for the given Bitcoin txid. |
-| 9 | `PositionNotActive` | The position is not in Active status (already closed or liquidated). |
+| 9 | `PositionNotActive` | The position is not in Active status (closed, liquidated or written off as defaulted). |
 | 10 | `ExceedsCollateralRatio` | The borrow amount would exceed the maximum loan-to-value ratio. |
 | 11 | `InsufficientLiquidity` | Not enough USDC liquidity in the pool. |
 | 12 | `RepayExceedsDebt` | Repayment amount exceeds the outstanding debt. |
@@ -572,12 +587,14 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 28 | `InvalidEntryTtl` | A constructor or `set_entry_ttl` `entry_ttl_ledgers` is outside `MIN_ENTRY_TTL_LEDGERS..=MAX_ENTRY_TTL_LEDGERS`. |
 | 29 | `UserKeyIsProtocolKey` | `user_pubkey` equals the protocol's co-signing key. Every key in the Writz script must be distinct, or the holder of that one key could complete the cooperative path alone. |
 | 30 | `TimelockTooSoon` | The borrow would leave fewer than `borrow_timelock_margin_blocks` (4,320 by default) between the `bitcoin-spv` tip and the position's timelock height. |
-| 31 | `StaleBitcoinTip` | `bitcoin-spv` has no tip yet, or its tip header is older than `max_tip_age_secs`, so the current Bitcoin height is not known well enough to measure a timelock against. |
+| 31 | `StaleBitcoinTip` | The current Bitcoin height is not known well enough to measure a timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and `liquidate`, its tip header is older than `max_tip_age_secs`, or, for `write_off`, a chain switch is still rewriting its height index. |
 | 32 | `LiquidationWindowClosed` | Fewer than `LIQUIDATION_CUTOFF_BLOCKS` (288) blocks remain between the `bitcoin-spv` tip and the position's timelock height, so the borrower's unilateral exit is about to open and a liquidation is no longer accepted. |
 | 33 | `InvalidTimelockParams` | A `set_borrow_timelock_margin` or `set_max_tip_age` value is outside its allowed range. |
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
-| 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated. |
+| 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated or written off. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |
 | 82 | `BitcoinTipNotUpdated` | `borrow` was refused because the `bitcoin-spv` tip last changed more than `max_tip_age_secs` of ledger time ago: the light client has stopped receiving headers, whatever time its tip header claims. |
+| 83 | `NotDefaulted` | `write_off` was refused because the position is not in default: it owes nothing, or the `bitcoin-spv` tip is still more than 287 blocks below its timelock height, so it can still be repaid or liquidated. |
+| 84 | `PoolImpaired` | `supply_usdc` or `borrow` was refused because written-off debt has impaired the pool: the supply index is below one tenth of its starting value, or some loss exceeded what the reserve and the lenders could absorb. Repay, withdraw, liquidate and write-off keep working. |

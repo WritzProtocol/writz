@@ -26,7 +26,9 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * position W9 found clean (its block and the outputs paying the position are
  * recorded then), on the quorum of sources:
  *
- * - Unspent: nothing. `Closed` or `Liquidated`: never watched again.
+ * - Unspent: nothing. `Closed`, `Liquidated` or `Defaulted` (written off, so
+ *   the borrower reclaiming it through the timelock is expected): never
+ *   watched again.
  * - Spent, and still `Active` when read again after the spend was seen: the
  *   spend height (the spending block's, when a source agreeing on the spend
  *   names it, otherwise the sources' current tip, as for a spend still in the
@@ -44,7 +46,7 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * least recently checked first, so every position is checked in turn. A
  * position whose read lacks a quorum keeps what it last found and makes the
  * run inconclusive. A finding stays open until the position is read unspent,
- * closed or liquidated.
+ * closed, liquidated or written off.
  */
 export function collateralCheck(config: CollateralCheckConfig, store: StateStore): PolledCheck {
   return {

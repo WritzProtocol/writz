@@ -2,6 +2,7 @@
 
 mod error;
 mod events;
+mod loss;
 mod oracle;
 mod rates;
 mod storage;
@@ -15,12 +16,13 @@ use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
     GuardianSetEvent, LiquidateEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
     PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent, SupplyEvent,
-    WithdrawEvent,
+    WithdrawEvent, WrittenOffEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
 use soroban_sdk::{
-    contract, contractimpl, panic_with_error, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Vec,
+    contract, contractimpl, panic_with_error, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val,
+    Vec,
 };
 use spv_types::{btc_parser, key_proof, script, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
@@ -329,7 +331,11 @@ impl WritzLendContract {
 
     /// Lender supplies USDC to the pool, making it available for borrowing.
     /// The deposit is stored as scaled units, so the lender's balance grows
-    /// with `supply_index` as borrowers pay interest.
+    /// with `supply_index` as borrowers pay interest, and falls with it if a
+    /// written-off debt exceeds the reserve.
+    ///
+    /// Refused with `PoolImpaired` while the supply index is below one tenth
+    /// of its starting value or a loss was left unabsorbed (see `write_off`).
     pub fn supply_usdc(
         env: Env,
         supplier: Address,
@@ -345,6 +351,9 @@ impl WritzLendContract {
         // Credit the interval that just ended to the existing lenders before
         // this supply joins them, so a supply earns nothing from the past.
         accrue_global(&env, &mut proto);
+        if loss::is_impaired(&proto) {
+            return Err(WritzLendError::PoolImpaired);
+        }
 
         let scaled = amount.saturating_mul(rates::INDEX_ONE) / proto.supply_index;
         if scaled <= 0 {
@@ -453,7 +462,10 @@ impl WritzLendContract {
     /// keeps the borrower's unilateral exit at least the margin away from
     /// any loan.
     ///
-    /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`.
+    /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`,
+    /// and any borrow with `PoolImpaired` while the supply index is below one
+    /// tenth of its starting value or a loss was left unabsorbed (see
+    /// `write_off`).
     pub fn borrow(
         env: Env,
         borrower: Address,
@@ -495,6 +507,9 @@ impl WritzLendContract {
 
         // Accrue interest first so the collateral check is accurate.
         accrue_position_interest(&env, &mut pos, &mut proto);
+        if loss::is_impaired(&proto) {
+            return Err(WritzLendError::PoolImpaired);
+        }
 
         // Check pool has enough liquidity.
         let available = total_supply_assets(&proto, proto.supply_index)
@@ -710,6 +725,83 @@ impl WritzLendContract {
         set_protocol(&env, &proto);
 
         LiquidateEvent { txid, keeper, bonus_paid }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    // ── Write-off ─────────────────────────────────────────────────────────────
+
+    /// Writes off the debt of a defaulted position. Permissionless: anyone
+    /// may call it, it needs no signature and moves no USDC, and it works
+    /// while the pool is paused.
+    ///
+    /// A position is in default when it is `Active`, owes debt, and the
+    /// `bitcoin-spv` tip has reached its timelock height H minus 287:
+    /// exactly where `liquidate` stops (`H >= tip + LIQUIDATION_CUTOFF_BLOCKS`
+    /// no longer holds), so a debt is always either liquidatable or
+    /// written off, never both. From there the protocol has no way left to
+    /// collect it: the borrower can reclaim the Bitcoin alone from block
+    /// H + 1.
+    ///
+    /// The debt, with interest accrued to this ledger, leaves
+    /// `total_borrowed`, so it stops accruing interest, stops counting in
+    /// utilization, and stops being credited to the lenders and the reserve.
+    /// The loss is absorbed by `loss::absorb_loss`: the reserve first, in
+    /// full, then every lender at once through `supply_index`, rounded
+    /// against the lenders, and any remainder in `unabsorbed_loss`. The
+    /// position becomes `Defaulted` with `usdc_debt` zero, and a
+    /// `written_off` event records the split.
+    ///
+    /// Refused with:
+    /// - `PositionNotFound`, or `PositionNotActive` for a position that is
+    ///   closed, liquidated or already written off;
+    /// - `NotDefaulted` when the position owes nothing, or while the tip is
+    ///   below H - 287;
+    /// - `StaleBitcoinTip` when `bitcoin-spv` has no tip or a chain switch
+    ///   is still rewriting its height index. The tip's age is not checked:
+    ///   an old tip under-reports the height, so it can only delay a
+    ///   write-off, never bring one forward.
+    pub fn write_off(env: Env, txid: BytesN<32>) -> Result<(), WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        if pos.status != PositionStatus::Active {
+            return Err(WritzLendError::PositionNotActive);
+        }
+        if pos.usdc_debt <= 0 {
+            return Err(WritzLendError::NotDefaulted);
+        }
+
+        let tip_height = known_tip_height(&env, &config)?;
+        if timelock_clears(pos.timelock_height, tip_height, LIQUIDATION_CUTOFF_BLOCKS) {
+            return Err(WritzLendError::NotDefaulted);
+        }
+
+        let mut proto = get_protocol(&env);
+        accrue_position_interest(&env, &mut pos, &mut proto);
+
+        // Per-position rounding can leave a debt a few stroops above what
+        // remains in `total_borrowed`; never take off more than is there.
+        let debt = pos.usdc_debt.min(proto.total_borrowed).max(0);
+        proto.total_borrowed -= debt;
+        let split = loss::absorb_loss(&mut proto, debt);
+
+        pos.usdc_debt = 0;
+        pos.status = PositionStatus::Defaulted;
+        set_position(&env, &txid, &pos, ttl);
+        set_protocol(&env, &proto);
+
+        WrittenOffEvent {
+            txid,
+            debt,
+            from_reserve: split.from_reserve,
+            from_lenders: split.from_lenders,
+            unabsorbed: split.unabsorbed,
+            supply_index_before: split.supply_index_before,
+            supply_index_after: split.supply_index_after,
+            tip_height,
+        }
         .publish(&env);
 
         Ok(())
@@ -1012,8 +1104,8 @@ impl WritzLendContract {
     /// Relayer only.
     ///
     /// Only a `Closed` position takes a release, whether it was closed by
-    /// repaying its debt or by the zero-debt close: an `Active` or
-    /// `Liquidated` position is refused with `PositionNotClosed`. A position
+    /// repaying its debt or by the zero-debt close: an `Active`, `Liquidated`
+    /// or `Defaulted` position is refused with `PositionNotClosed`. A position
     /// holds one release. Publishing the same bytes again succeeds without a
     /// write, so a relayer retry is harmless, and different bytes are refused
     /// with `ReleaseAlreadyPublished`, so a stored release is never replaced.
@@ -1057,8 +1149,8 @@ impl WritzLendContract {
     /// An `Active` position comes back with interest accrued to the current
     /// ledger, as the next write would compute it: `usdc_debt` includes it,
     /// and `debt_index` and `last_update_ledger` are the projected borrow
-    /// index and the current ledger. Nothing is written. `Closed` and
-    /// `Liquidated` positions are returned as stored.
+    /// index and the current ledger. Nothing is written. `Closed`,
+    /// `Liquidated` and `Defaulted` positions are returned as stored.
     pub fn get_position(env: Env, txid: BytesN<32>) -> Option<Position> {
         get_position(&env, &txid, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
     }
@@ -1224,6 +1316,30 @@ fn fresh_tip(env: &Env, config: &Config) -> Result<TipStatus, WritzLendError> {
         return Err(WritzLendError::StaleBitcoinTip);
     }
     Ok(tip)
+}
+
+/// The `bitcoin-spv` tip height, whatever its age, for `write_off`. Fails
+/// closed with `StaleBitcoinTip` when there is no tip (or its header is no
+/// longer stored), and while a chain switch is pending: the best tip has
+/// already moved to the new chain but its height index is still being
+/// rewritten. The pending switch is read as a raw value and only tested for
+/// presence, so this does not depend on the shape of `PendingReorg`.
+fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
+    let tip: Option<TipStatus> = env.invoke_contract(
+        &config.spv_contract,
+        &Symbol::new(env, "get_tip_status"),
+        Vec::new(env),
+    );
+    let tip = tip.ok_or(WritzLendError::StaleBitcoinTip)?;
+    let pending: Val = env.invoke_contract(
+        &config.spv_contract,
+        &Symbol::new(env, "get_pending_reorg"),
+        Vec::new(env),
+    );
+    if !pending.is_void() {
+        return Err(WritzLendError::StaleBitcoinTip);
+    }
+    Ok(tip.height)
 }
 
 /// True when the timelock height lies at least `blocks` above the tip.

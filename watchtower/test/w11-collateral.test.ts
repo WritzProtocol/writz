@@ -20,7 +20,7 @@ const spentAt = (height: number): Outspend => ({ status: "spent-confirmed", spen
 const spentCore: Outspend = { status: "spent-confirmed", spendingTxid: null, spendingHeight: null };
 const spentMempool: Outspend = { status: "spent-mempool", spendingTxid: SPENDER, spendingHeight: null };
 
-function position(status: "Active" | "Closed" | "Liquidated" = "Active") {
+function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Active") {
   return {
     btc_satoshis: 20_000n,
     usdc_debt: 55_000_000n,
@@ -32,7 +32,7 @@ function position(status: "Active" | "Closed" | "Liquidated" = "Active") {
 }
 
 /** writz-lend answering `get_position` with each status in turn, the last one from then on. */
-function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | null)[]) {
+function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | "Defaulted" | null)[]) {
   const stellar = new FakeStellar();
   let read = 0;
   const list = statuses.length > 0 ? statuses : ["Active" as const];
@@ -97,8 +97,8 @@ describe("W11 collateral spent while its loan is open", () => {
     expect(findings[0]).toMatchObject({ severity: "page", values: { spendHeight: TIMELOCK + 7 } });
   });
 
-  test("a closed or liquidated position whose collateral is spent raises nothing, and is not watched again", async () => {
-    for (const status of ["Closed", "Liquidated"] as const) {
+  test("a closed, liquidated or written-off position whose collateral is spent raises nothing, and is not watched again", async () => {
+    for (const status of ["Closed", "Liquidated", "Defaulted"] as const) {
       const sources = [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)];
       const { findings, store } = await run(stellarWith(status), sources);
       expect(findings).toEqual([]);

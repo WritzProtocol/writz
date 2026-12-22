@@ -92,7 +92,8 @@ export function debtAt(p: Pick<RawPosition, "usdc_debt" | "debt_index">, borrowI
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
-export type ChainPositionStatus = "active" | "closed" | "liquidated";
+/** `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
+export type ChainPositionStatus = "active" | "closed" | "liquidated" | "defaulted";
 
 /** A `writz-lend` position as the chain holds it, with its debt brought up to the latest ledger. */
 export interface ChainPosition {
@@ -118,6 +119,7 @@ const STATUS: Record<RawPosition["status"]["tag"], ChainPositionStatus> = {
   Active: "active",
   Closed: "closed",
   Liquidated: "liquidated",
+  Defaulted: "defaulted",
 };
 
 /** Pure: shapes a raw `get_position` result, projecting its debt to `ledger`. */

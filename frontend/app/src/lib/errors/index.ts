@@ -325,6 +325,24 @@ const RULES: Rule[] = [
     }),
   },
   {
+    match: /^PoolImpaired$/,
+    contract: "writz-lend",
+    build: () => ({
+      headline: "The pool took a loss from an unpaid loan and is not taking new deposits or loans.",
+      safety: "No USDC moved.",
+      action: "You can still repay and withdraw. Check the pool before supplying again.",
+    }),
+  },
+  {
+    match: /^NotDefaulted$/,
+    contract: "writz-lend",
+    build: () => ({
+      headline: "This loan can still be repaid or liquidated, so it can't be written off yet.",
+      safety: "Nothing changed.",
+      action: "Refresh the loan to see where it stands.",
+    }),
+  },
+  {
     match: /^RepayExceedsDebt$/,
     contract: "writz-lend",
     build: () => ({

@@ -2,7 +2,8 @@
  * Decodes a `writz-lend` RPC event into an archive row.
  *
  * Every archived event has its subject in the second topic: the position
- * txid, the supplier's address, or for the guardian events the admin who set
+ * txid (including `written_off`, a defaulted position's write-off), the
+ * supplier's address, or for the guardian events the admin who set
  * the guardian and the guardian who paused. Other administrative events are
  * not archived, so they decode to null. Contracts deployed before the
  * guardian role never emit its events; their archive is unchanged. An event with an archived name that does not have that
@@ -17,6 +18,7 @@ const ARCHIVED = new Set([
   "repay",
   "repay_full",
   "liquidate",
+  "written_off",
   "supply",
   "withdraw",
   "guardian_set",

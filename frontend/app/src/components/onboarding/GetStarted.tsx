@@ -10,16 +10,17 @@ import { useGuide } from "./useGuide";
 import { guideLoan, guideProgress, type GuideLoan, type GuideStepId } from "@/lib/onboarding/guide";
 import { satsToBtcInput, suggestDepositSats } from "@/lib/onboarding/defaults";
 import type { ClaimState } from "@/lib/onboarding/autoClaim";
+import type { Position } from "@/lib/position/types";
 import { CopyButton, ExternalLink, Spinner } from "@/components/ui";
 import { useShellAccount } from "@/components/shell/account";
 import * as ui from "@/components/ui/styles";
 import * as hm from "@/components/home/styles";
 
 /** The loan's state as the guide reads it: the derived status first, the local hint otherwise. */
-function guideStatus(kind: string, local: GuideLoan["status"]): GuideLoan["status"] {
+function guideStatus(kind: string, local: Position["status"]): GuideLoan["status"] {
   if (kind === "released" || kind === "releasing") return "released";
   if (kind === "repaid_locked") return "closed";
-  if (kind === "liquidated") return "liquidated";
+  if (kind === "liquidated" || kind === "defaulted" || local === "defaulted") return "liquidated";
   return local;
 }
 

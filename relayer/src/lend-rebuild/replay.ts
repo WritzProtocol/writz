@@ -1,7 +1,7 @@
 /** What the archived events say the contract's state must be. */
 import type { LendEventRow } from "../lend-events/store.js";
 
-export type ExpectedStatus = "Active" | "Closed" | "Liquidated";
+export type ExpectedStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 export interface ReplayedState {
   /** By position txid (internal byte order, hex). */
@@ -35,6 +35,9 @@ export function replay(rows: LendEventRow[]): ReplayedState {
         break;
       case "liquidate":
         positions.set(row.subject, "Liquidated");
+        break;
+      case "written_off":
+        positions.set(row.subject, "Defaulted");
         break;
       case "supply":
         scaledBySupplier.set(row.subject, (scaledBySupplier.get(row.subject) ?? 0n) + scaledAmount(row));
