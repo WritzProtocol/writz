@@ -209,7 +209,7 @@ export async function releaseBtc(params: {
   const chain = await deps.read(position.txid);
   if (!chain) throw new Error("PositionNotFound");
   if (chain.depositor !== stellarAddress) throw new Error("Unauthorized");
-  if (chain.status === "liquidated") throw new Error("PositionNotActive");
+  if (chain.status === "liquidated" || chain.status === "defaulted") throw new Error("PositionNotActive");
   if (chain.status === "active") {
     if (chain.debtStroops > 0n) throw new Error("LoanNotRepaid");
     await deps.close({ txid: position.txid, owner: stellarAddress, signTransaction, emit });

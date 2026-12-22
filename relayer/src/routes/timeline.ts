@@ -64,7 +64,7 @@ export interface Timeline {
   positionId: string;
   /** The depositor's Stellar address; null only if neither the position nor a borrow names it. */
   owner: string | null;
-  /** writz-lend's `PositionStatus` ("Active", "Closed", "Liquidated"); null when the entry is not readable. */
+  /** writz-lend's `PositionStatus` ("Active", "Closed", "Liquidated", "Defaulted"); null when the entry is not readable. */
   status: string | null;
   /** False when a source could not be read in full; `gaps` says which. */
   complete: boolean;

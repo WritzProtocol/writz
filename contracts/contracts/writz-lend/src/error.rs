@@ -21,7 +21,8 @@ pub enum WritzLendError {
     PositionAlreadyExists = 7,
     /// No position found for the given Bitcoin txid.
     PositionNotFound = 8,
-    /// The position is not in Active status (already closed or liquidated).
+    /// The position is not in Active status (closed, liquidated or written
+    /// off as defaulted).
     PositionNotActive = 9,
     /// The borrow amount would exceed the maximum loan-to-value ratio.
     ExceedsCollateralRatio = 10,
@@ -82,9 +83,10 @@ pub enum WritzLendError {
     /// (4,320 by default) between the `bitcoin-spv` tip and the position's
     /// timelock height.
     TimelockTooSoon = 30,
-    /// `bitcoin-spv` has no tip yet, or its tip header is older than
-    /// `max_tip_age_secs`, so the current Bitcoin height is not known well
-    /// enough to measure a timelock against.
+    /// The current Bitcoin height is not known well enough to measure a
+    /// timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and
+    /// `liquidate`, its tip header is older than `max_tip_age_secs`, or, for
+    /// `write_off`, a chain switch is still rewriting its height index.
     StaleBitcoinTip = 31,
     /// Fewer than `LIQUIDATION_CUTOFF_BLOCKS` (288) blocks remain between the
     /// `bitcoin-spv` tip and the position's timelock height, so the
@@ -103,7 +105,8 @@ pub enum WritzLendError {
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
     /// `publish_release_psbt` was called for a position that is not
-    /// `Closed`: it still owes debt, was never closed, or was liquidated.
+    /// `Closed`: it still owes debt, was never closed, or was liquidated or
+    /// written off.
     PositionNotClosed = 80,
     /// `publish_release_psbt` was called with a PSBT that differs from the
     /// release already stored for the position. A stored release is never
@@ -113,4 +116,13 @@ pub enum WritzLendError {
     /// than `max_tip_age_secs` of ledger time ago: the light client has
     /// stopped receiving headers, whatever time its tip header claims.
     BitcoinTipNotUpdated = 82,
+    /// `write_off` was refused because the position is not in default: it
+    /// owes nothing, or the `bitcoin-spv` tip is still more than 287 blocks
+    /// below its timelock height, so it can still be repaid or liquidated.
+    NotDefaulted = 83,
+    /// `supply_usdc` or `borrow` was refused because written-off debt has
+    /// impaired the pool: the supply index is below one tenth of its starting
+    /// value, or some loss exceeded what the reserve and the lenders could
+    /// absorb. Repay, withdraw, liquidate and write-off keep working.
+    PoolImpaired = 84,
 }

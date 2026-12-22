@@ -27,6 +27,11 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * recorded then), on the quorum of sources:
  *
  * - Unspent: nothing. `Closed` or `Liquidated`: never watched again.
+ * - `Defaulted` (written off): watched like an open loan until its
+ *   `timelock_height`, since a spend before it still needs the protocol key
+ *   and is `critical`. Once the sources' tip reaches it unspent, or the
+ *   collateral is spent at or after it (the borrower's time-lock exit,
+ *   expected once the debt is written off), never watched again.
  * - Spent, and still `Active` when read again after the spend was seen: the
  *   spend height (the spending block's, when a source agreeing on the spend
  *   names it, otherwise the sources' current tip, as for a spend still in the
@@ -44,7 +49,8 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * least recently checked first, so every position is checked in turn. A
  * position whose read lacks a quorum keeps what it last found and makes the
  * run inconclusive. A finding stays open until the position is read unspent,
- * closed or liquidated.
+ * closed or liquidated, or until a written-off position's collateral is read
+ * spent at or after its time lock.
  */
 export function collateralCheck(config: CollateralCheckConfig, store: StateStore): PolledCheck {
   return {
@@ -84,11 +90,16 @@ export function collateralCheck(config: CollateralCheckConfig, store: StateStore
   };
 }
 
+/** An open loan, or a written-off one: both are watched until judged final. */
+function watchable(p: LendPosition): boolean {
+  return p.status === "Active" || p.status === "Defaulted";
+}
+
 async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promise<number | null>): Promise<Outcome> {
   const lend = ctx.contracts.writzLend;
   const position = await readPosition(ctx.stellar, lend, w.txid);
   if (position === null) return { kind: "unknown", reason: "writz-lend has no position for a credited deposit" };
-  if (position.status !== "Active") return { kind: "final", status: position.status };
+  if (!watchable(position)) return { kind: "final", status: position.status };
 
   const spent: SpentOutput[] = [];
   const heights: number[] = [];
@@ -115,13 +126,19 @@ async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promis
     });
     heights.push(...agreeing.flatMap((o) => (o.spendingHeight === null ? [] : [o.spendingHeight])));
   }
-  if (spent.length === 0) return { kind: "unspent" };
+  if (spent.length === 0) {
+    if (position.status !== "Defaulted") return { kind: "unspent" };
+    // Written off: watched until the time lock, then the borrower may reclaim alone.
+    const t = await tipHeight();
+    if (t === null) return { kind: "unknown", reason: "no quorum on the sources' tip height" };
+    return t >= position.timelockHeight ? { kind: "final", status: position.status } : { kind: "unspent" };
+  }
 
   // Read again: a release or liquidation recorded while the spend was being
   // looked up closes the position, and the spend is then expected.
   const now: LendPosition | null = await readPosition(ctx.stellar, lend, w.txid);
   if (now === null) return { kind: "unknown", reason: "writz-lend has no position for a credited deposit" };
-  if (now.status !== "Active") return { kind: "final", status: now.status };
+  if (!watchable(now)) return { kind: "final", status: now.status };
 
   let spendHeight: number;
   let heightFrom: "spending-block" | "tip";
@@ -136,6 +153,9 @@ async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promis
     heightFrom = "tip";
   }
   const beforeTimelock = spendHeight < now.timelockHeight;
+  const writtenOff = now.status === "Defaulted";
+  // A written-off debt is no longer owed: the time-lock exit is then expected.
+  if (writtenOff && !beforeTimelock) return { kind: "final", status: now.status };
   const spenders = [...new Set(spent.flatMap((s) => s.spendingTxids))];
   const spenderText = spenders.length > 0 ? `by ${spenders.join(", ")}` : "by a transaction the agreeing sources do not name";
   return {
@@ -144,11 +164,11 @@ async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promis
       key: `collateral:${w.txid}`,
       severity: beforeTimelock ? "critical" : "page",
       summary:
-        `Collateral of open position ${w.txid} was spent ${spenderText} at height ${spendHeight}${heightFrom === "tip" ? " (the sources' tip)" : ""}, ` +
+        `Collateral of ${writtenOff ? "written-off" : "open"} position ${w.txid} was spent ${spenderText} at height ${spendHeight}${heightFrom === "tip" ? " (the sources' tip)" : ""}, ` +
         (beforeTimelock
           ? `before its time lock at ${now.timelockHeight}: only the cooperative path could spend it and writz-lend recorded no release or liquidation`
           : `at or after its time lock at ${now.timelockHeight}: the borrower used the time-lock exit`) +
-        ` (debt ${usdc(now.usdcDebt)})`,
+        (writtenOff ? "" : ` (debt ${usdc(now.usdcDebt)})`),
       // The tip and the debt move every run, so they stay in the summary.
       values: { txid: w.txid, outputs: spent, timelockHeight: now.timelockHeight, spendHeight: heightFrom === "spending-block" ? spendHeight : null, heightFrom },
       sources: [...sources],

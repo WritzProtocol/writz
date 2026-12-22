@@ -110,6 +110,21 @@ impl MockSpv {
         })
     }
 
+    /// The chain switch still rewriting the height index: `None` unless a
+    /// test started one with `set_pending_reorg`. The real contract returns a
+    /// `PendingReorg`; `writz-lend` only tests whether one is present.
+    pub fn get_pending_reorg(env: Env) -> Option<u32> {
+        env.storage().instance().get(&symbol_short!("reorg"))
+    }
+
+    pub fn set_pending_reorg(env: Env, next_height: Option<u32>) {
+        let store = env.storage().instance();
+        match next_height {
+            Some(h) => store.set(&symbol_short!("reorg"), &h),
+            None => store.remove(&symbol_short!("reorg")),
+        }
+    }
+
     pub fn set_tip(env: Env, height: u32) {
         env.storage()
             .instance()
@@ -3455,9 +3470,11 @@ fn one_test_can_hold_several_positions() {
 // ── Lender yield invariants, property test (#258) ─────────────────────────────
 //
 // Random sequences of supply, partial and full withdraw, borrow, partial and
-// full repay, and ledger advances, over 1 to 5 lenders and 1 to 3 positions.
-// After every call, five invariants must hold; a call the contract rejects
-// must leave them holding too. Fixed seeds, so a failure names its sequence.
+// full repay, ledger advances and Bitcoin tip advances, over 1 to 5 lenders
+// and 1 to 3 positions. After a tip advance every position it put in default
+// is written off at once, as a prompt keeper would. After every call, six
+// invariants must hold; a call the contract rejects must leave them holding
+// too. Fixed seeds, so a failure names its sequence.
 
 /// Sequences run by default; each has 1 to `MAX_OPS` operations. Every call
 /// runs on the real contract in the Soroban test host (about 2.5 ms per call
@@ -3526,6 +3543,15 @@ struct Pool<'a> {
     supply_index: i128,
     borrow_index: i128,
     ops: i128,
+    /// The mock `bitcoin-spv` tip height.
+    tip: u32,
+    /// Write-offs of the last operation: the supply index the first one
+    /// started from and the last one left, and what the reserve absorbed.
+    written_off: Option<(i128, i128)>,
+    from_reserve: i128,
+    /// Write-offs accepted, and how many took from the lenders, over the run.
+    write_offs: u64,
+    lender_losses: u64,
 }
 
 impl Pool<'_> {
@@ -3533,8 +3559,15 @@ impl Pool<'_> {
     /// look, at the scaled balance they held over it.
     fn observe(&mut self, seq: u64) -> Projection {
         let p = projection(self.s);
-        // 3. Monotone indexes.
-        assert!(p.supply_index >= self.supply_index, "seq {seq}: supply index fell {} -> {}", self.supply_index, p.supply_index);
+        // 3. Monotone indexes, except that a write-off lowers the supply
+        // index, from exactly where it stood to exactly what its event says.
+        match self.written_off.take() {
+            Some((from, to)) => {
+                assert_eq!(from, self.supply_index, "seq {seq}: write-off started from another supply index");
+                assert_eq!(p.supply_index, to, "seq {seq}: supply index is not the written-off one");
+            }
+            None => assert!(p.supply_index >= self.supply_index, "seq {seq}: supply index fell {} -> {}", self.supply_index, p.supply_index),
+        }
         assert!(p.borrow_index >= self.borrow_index, "seq {seq}: borrow index fell {} -> {}", self.borrow_index, p.borrow_index);
         for l in self.lenders.iter_mut() {
             l.earned_e18 += l.scaled * (p.supply_index - self.supply_index);
@@ -3563,9 +3596,25 @@ impl Pool<'_> {
             broken.push(std::format!("2: assets + reserve - borrowed = {owed} > held {held}"));
         }
 
+        // 6. Solvency counting only what can still be collected: the USDC
+        // held plus every debt that is not past the liquidation cutoff covers
+        // every lender's claim and the reserve. Without write-offs a
+        // defaulted debt keeps accruing and this fails.
+        let uncollectable: i128 = self
+            .positions
+            .iter()
+            .map(|t| self.s.client.get_position(t).unwrap())
+            .filter(|pos| pos.status == PositionStatus::Active && pos.timelock_height < self.tip + 288)
+            .map(|pos| pos.usdc_debt)
+            .sum();
+        let collectable = p.total_borrowed - uncollectable;
+        if held + collectable < claims + p.reserve {
+            broken.push(std::format!("6: held {held} + collectable {collectable} < claims {claims} + reserve {}", p.reserve));
+        }
+
         // 4. No lender over-withdraws: the USDC they received is at most what
-        // they put in plus their share of the interest, give or take a stroop
-        // of rounding per operation.
+        // they put in plus their share of the interest, less their share of
+        // any write-off, give or take a stroop of rounding per operation.
         for l in self.lenders.iter() {
             let bound = l.supplied + l.earned_e18 / crate::rates::INDEX_ONE + self.ops;
             if l.withdrawn > bound {
@@ -3586,6 +3635,27 @@ impl Pool<'_> {
 /// Runs one generated operation. Returns whether the contract accepted it.
 fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
     let s = pool.s;
+    if rng.range(0, 19) == 0 {
+        // The Bitcoin tip advances; every position now in default is
+        // written off in the same ledger.
+        pool.tip += rng.range(0, 3_000) as u32;
+        spv_mock(s).set_tip(&pool.tip);
+        for txid in pool.positions.clone() {
+            let before = s.client.get_supply_index();
+            if s.client.try_write_off(&txid).is_ok() {
+                let event = last_pool_event(s);
+                assert_eq!(event_i128(&event, "supply_index_before"), before);
+                let from = pool.written_off.map_or(before, |(from, _)| from);
+                pool.written_off = Some((from, event_i128(&event, "supply_index_after")));
+                pool.from_reserve += event_i128(&event, "from_reserve");
+                pool.write_offs += 1;
+                if event_i128(&event, "from_lenders") > 0 {
+                    pool.lender_losses += 1;
+                }
+            }
+        }
+        return true;
+    }
     match rng.range(0, 7) {
         0 => {
             let i = rng.range(0, pool.lenders.len() as u64 - 1) as usize;
@@ -3637,6 +3707,7 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
 
 #[test]
 fn lender_yield_invariants_hold_over_random_sequences() {
+    let (mut write_offs, mut lender_losses) = (0u64, 0u64);
     for seq in 0..invariant_sequences() {
         let mut rng = Lcg(0x5eed_0000 + seq);
         let s = setup();
@@ -3661,18 +3732,24 @@ fn lender_yield_invariants_hold_over_random_sequences() {
             supply_index: crate::rates::INDEX_ONE,
             borrow_index: crate::rates::INDEX_ONE,
             ops: 0,
+            tip: MOCK_TIP_HEIGHT,
+            written_off: None,
+            from_reserve: 0,
+            write_offs: 0,
+            lender_losses: 0,
         };
 
         let mut before = pool.observe(seq);
         for _ in 0..rng.range(1, MAX_OPS) {
             let ledger = s.env.ledger().sequence();
+            pool.from_reserve = 0;
             let accepted = run_op(&mut pool, &before, &mut rng);
             pool.ops += 1;
             pool.refresh_scaled();
             let after = pool.observe(seq);
 
             // 5. Exact fee: a write that accrues adds floor(15% of the
-            // interest) to the reserve, and nothing else touches it here.
+            // interest) to the reserve, and only a write-off takes from it.
             let wrote = accepted && after.stored.index_ledger == ledger && before.stored.index_ledger != ledger;
             if wrote {
                 let delta = before.total_borrowed - before.stored.total_borrowed;
@@ -3681,15 +3758,407 @@ fn lender_yield_invariants_hold_over_random_sequences() {
                     delta * 1_500 / 10_000,
                     "seq {seq}: fee is not 15% of {delta}",
                 );
-                assert_eq!(after.stored.reserve_usdc, before.reserve, "seq {seq}: stored reserve is not the accrued one");
+                assert_eq!(after.stored.reserve_usdc, before.reserve - pool.from_reserve, "seq {seq}: stored reserve is not the accrued one");
             } else if after.stored.index_ledger == before.stored.index_ledger {
-                assert_eq!(after.stored.reserve_usdc, before.stored.reserve_usdc, "seq {seq}: reserve moved without an accrual");
+                assert_eq!(after.stored.reserve_usdc, before.stored.reserve_usdc - pool.from_reserve, "seq {seq}: reserve moved without an accrual");
             }
 
             pool.check(seq, &after);
             before = after;
         }
+        write_offs += pool.write_offs;
+        lender_losses += pool.lender_losses;
     }
+    // The run must reach write-offs, and some must go past the reserve.
+    assert!(write_offs > 0 && lender_losses > 0, "write-offs {write_offs}, past the reserve {lender_losses}");
+}
+
+// ── Write-off of defaulted positions ─────────────────────────────────────────
+//
+// A loan that is neither repaid nor liquidated by the time the Bitcoin tip
+// reaches H - 287 can no longer be collected: `write_off` takes it off the
+// books, the reserve absorbs the loss first and the lenders the rest.
+
+fn try_write_off(s: &Setup, txid: &BytesN<32>) -> Result<(), WritzLendError> {
+    match s.client.try_write_off(txid) {
+        Ok(Ok(())) => Ok(()),
+        Err(Ok(err)) => Err(err),
+        other => panic!("unexpected write_off result: {:?}", other),
+    }
+}
+
+fn pool_cash(s: &Setup) -> i128 {
+    TokenClient::new(&s.env, &s.usdc).balance(&s.client.address)
+}
+
+/// What lenders and the reserve are credited with, minus what the pool holds
+/// or can still collect: cash plus every debt except that of `Active`
+/// positions the tip has put past the liquidation cutoff. Positive means the
+/// pool owes more than it can ever pay back.
+fn solvency_gap(s: &Setup, positions: &[BytesN<32>]) -> i128 {
+    let totals = s.client.get_pool_totals();
+    let tip = spv_mock(s).get_tip_status().unwrap().height;
+    let uncollectable: i128 = positions
+        .iter()
+        .map(|t| s.client.get_position(t).unwrap())
+        .filter(|p| p.status == PositionStatus::Active && p.timelock_height < tip + 288)
+        .map(|p| p.usdc_debt)
+        .sum();
+    let collectable = totals.total_borrowed - uncollectable;
+    totals.total_supply_assets + totals.reserve_usdc - (pool_cash(s) + collectable)
+}
+
+/// One lender, one loan of 199 USDC against 300 USDC of collateral, left
+/// unpaid for about four months, then the tip at H - 287.
+fn defaulted_position(s: &Setup, supply: i128) -> BytesN<32> {
+    let txid = setup_with_supply_and_deposit(s, supply);
+    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 2_000_000);
+    spv_mock(s).set_tip(&(TEST_TIMELOCK - 287));
+    txid
+}
+
+/// The defect this closes: a loan left unpaid past the liquidation cutoff
+/// stayed in `total_borrowed` and kept accruing, so lenders and the reserve
+/// were credited with interest that would never be paid, and their claims
+/// grew past what the pool holds. Once written off, the claims match the
+/// pool again and stop growing.
+#[test]
+fn a_defaulted_loan_stops_accruing_once_written_off() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    let positions = [txid.clone()];
+
+    // Before the write-off: the claims exceed the pool, and the gap grows.
+    let gap = solvency_gap(&s, &positions);
+    assert!(gap > 0, "the unpaid debt's interest is not credited: gap {gap}");
+    s.env.ledger().set_sequence_number(1_000 + 2_000_000 + 1_000_000);
+    let later = solvency_gap(&s, &positions);
+    assert!(later > gap, "the gap does not grow: {gap} -> {later}");
+
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    let pos = s.client.get_position(&txid).unwrap();
+    assert_eq!(pos.status, PositionStatus::Defaulted);
+    assert_eq!(pos.usdc_debt, 0);
+    let after = s.client.get_pool_totals();
+    assert_eq!(after.total_borrowed, 0);
+    assert!(solvency_gap(&s, &positions) <= 0, "claims exceed the pool after the write-off");
+
+    // A year later nothing has accrued on the written-off debt.
+    s.env.ledger().set_sequence_number(1_000 + 3_000_000 + 6_311_520);
+    let year = s.client.get_pool_totals();
+    assert_eq!(year, after);
+    assert!(solvency_gap(&s, &positions) <= 0);
+
+    // And the lender can take out everything the pool says they own.
+    let balance = s.client.get_supply_balance(&s.supplier);
+    assert!(balance > 0);
+    s.client.withdraw_supply(&s.supplier, &balance);
+    assert!(pool_cash(&s) >= s.client.get_pool_totals().reserve_usdc);
+}
+
+/// At H - 288 the loan can still be liquidated, so it is not in default.
+#[test]
+fn write_off_is_refused_while_a_liquidation_is_still_accepted() {
+    let s = setup();
+    let txid = undercollateralized_position(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 288));
+    let before = s.client.get_protocol_state();
+    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::NotDefaulted));
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+    assert_eq!(s.client.get_protocol_state().total_borrowed, before.total_borrowed);
+    assert_eq!(try_liquidate(&s, &txid), Ok(()));
+}
+
+/// At H - 287 a liquidation is refused, and the write-off is accepted: no
+/// tip height admits both, and none admits neither.
+#[test]
+fn write_off_is_accepted_where_a_liquidation_is_refused() {
+    let s = setup();
+    let txid = undercollateralized_position(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    assert_eq!(try_liquidate(&s, &txid), Err(WritzLendError::LiquidationWindowClosed));
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Defaulted);
+}
+
+#[test]
+fn write_off_is_accepted_after_the_timelock() {
+    let s = setup();
+    let txid = undercollateralized_position(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK + 1_000));
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+}
+
+/// A reserve that covers the loss absorbs all of it: lender balances do not move.
+#[test]
+fn the_reserve_absorbs_a_loss_it_covers() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &2_500_000_000_i128);
+    let paid = deposit_as(&s, &BytesN::from_array(&s.env, &[0x31; 32]));
+    let unpaid = deposit_as(&s, &BytesN::from_array(&s.env, &[0x32; 32]));
+    s.client.borrow(&s.depositor, &paid, &1_990_000_000_i128);
+    s.client.borrow(&s.depositor, &unpaid, &10_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 3_000_000);
+    let debt = s.client.get_position(&paid).unwrap().usdc_debt;
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
+    s.client.repay(&s.depositor, &paid, &debt);
+
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    let loss = s.client.get_position(&unpaid).unwrap().usdc_debt;
+    let before = s.client.get_pool_totals();
+    let balance = s.client.get_supply_balance(&s.supplier);
+    let index = s.client.get_supply_index();
+    assert!(before.reserve_usdc > loss, "reserve {} does not cover {loss}", before.reserve_usdc);
+
+    assert_eq!(try_write_off(&s, &unpaid), Ok(()));
+    let event = last_pool_event(&s);
+    assert_eq!(event_i128(&event, "debt"), loss);
+    assert_eq!(event_i128(&event, "from_reserve"), loss);
+    assert_eq!(event_i128(&event, "from_lenders"), 0);
+    assert_eq!(event_i128(&event, "unabsorbed"), 0);
+    let after = s.client.get_pool_totals();
+    assert_eq!(after.reserve_usdc, before.reserve_usdc - loss);
+    assert_eq!(after.total_borrowed, before.total_borrowed - loss);
+    assert_eq!(s.client.get_supply_index(), index);
+    assert_eq!(s.client.get_supply_balance(&s.supplier), balance);
+}
+
+/// What the reserve cannot cover lowers every lender's balance at once, in
+/// proportion, rounded against the lenders.
+#[test]
+fn the_lenders_absorb_what_the_reserve_cannot() {
+    let s = setup();
+    let second = Address::generate(&s.env);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&second, &1_000_000_000_i128);
+    s.client.supply_usdc(&second, &1_000_000_000_i128);
+    let txid = defaulted_position(&s, 1_654_000_000);
+
+    let loss = s.client.get_position(&txid).unwrap().usdc_debt;
+    let before = s.client.get_pool_totals();
+    let a = s.client.get_supply_balance(&s.supplier);
+    let b = s.client.get_supply_balance(&second);
+    let index = s.client.get_supply_index();
+    assert!(loss > before.reserve_usdc);
+
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    let event = last_pool_event(&s);
+    let to_lenders = loss - before.reserve_usdc;
+    assert_eq!(event_i128(&event, "debt"), loss);
+    assert_eq!(event_i128(&event, "from_reserve"), before.reserve_usdc);
+    assert_eq!(event_i128(&event, "from_lenders"), to_lenders);
+    assert_eq!(event_i128(&event, "unabsorbed"), 0);
+    assert_eq!(event_i128(&event, "supply_index_before"), index);
+    assert_eq!(event_i128(&event, "supply_index_after"), s.client.get_supply_index());
+
+    let after = s.client.get_pool_totals();
+    assert_eq!(after.reserve_usdc, 0);
+    assert_eq!(after.total_borrowed, before.total_borrowed - loss);
+    assert_eq!(s.client.get_protocol_state().unabsorbed_loss, 0);
+    let lost = (a - s.client.get_supply_balance(&s.supplier)) + (b - s.client.get_supply_balance(&second));
+    assert!(lost >= to_lenders, "lenders lost {lost} < {to_lenders}");
+    assert!(lost <= to_lenders + 2, "lenders lost {lost}, more than {to_lenders} and a stroop each");
+    // Each lender takes the share their balance is of the whole.
+    let a_lost = a - s.client.get_supply_balance(&s.supplier);
+    assert!((a_lost - to_lenders * a / (a + b)).abs() <= 2);
+}
+
+/// A loss that takes the supply index below a tenth of its start impairs the
+/// pool: no new supply or borrow, while lenders can still take out what is left.
+#[test]
+fn a_heavy_loss_impairs_the_pool() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_000_000_000);
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    let index = s.client.get_supply_index();
+    assert!(index < crate::rates::INDEX_ONE / 10, "index {index}");
+
+    assert_eq!(
+        s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+    spv_mock(&s).set_tip(&MOCK_TIP_HEIGHT);
+    let other = deposit_as(&s, &BytesN::from_array(&s.env, &[0x33; 32]));
+    assert_eq!(
+        s.client.try_borrow(&s.depositor, &other, &1_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+    let left = s.client.get_supply_balance(&s.supplier);
+    assert!(left > 0);
+    s.client.withdraw_supply(&s.supplier, &left);
+}
+
+/// Seeds a loss neither the reserve nor the lenders absorbed.
+fn seed_unabsorbed_loss(s: &Setup, amount: i128) {
+    s.env.as_contract(&s.client.address, || {
+        let mut p = crate::storage::get_protocol(&s.env);
+        p.unabsorbed_loss = amount;
+        crate::storage::set_protocol(&s.env, &p);
+    });
+}
+
+/// Any unabsorbed loss impairs the pool for good: supply and borrow are
+/// refused, and nothing the admin can do lifts it. Everything that lets
+/// users exit or settles a loan keeps working.
+#[test]
+fn an_unabsorbed_loss_impairs_the_pool_for_good() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &20_000_000_i128);
+    let repaid = deposit_as(&s, &BytesN::from_array(&s.env, &[0x34; 32]));
+    let defaulted = deposit_as(&s, &BytesN::from_array(&s.env, &[0x35; 32]));
+    s.client.borrow(&s.depositor, &repaid, &10_000_000_i128);
+    s.client.borrow(&s.depositor, &defaulted, &10_000_000_i128);
+    spv_mock(&s).set_txid(&BytesN::from_array(&s.env, &[0xde; 32]));
+    let liquidatable = undercollateralized_position(&s);
+    seed_unabsorbed_loss(&s, 1);
+
+    s.client.set_paused(&s.admin, &true);
+    s.client.set_paused(&s.admin, &false);
+    assert_eq!(
+        s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+    assert_eq!(
+        s.client.try_borrow(&s.depositor, &repaid, &1_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+
+    let debt = s.client.get_position(&repaid).unwrap().usdc_debt;
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
+    s.client.repay(&s.depositor, &repaid, &debt);
+    assert_eq!(try_liquidate(&s, &liquidatable), Ok(()));
+    s.client.withdraw_supply(&s.supplier, &100_000_000_i128);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    assert_eq!(try_write_off(&s, &defaulted), Ok(()));
+    assert_eq!(s.client.get_protocol_state().unabsorbed_loss, 1);
+}
+
+#[test]
+fn write_off_works_while_paused() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    s.client.set_paused(&s.admin, &true);
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+}
+
+/// Nobody's signature is asked for: anyone may write off a defaulted loan.
+#[test]
+fn write_off_needs_no_signature() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&txid);
+    assert!(s.env.auths().is_empty());
+}
+
+#[test]
+fn write_off_needs_a_known_tip() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    spv_mock(&s).clear_tip();
+    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::StaleBitcoinTip));
+    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+}
+
+/// While a chain switch is pending the height is not settled: refused.
+#[test]
+fn write_off_is_refused_during_a_chain_switch() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    spv_mock(&s).set_pending_reorg(&Some(TEST_TIMELOCK - 300));
+    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::StaleBitcoinTip));
+    spv_mock(&s).set_pending_reorg(&None);
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+}
+
+/// An old tip can only under-report the height, so its age does not block.
+#[test]
+fn write_off_ignores_the_tip_age() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    spv_mock(&s).set_hdr_age(&(48 * 60 * 60));
+    spv_mock(&s).set_upd_age(&(48 * 60 * 60));
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+}
+
+#[test]
+fn write_off_refuses_a_position_that_owes_nothing() {
+    let s = setup();
+    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::NotDefaulted));
+}
+
+#[test]
+fn write_off_refuses_an_unknown_or_finished_position() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    let unknown = BytesN::from_array(&s.env, &[0x77; 32]);
+    assert_eq!(try_write_off(&s, &unknown), Err(WritzLendError::PositionNotFound));
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::PositionNotActive));
+
+    let closed = deposit_as(&s, &BytesN::from_array(&s.env, &[0x36; 32]));
+    s.client.repay(&s.depositor, &closed, &0_i128);
+    assert_eq!(try_write_off(&s, &closed), Err(WritzLendError::PositionNotActive));
+}
+
+/// A defaulted position is final: no repayment, borrow, liquidation or release.
+#[test]
+fn a_defaulted_position_is_final() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&txid);
+
+    assert_eq!(s.client.try_repay(&s.depositor, &txid, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    assert_eq!(s.client.try_repay(&s.depositor, &txid, &0_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    spv_mock(&s).set_tip(&MOCK_TIP_HEIGHT);
+    assert_eq!(s.client.try_borrow(&s.depositor, &txid, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    assert_eq!(try_liquidate(&s, &txid), Err(WritzLendError::PositionNotActive));
+    let psbt = Bytes::from_slice(&s.env, b"release");
+    assert_eq!(
+        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        Err(Ok(WritzLendError::PositionNotClosed))
+    );
+    assert_eq!(s.client.get_release_psbt(&txid), None);
+}
+
+#[test]
+fn a_defaulted_position_is_returned_as_stored() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&txid);
+    s.env.ledger().set_sequence_number(1_000 + 9_000_000);
+    let pos = s.client.get_position(&txid).unwrap();
+    assert_eq!(pos.status, PositionStatus::Defaulted);
+    assert_eq!(pos.usdc_debt, 0);
+    assert_eq!(s.client.get_health_ratio_bp(&txid), i128::MAX);
+}
+
+#[test]
+fn the_written_off_event_carries_every_field() {
+    use crate::events::WrittenOffEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    let txid = defaulted_position(&s, 2_654_000_000);
+    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
+    let reserve = s.client.get_pool_totals().reserve_usdc;
+    let index = s.client.get_supply_index();
+    s.client.write_off(&txid);
+    let event = last_pool_event(&s);
+
+    let expected = WrittenOffEvent {
+        txid: txid.clone(),
+        debt,
+        from_reserve: reserve,
+        from_lenders: debt - reserve,
+        unabsorbed: 0,
+        supply_index_before: index,
+        supply_index_after: s.client.get_protocol_state().supply_index,
+        tip_height: TEST_TIMELOCK - 287,
+    };
+    assert_eq!(event, expected.to_xdr(&s.env, &s.client.address));
 }
 
 // ── Contract instance and code TTL ───────────────────────────────────────────

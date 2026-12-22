@@ -11,7 +11,7 @@ import type { Position } from "writz-lend";
  * Throws unless the position is `Closed`. A `repay_full` event is only
  * emitted when `repay` closes a position, so the watcher co-signs a release
  * for a position the contract reports as closed and nothing else: an
- * `Active` or `Liquidated` position read back at handling time is refused.
+ * `Active`, `Liquidated` or `Defaulted` position read back at handling time is refused.
  */
 export function assertPositionClosed(position: Pick<Position, "status">, txidDisplay: string): void {
   const status = position.status.tag;

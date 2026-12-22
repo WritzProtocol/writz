@@ -20,7 +20,7 @@ const spentAt = (height: number): Outspend => ({ status: "spent-confirmed", spen
 const spentCore: Outspend = { status: "spent-confirmed", spendingTxid: null, spendingHeight: null };
 const spentMempool: Outspend = { status: "spent-mempool", spendingTxid: SPENDER, spendingHeight: null };
 
-function position(status: "Active" | "Closed" | "Liquidated" = "Active") {
+function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Active") {
   return {
     btc_satoshis: 20_000n,
     usdc_debt: 55_000_000n,
@@ -32,7 +32,7 @@ function position(status: "Active" | "Closed" | "Liquidated" = "Active") {
 }
 
 /** writz-lend answering `get_position` with each status in turn, the last one from then on. */
-function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | null)[]) {
+function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | "Defaulted" | null)[]) {
   const stellar = new FakeStellar();
   let read = 0;
   const list = statuses.length > 0 ? statuses : ["Active" as const];
@@ -104,6 +104,38 @@ describe("W11 collateral spent while its loan is open", () => {
       expect(findings).toEqual([]);
       expect(store.watchedCollateral(10)).toEqual([]);
     }
+  });
+
+  test("a written-off position whose collateral is spent before the time lock is critical, and is still watched", async () => {
+    const { findings, store } = await run(stellarWith("Defaulted"), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ key: `collateral:${TXID}`, severity: "critical", values: { spendHeight: TIMELOCK - 1, timelockHeight: TIMELOCK } });
+    expect(findings[0]!.summary).toContain(`Collateral of written-off position ${TXID}`);
+    expect(findings[0]!.summary).toContain("only the cooperative path could spend it");
+    expect(findings[0]!.summary).not.toContain("debt");
+    expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+  });
+
+  test("a written-off position whose collateral is spent at or after the time lock raises nothing, and is not watched again", async () => {
+    for (const height of [TIMELOCK, TIMELOCK + 7]) {
+      const { findings, store } = await run(stellarWith("Defaulted"), [source("a", spentAt(height)), source("b", spentAt(height)), source("c", spentCore)]);
+      expect(findings).toEqual([]);
+      expect(store.watchedCollateral(10)).toEqual([]);
+    }
+  });
+
+  test("a written-off position with unspent collateral is watched until the tip reaches its time lock", async () => {
+    const below = await run(stellarWith("Defaulted"), [source("a", unspent, TIMELOCK - 1), source("b", unspent, TIMELOCK - 1), source("c", unspent, TIMELOCK - 1)]);
+    expect(below).toMatchObject({ findings: [], inconclusive: [] });
+    expect(below.store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+    const at = await run(stellarWith("Defaulted"), [source("a", unspent, TIMELOCK), source("b", unspent, TIMELOCK), source("c", unspent, TIMELOCK)], below.store);
+    expect(at).toMatchObject({ findings: [], inconclusive: [] });
+    expect(at.store.watchedCollateral(10)).toEqual([]);
+  });
+
+  test("a position written off while the spend was looked up is still judged against its time lock", async () => {
+    const { findings } = await run(stellarWith("Active", "Defaulted"), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)]);
+    expect(findings[0]).toMatchObject({ severity: "critical", values: { spendHeight: TIMELOCK - 1 } });
   });
 
   test("a position closed while the spend was looked up raises nothing", async () => {

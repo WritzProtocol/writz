@@ -7,7 +7,7 @@
  * read, so a loan can render before its reads land. BigInt fields are decimal
  * strings for JSON-safe persistence.
  */
-export type PositionStatus = "active" | "closed" | "released" | "liquidated";
+export type PositionStatus = "active" | "closed" | "released" | "liquidated" | "defaulted";
 
 export interface Position {
   /** Stable local id: the Bitcoin deposit txid, display order. */

@@ -56,7 +56,7 @@ describe("assertPositionClosed", () => {
     expect(() => assertPositionClosed(at("Closed"), "aa")).not.toThrow();
   });
 
-  test.each(["Active", "Liquidated"])("refuses to co-sign for a %s position", (tag) => {
+  test.each(["Active", "Liquidated", "Defaulted"])("refuses to co-sign for a %s position", (tag) => {
     expect(() => assertPositionClosed(at(tag), "aa")).toThrow(`position aa is ${tag}, not Closed`);
   });
 });

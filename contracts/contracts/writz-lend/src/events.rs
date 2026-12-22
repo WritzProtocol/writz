@@ -52,6 +52,29 @@ pub struct LiquidateEvent {
     pub bonus_paid: i128,
 }
 
+/// Emitted when a defaulted position's debt is written off (`write_off`).
+///
+/// The three shares add up to `debt`: the reserve absorbs first, the lenders
+/// next through the supply index, and any remainder is `unabsorbed`. A lender
+/// balance changes by the ratio of `supply_index_after` to
+/// `supply_index_before`. No USDC moves and the Bitcoin collateral is not
+/// touched: the borrower can reclaim it through the timelock path.
+#[contractevent(topics = ["written_off"])]
+pub struct WrittenOffEvent {
+    #[topic]
+    pub txid:                BytesN<32>,
+    /// Debt taken off the books, interest included, in USDC stroops.
+    pub debt:                i128,
+    pub from_reserve:        i128,
+    pub from_lenders:        i128,
+    /// Added to `ProtocolState::unabsorbed_loss`.
+    pub unabsorbed:          i128,
+    pub supply_index_before: i128,
+    pub supply_index_after:  i128,
+    /// The `bitcoin-spv` tip height the default was measured against.
+    pub tip_height:          u32,
+}
+
 /// Emitted when a lender supplies USDC to the pool.
 ///
 /// Closes a gap noted in `docs/architecture/contract-migration-runbook.md`:

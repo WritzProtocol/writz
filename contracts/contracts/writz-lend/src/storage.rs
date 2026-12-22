@@ -163,6 +163,7 @@ pub fn get_protocol(env: &Env) -> ProtocolState {
             last_keeper_heartbeat: env.ledger().timestamp(),
             borrow_index: crate::rates::INDEX_ONE,
             index_ledger: env.ledger().sequence(),
+            unabsorbed_loss: 0,
         },
     }
 }

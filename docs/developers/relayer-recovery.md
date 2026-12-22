@@ -63,7 +63,7 @@ Verified against the chain and swapped in.
 
 The result is accepted only if all of these hold:
 
-- Every `deposit` has a position, and its status matches the replay: `repay_full` gives `Closed`, `liquidate` gives `Liquidated`, otherwise `Active`.
+- Every `deposit` has a position, and its status matches the replay: `repay_full` gives `Closed`, `liquidate` gives `Liquidated`, `written_off` gives `Defaulted`, otherwise `Active`.
 - For each supplier, `supply` minus `withdraw` in scaled units equals `get_supply_position`.
 - The sum over all suppliers equals `total_scaled_supply`.
 
