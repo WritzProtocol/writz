@@ -168,9 +168,9 @@ The SPV contract's tests cover:
 - Difficulty retargeting at period boundaries, including the 4x clamps and the proof-of-work limit
 - Heavier forks replacing the best chain and orphaning the old block
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
-- Confirmation depth, blocks at or before the checkpoint, and the consumed-deposit registry
+- Confirmation depth, blocks at or before the checkpoint, and the outpoint replay registry
 
-All 122 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
+All 133 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
 
 ---
 

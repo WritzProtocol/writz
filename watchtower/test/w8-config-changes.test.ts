@@ -61,7 +61,6 @@ const spvEvents = () => [
   recorded(SPV_ID, "ttls_set", ADMIN, map({ header_ttl_ledgers: nativeToScVal(1_555_200, { type: "u32" }), consumed_ttl_ledgers: nativeToScVal(3_110_400, { type: "u32" }) })),
   recorded(SPV_ID, "submitter_set", ADMIN, map({ submitter: addr(GUARDIAN) })),
   recorded(SPV_ID, "submitter_set", ADMIN, map({ submitter: xdr.ScVal.scvVoid() })),
-  recorded(SPV_ID, "consumer_set", ADMIN, map({ consumer: addr(LEND_ID), allowed: xdr.ScVal.scvBool(false) })),
   recorded(SPV_ID, "admin_set", ADMIN, map({ new_admin: addr(GUARDIAN) })),
 ];
 
@@ -104,7 +103,6 @@ describe("W8 configuration events", () => {
       { contract: "bitcoin-spv", name: "ttls_set", caller: ADMIN, fields: { header_ttl_ledgers: "1555200", consumed_ttl_ledgers: "3110400" } },
       { contract: "bitcoin-spv", name: "submitter_set", caller: ADMIN, fields: { submitter: GUARDIAN } },
       { contract: "bitcoin-spv", name: "submitter_set", caller: ADMIN, fields: { submitter: null } },
-      { contract: "bitcoin-spv", name: "consumer_set", caller: ADMIN, fields: { consumer: LEND_ID, allowed: "false" } },
       { contract: "bitcoin-spv", name: "admin_set", caller: ADMIN, fields: { new_admin: GUARDIAN } },
     ]);
   });
@@ -114,7 +112,7 @@ describe("W8 configuration events", () => {
     const lend = lendEvents();
     const spv = spvEvents();
     const findings = await run(stellarWith(), store, { lend, spv });
-    expect(findings).toHaveLength(16);
+    expect(findings).toHaveLength(15);
     for (const f of findings) expect(f).toMatchObject({ severity: "page", notice: true, values: { planned: null } });
     const oracle = findings.find((f) => f.values.event === "oracle_set")!;
     expect(oracle).toMatchObject({ key: `event:${lend[1]!.id}`, values: { contract: "writz-lend", caller: ADMIN, txHash: lend[1]!.txHash, ledger: 150, fields: { new_oracle: ORACLE } } });
@@ -141,6 +139,14 @@ describe("W8 configuration events", () => {
       [`event:${spv.id}`, "page", "deposit"],
     ]);
     expect(findings[0]!.summary).toContain("writz-lend emitted an event this watchtower does not know: fee_set");
+  });
+
+  test("consumer_set, which the light client no longer emits, pages as an unknown event", async () => {
+    const store = await primed();
+    const spv = recorded(SPV_ID, "consumer_set", ADMIN, map({ consumer: addr(LEND_ID), allowed: xdr.ScVal.scvBool(true) }));
+    const findings = await run(stellarWith(), store, { spv: [spv] });
+    expect(findings.map((f) => [f.key, f.severity, f.values.event])).toEqual([[`event:${spv.id}`, "page", "consumer_set"]]);
+    expect(findings[0]!.summary).toContain("bitcoin-spv emitted an event this watchtower does not know: consumer_set");
   });
 
   test("a known event with another shape pages", async () => {

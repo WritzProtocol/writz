@@ -35,6 +35,7 @@ impl MockSpv {
         min_confirmations: u32,
     ) -> SpvVerificationResult {
         env.storage().instance().set(&symbol_short!("min_conf"), &min_confirmations);
+        env.storage().instance().set(&symbol_short!("verified"), &true);
         let txid = env
             .storage()
             .instance()
@@ -58,8 +59,35 @@ impl MockSpv {
         env.storage().instance().get(&symbol_short!("min_conf")).unwrap_or(0)
     }
 
-    /// The shared registry is tested in bitcoin-spv; this mock only accepts the call.
-    pub fn consume_deposit(_env: Env, _consumer: Address, _txid: BytesN<32>) {}
+    /// The replay registry is tested in bitcoin-spv; this mock only records
+    /// the output it was asked to consume, and whether `verify_transaction`
+    /// ran before it in the same deposit.
+    pub fn consume_writz_outpoint(
+        env: Env,
+        _consumer: Address,
+        _depositor: Address,
+        _raw_tx: Bytes,
+        vout: u32,
+        _protocol_pubkey: BytesN<33>,
+        _user_pubkey: BytesN<33>,
+        _timelock_height: u32,
+        _key_sig: BytesN<65>,
+    ) -> BytesN<32> {
+        let store = env.storage().instance();
+        let verified: bool = store.get(&symbol_short!("verified")).unwrap_or(false);
+        store.set(&symbol_short!("verified"), &false);
+        store.set(&symbol_short!("ver_first"), &verified);
+        store.set(&symbol_short!("vout"), &vout);
+        store.get(&symbol_short!("txid")).unwrap_or(BytesN::from_array(&env, &[0xdeu8; 32]))
+    }
+
+    /// The `vout` the last `consume_writz_outpoint` call recorded, and
+    /// whether `verify_transaction` had run before it.
+    pub fn last_consumed(env: Env) -> Option<(u32, bool)> {
+        let store = env.storage().instance();
+        let vout: u32 = store.get(&symbol_short!("vout"))?;
+        Some((vout, store.get(&symbol_short!("ver_first")).unwrap_or(false)))
+    }
 
     /// The tip status: `MOCK_TIP_HEIGHT` unless a test moved it with
     /// `set_tip`, `None` after `clear_tip`. Its header time is `hdr_age`
@@ -440,6 +468,47 @@ fn do_deposit(s: &Setup) -> BytesN<32> {
         &fake_user_pubkey(&s.env),
         &sign_deposit(s),
     )
+}
+
+#[test]
+fn deposit_proves_inclusion_before_it_consumes_the_output() {
+    let s = setup();
+    do_deposit(&s);
+    assert_eq!(MockSpvClient::new(&s.env, &s.spv).last_consumed(), Some((0, true)));
+}
+
+#[test]
+fn deposit_consumes_the_vout_of_the_matching_output() {
+    let s = setup();
+    // The Writz output is the second output: index 1 is what gets recorded.
+    let mut spk = std::vec![0u8; s.spk.len() as usize];
+    s.spk.copy_into_slice(&mut spk);
+    let mut tx = std::vec::Vec::new();
+    tx.extend_from_slice(&1u32.to_le_bytes());
+    tx.push(0x01);
+    tx.extend_from_slice(&[0u8; 32]);
+    tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    tx.push(0x00);
+    tx.extend_from_slice(&0xffff_fffeu32.to_le_bytes());
+    tx.push(0x02);
+    let other = fake_p2wsh_spk(0x11, &s.env);
+    tx.extend_from_slice(&7_000u64.to_le_bytes());
+    tx.push(34);
+    for i in 0..34 {
+        tx.push(other.get(i).unwrap());
+    }
+    tx.extend_from_slice(&500_000u64.to_le_bytes());
+    tx.push(spk.len() as u8);
+    tx.extend_from_slice(&spk);
+    tx.extend_from_slice(&0u32.to_le_bytes());
+    let raw_tx = Bytes::from_slice(&s.env, &tx);
+
+    let txid = s.client.deposit(
+        &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &raw_tx, &s.spk,
+        &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sign_deposit(&s),
+    );
+    assert_eq!(MockSpvClient::new(&s.env, &s.spv).last_consumed(), Some((1, true)));
+    assert_eq!(s.client.get_position(&txid).unwrap().btc_satoshis, 500_000);
 }
 
 #[test]

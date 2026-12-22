@@ -20,9 +20,8 @@ interface EntrySnapshot {
  * - Each configuration event (`paused_set`, `oracle_set`, `entry_ttl_set`,
  *   `guardian_set`, `guardian_paused`, `max_total_borrowed_set`,
  *   `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`,
- *   `spv_contract_set`; `ttls_set`, `submitter_set`,
- *   `consumer_set`, `admin_set`) is a `page` naming the event, the caller,
- *   the transaction and the new values. One that matches a planned change
+ *   `spv_contract_set`; `ttls_set`, `submitter_set`, `admin_set`) is a
+ *   `page` naming the event, the caller, the transaction and the new values. One that matches a planned change
  *   (`WATCHTOWER_W8_PLANNED`) is `info` instead; a planned entry matches one
  *   event at most, so a second change with the same parameters pages.
  * - An event either contract emits that this check does not know, or a known
@@ -36,8 +35,8 @@ interface EntrySnapshot {
  *   events are read. The first poll records the hashes and says so (`info`).
  *
  * Every finding is a notice: a change is an event, alerted once. A change
- * that leaves no event and no configuration entry (`set_consumer` on a
- * bitcoin-spv without its event) cannot be seen.
+ * that leaves no event and no configuration entry cannot be seen; on
+ * bitcoin-spv that is only `set_checkpoint`, which runs once, at deployment.
  */
 export function configChangeCheck(config: ConfigCheckConfig, store: StateStore): EventCheck {
   return {

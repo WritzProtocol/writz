@@ -16,7 +16,7 @@ The flow splits into two halves with very different reproducibility:
 
 | Half | Covered how | Automated? |
 |---|---|---|
-| Soroban: deploy, register the lender as a `bitcoin-spv` consumer, supply, deposit, withdraw, and the attacks the contracts must refuse | `scripts/deploy/e2e_local.mjs` on a local Stellar network | Yes, scripted end to end and run in CI |
+| Soroban: deploy, supply, deposit, withdraw, and the attacks the contracts must refuse | `scripts/deploy/e2e_local.mjs` on a local Stellar network | Yes, scripted end to end and run in CI |
 | Bitcoin and the rest of the loan: fund a P2WSH address, confirmations, real SPV proof, borrow, repay, co-signed release | Manual, through the testnet app | No, needs Signet coins and two browser wallets |
 
 Be aware of what the scripted half does **not** prove: `e2e_local.mjs` builds a

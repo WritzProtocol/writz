@@ -110,7 +110,7 @@ The app fetches an SPV proof (the block hash, the Merkle inclusion path and the 
 2. Calls `bitcoin-spv.verify_transaction`, which checks Merkle inclusion and the required confirmations (6 on mainnet, 1 on testnet) against the proof-of-work-checked header chain stored on Stellar. No oracle and no third party vouches for the deposit.
 3. Requires the timelock to lie 1,008 to 105,000 blocks above the block that confirmed the deposit.
 4. Checks the signed message (a standard Bitcoin "sign message" signature by the key in the script, bound to this contract, your Stellar address and the txid), so nobody watching Bitcoin can register your deposit as their own.
-5. Consumes the txid in `bitcoin-spv`'s shared registry, so the same output can never back two positions, reads the deposited amount from the raw transaction and records the position, keyed by the Bitcoin txid.
+5. Reads the deposited amount from the output locked under the script, records that output in `bitcoin-spv`'s outpoint registry, shared by every Writz pool on the light client, so the same output can never back two positions, and records the position, keyed by the Bitcoin txid.
 
 See [SPV Verification](/how-it-works/spv-verification) for the full mechanics.
 

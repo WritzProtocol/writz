@@ -12,14 +12,14 @@
  *                                     relayer, protocol_pubkey,
  *                                     min_confirmations, min_deposit_satoshis,
  *                                     entry_ttl_ledgers)
- *   3. set_consumer on bitcoin-spv for writz-lend
- *   4. set_max_total_borrowed on writz-lend, when MAX_TOTAL_BORROWED is set
+ *   3. set_max_total_borrowed on writz-lend, when MAX_TOTAL_BORROWED is set
+ *
+ * writz-lend needs no registration with bitcoin-spv: every Writz pool on a
+ * light client records its deposits in the same outpoint registry.
  *
  * --lend-only redeploys writz-lend alone against an existing bitcoin-spv
  * (SPV_CONTRACT=C...), for a writz-lend change that leaves bitcoin-spv as it
- * is (#260): steps 2 to 4, with no checkpoint inputs.
- * The deployer must be bitcoin-spv's admin, since step 3 calls set_consumer
- * on it. The previous writz-lend stays a consumer until its admin removes it.
+ * is (#260): steps 2 and 3, with no checkpoint inputs.
  *
  * Without --execute it only validates the inputs and prints the plan; nothing
  * is sent. Do not run it with --execute without the project owner's explicit
@@ -269,15 +269,10 @@ out.writzLend = await deployWithConstructor({
 });
 console.log(`   ${out.writzLend}`);
 
-console.log('3. register writz-lend with the shared txid registry');
-out.txs.consumer_writz_lend = await invoke(out.bitcoinSpv, 'set_consumer', [
-  addr(admin.publicKey()), addr(out.writzLend), nativeToScVal(true),
-]);
-
 if (maxTotalBorrowed !== undefined) {
   // A borrower can reclaim BTC through the timelock exit while still owing
   // USDC, so total exposure is capped (GHSA-5rxp).
-  console.log('4. exposure cap');
+  console.log('3. exposure cap');
   out.txs.maxTotalBorrowed = await invoke(out.writzLend, 'set_max_total_borrowed', [
     addr(admin.publicKey()), nativeToScVal(maxTotalBorrowed, { type: 'i128' }),
   ]);

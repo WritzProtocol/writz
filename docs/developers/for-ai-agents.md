@@ -55,7 +55,7 @@ CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-
 - No Bitcoin mainnet, testnet3 or testnet4 verification. Signet only.
 - No Writz contract on Stellar mainnet.
 - No relayer integration route other than those listed below (the rest serve the Writz app); no API keys; no webhooks.
-- External contracts cannot call `bitcoin-spv.consume_deposit` (admin-registered consumers only).
+- External contracts cannot write the Writz namespace of the replay registry: `consume_writz_outpoint` needs a key proof naming the calling contract. They record outputs in their own namespace with `consume_outpoint`.
 
 ---
 
@@ -72,7 +72,10 @@ fn get_header(block_hash: BytesN<32>) -> Option<HeaderEntry>;
     // { prev: BytesN<32>, merkle_root: BytesN<32>, height: u32, bits: u32, time: u32, period_start_time: u32, chainwork: U256 }
 fn get_canonical_hash(height: u32) -> Option<BytesN<32>>;
 fn get_checkpoint() -> Option<Checkpoint>;
-fn is_deposit_consumed(txid: BytesN<32>) -> bool;
+// Replay registry: each output (txid, vout) at most once per namespace.
+// Namespace is an enum: Writz | Caller(Address).
+fn consume_outpoint(consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError>; // consumer.require_auth()
+fn is_outpoint_consumed(namespace: Namespace, txid: BytesN<32>, vout: u32) -> bool;
 
 pub struct SpvVerificationResult {
     pub txid: BytesN<32>,       // SHA256d(raw_tx), INTERNAL byte order

@@ -50,7 +50,7 @@ The light client's canonical chain differs from the sources' (W3), or its own ca
 The light client's checkpoint differs from Bitcoin (W1), or a header on its best chain carries chainwork that does not match its difficulty (W5).
 
 - **Confirm.** Compare `get_checkpoint` (hash, height, `bits`, time, `period_start_time`), or the header in the W5 finding (`get_header`), with at least two independent sources.
-- **Immediate action.** Pause, if the watchtower has not. Treat it as a compromise of the light client until shown otherwise: stop everything that credits value against it, including manual header submission and any other lending contract registered with `set_consumer`. List every position credited since the checkpoint or since the affected header, with its debt, and keep them in the record.
+- **Immediate action.** Pause, if the watchtower has not. Treat it as a compromise of the light client until shown otherwise: stop everything that credits value against it, including manual header submission and every other lending contract that uses the same light client. List every position credited since the checkpoint or since the affected header, with its debt, and keep them in the record.
 - **When to pause.** At once.
 - **Resume.** Not on the same light client. The checkpoint is set once and stored headers cannot be rewritten, so the fix is a new `bitcoin-spv`, deployed with a checkpoint checked against independent sources, and `writz-lend` repointed with `set_spv_contract`, or redeployed, as in the [Contract migration runbook](/architecture/contract-migration-runbook) (Track 2). Positions credited against the old light client are verified again (W9) before any unpause.
 

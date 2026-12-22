@@ -92,7 +92,7 @@ Writz removes the custodian, not every assumption. This is what each party can a
 | **Protocol co-signing key** (Bitcoin) | Refuse to co-sign a release, so the borrower waits for the timelock. A deposit's timelock can be up to 105,000 blocks (about two years) after it confirms | Move BTC without the borrower's key |
 | **Relayer** (Stellar account) | Submit Bitcoin headers (the only submitter on testnet); co-sign and publish the release transaction. The contract code takes a release only for a closed position and never replaces a stored one; the relayer checks the same before it co-signs | Move BTC without the borrower's key; rewrite stored headers |
 | **`writz-lend` admin** | Change the price source, the `bitcoin-spv` address, the keeper, the relayer, the borrow cap and other limits; pause new loans. Changes take effect immediately | Change contract code (there is no upgrade path); move BTC |
-| **`bitcoin-spv` admin** | Set the checkpoint once at deployment; choose the header submitter and which lending contracts may consume deposits | Rewrite stored headers or the checkpoint once set |
+| **`bitcoin-spv` admin** | Set the checkpoint once at deployment; choose the header submitter | Rewrite stored headers or the checkpoint once set |
 
 - **Signet headers are trusted.** Signet blocks are authenticated by a signature the contract does not verify, so on testnet the header source is the Writz relayer. On mainnet, proof-of-work at real difficulty is the security and header submission can be open to anyone.
 - **The relayer is a liveness dependency.** If no header arrives for 6 hours, new borrows and liquidations pause, and a repaid loan's release waits for the relayer. The BTC is never stuck: after the timelock the borrower spends it alone.
@@ -216,10 +216,10 @@ The P2WSH builder, address derivation and PSBT signing toolkit live in [`bitcoin
 
 | Contract | Purpose | Depends on |
 |---|---|---|
-| `bitcoin-spv` | SHA256d, proof-of-work and checkpoint-anchored difficulty checks, Merkle inclusion, block header chain, deposit txid registry | None |
+| `bitcoin-spv` | SHA256d, proof-of-work and checkpoint-anchored difficulty checks, Merkle inclusion, block header chain, outpoint replay registry | None |
 | `writz-lend` | Deposit registration, USDC lending pool (supply, withdraw, borrow, repay), interest rate model, keeper liquidation, release PSBT publication | `bitcoin-spv`, USDC, Reflector oracle |
 
-`writz-lend` consumes each deposit txid in the `bitcoin-spv` registry, so the same Bitcoin transaction cannot back two positions (one Writz deposit per transaction). The [Security model](https://docs.writz.xyz/security/security-model) explains how this also closes the Merkle duplicate-leaf ambiguity (CVE-2012-2459 class) at the deposit layer.
+`writz-lend` records each deposit output in the Writz namespace of the `bitcoin-spv` outpoint registry, which every Writz pool on the light client shares with no registration step, so the same Bitcoin output cannot back two positions; a pool still holds one position per transaction. The [Security model](https://docs.writz.xyz/security/security-model) explains how this also closes the Merkle duplicate-leaf ambiguity (CVE-2012-2459 class) at the deposit layer.
 
 ### Key parameters
 

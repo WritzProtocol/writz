@@ -13,12 +13,13 @@ mod types;
 mod test;
 
 pub use error::SPVError;
-pub use spv_types::SpvVerificationResult;
+pub use spv_types::{Namespace, SpvVerificationResult};
 pub use types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg, TipStatus};
 
 use soroban_sdk::{
     contract, contractevent, contractimpl, panic_with_error, Address, Bytes, BytesN, Env, Vec, U256,
 };
+use spv_types::{btc_parser, key_proof, script};
 
 use crate::coinbase::has_coinbase_shape;
 use crate::crypto::sha256d;
@@ -51,16 +52,6 @@ pub struct SubmitterSetEvent {
     #[topic]
     pub admin: Address,
     pub submitter: Option<Address>,
-}
-
-/// Emitted when the admin registers or removes a lending contract allowed to
-/// consume deposit txids - see `set_consumer`.
-#[contractevent(topics = ["consumer_set"])]
-pub struct ConsumerSetEvent {
-    #[topic]
-    pub admin: Address,
-    pub consumer: Address,
-    pub allowed: bool,
 }
 
 /// Emitted when the admin hands the role to a new address - see `set_admin`.
@@ -112,7 +103,9 @@ const COINBASE_MATURITY: u32 = 100;
 /// so a caller can no longer present a header chain it mined privately.
 ///
 /// `WritzLend` calls `verify_transaction` to confirm a
-/// user's BTC deposit has the required confirmations before crediting USDC.
+/// user's BTC deposit has the required confirmations before crediting USDC,
+/// then `consume_writz_outpoint` so the same output never backs two
+/// positions.
 #[contract]
 pub struct BitcoinSpvContract;
 
@@ -233,45 +226,80 @@ impl BitcoinSpvContract {
         Ok(())
     }
 
-    /// Registers (or removes) a lending contract allowed to consume deposit
-    /// txids. Admin-only. Both lending contracts share one txid registry so
-    /// the same Bitcoin output cannot back loans from both pools
-    /// (GHSA-2975-ggwh-pxw5). Emits `consumer_set`.
-    pub fn set_consumer(
-        env: Env,
-        caller: Address,
-        consumer: Address,
-        allowed: bool,
-    ) -> Result<(), SPVError> {
-        caller.require_auth();
-        let config = get_config(&env).ok_or(SPVError::NotInitialized)?;
-        if caller != config.admin {
-            return Err(SPVError::Unauthorized);
-        }
-        storage::set_consumer(&env, &consumer, allowed);
-        ConsumerSetEvent { admin: caller, consumer, allowed }.publish(&env);
-        Ok(())
-    }
+    // ── Replay registry ──────────────────────────────────────────────────────
+    //
+    // Each Bitcoin output (`txid`, `vout`) is recorded at most once per
+    // namespace. A marker is never removed: past its window it is archived,
+    // and restored unchanged before any call reads it again.
 
-    /// Marks a deposit txid as consumed by a lending contract. Fails if the
-    /// caller is not a registered consumer or the txid was already consumed.
-    /// Called by each lending contract's `deposit` after its own checks.
-    pub fn consume_deposit(env: Env, consumer: Address, txid: BytesN<32>) -> Result<(), SPVError> {
+    /// Records output `vout` of `raw_tx` in the Writz namespace, for a
+    /// lending contract crediting it as a deposit. Every contract that uses
+    /// this shares one record per output, with no registration step, so an
+    /// output credited by one Writz pool is refused by every other pool on
+    /// this light client, including pools deployed later.
+    ///
+    /// Checks, in order:
+    ///
+    /// - `consumer` authorizes the call (a contract calling directly does).
+    /// - `raw_tx` (without witness data, so its SHA256d is the txid) has an
+    ///   output at `vout` (`OutputNotFound`).
+    /// - That output's scriptPubKey is exactly the Writz P2WSH for
+    ///   `protocol_pubkey`, `user_pubkey` and `timelock_height`
+    ///   (`OutputScriptMismatch`). Any protocol key is accepted: an output
+    ///   has exactly one script, so it can only be recorded with the keys and
+    ///   timelock that script commits to.
+    /// - `key_sig` is `user_pubkey`'s BIP-137 signature over the deposit
+    ///   message naming `consumer`, `depositor` and the txid
+    ///   (`InvalidKeyProof`). The message is rebuilt here with the real
+    ///   caller, so a signature made for one contract is refused when another
+    ///   contract submits it.
+    /// - The output is not yet recorded (`OutpointAlreadyConsumed`).
+    ///
+    /// It does not prove that the transaction is in a block: proving
+    /// inclusion and depth with `verify_transaction` before crediting
+    /// anything is the consumer's job. Returns the txid.
+    pub fn consume_writz_outpoint(
+        env: Env,
+        consumer: Address,
+        depositor: Address,
+        raw_tx: Bytes,
+        vout: u32,
+        protocol_pubkey: BytesN<33>,
+        user_pubkey: BytesN<33>,
+        timelock_height: u32,
+        key_sig: BytesN<65>,
+    ) -> Result<BytesN<32>, SPVError> {
         consumer.require_auth();
         let config = get_config(&env).ok_or(SPVError::NotInitialized)?;
-        if !storage::is_consumer(&env, &consumer) {
-            return Err(SPVError::NotAConsumer);
+        let txid: BytesN<32> = sha256d(&env, &raw_tx);
+        let (_, output_spk) = btc_parser::output_at(&raw_tx, vout).ok_or(SPVError::OutputNotFound)?;
+        let writz_spk = script::p2wsh_script_pubkey(&env, &protocol_pubkey, &user_pubkey, timelock_height);
+        if output_spk != writz_spk {
+            return Err(SPVError::OutputScriptMismatch);
         }
-        if storage::is_consumed(&env, &txid) {
-            return Err(SPVError::TxidAlreadyConsumed);
+        let message = key_proof::deposit_message(&env, &consumer, &depositor, &txid);
+        if !key_proof::signed_by(&env, &message, &key_sig, &user_pubkey) {
+            return Err(SPVError::InvalidKeyProof);
         }
-        storage::set_consumed(&env, &txid, config.consumed_ttl_ledgers);
-        Ok(())
+        consume(&env, &Namespace::Writz, &txid, vout, config.consumed_ttl_ledgers)?;
+        Ok(txid)
     }
 
-    /// Returns whether a deposit txid has already been consumed.
-    pub fn is_deposit_consumed(env: Env, txid: BytesN<32>) -> bool {
-        storage::is_consumed(&env, &txid)
+    /// Records output (`txid`, `vout`) in the caller's own namespace,
+    /// `Caller(consumer)`, for any contract that keeps a replay guard here.
+    /// `consumer` must authorize the call. Entries in one namespace never
+    /// block another: this cannot write a Writz entry, and a Writz entry
+    /// does not block it. Fails with `OutpointAlreadyConsumed` if the output
+    /// is already recorded in this namespace.
+    pub fn consume_outpoint(env: Env, consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError> {
+        consumer.require_auth();
+        let config = get_config(&env).ok_or(SPVError::NotInitialized)?;
+        consume(&env, &Namespace::Caller(consumer), &txid, vout, config.consumed_ttl_ledgers)
+    }
+
+    /// Returns whether output (`txid`, `vout`) is recorded in `namespace`.
+    pub fn is_outpoint_consumed(env: Env, namespace: Namespace, txid: BytesN<32>, vout: u32) -> bool {
+        storage::is_consumed(&env, &namespace, &txid, vout)
     }
 
     /// Restricts `submit_headers` to `submitter`, or reopens it to everyone
@@ -678,6 +706,15 @@ impl BitcoinSpvContract {
             confirmations,
         })
     }
+}
+
+/// Records (`txid`, `vout`) in `namespace`, or fails if it already is.
+fn consume(env: &Env, namespace: &Namespace, txid: &BytesN<32>, vout: u32, ttl: u32) -> Result<(), SPVError> {
+    if storage::is_consumed(env, namespace, txid, vout) {
+        return Err(SPVError::OutpointAlreadyConsumed);
+    }
+    storage::set_consumed(env, namespace, txid, vout, ttl);
+    Ok(())
 }
 
 /// Median timestamp of the 11 blocks ending at `parent`. The caller makes

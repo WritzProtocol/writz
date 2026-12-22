@@ -23,7 +23,7 @@ This page describes the protocol as designed. Each component is marked **Live on
 | Layer | Component | Role | Status |
 |---|---|---|---|
 | Bitcoin | Writz vault | P2WSH script holding the borrower's Bitcoin, with a cooperative path and a timelock path | Live on testnet (one protocol key); 2-of-3 designed |
-| Stellar | `bitcoin-spv` | Bitcoin light client: header chain, proof of work, Merkle inclusion, deposit registry | Live on testnet |
+| Stellar | `bitcoin-spv` | Bitcoin light client: header chain, proof of work, Merkle inclusion, outpoint registry | Live on testnet |
 | Stellar | `writz-lend` | Positions, USDC pool, interest, liquidation, release publication | Live on testnet |
 | Stellar | Price oracles | BTC/USD from Reflector, with RedStone as a second source | Reflector live on testnet; RedStone designed |
 | Off-chain | Relayer | Submits Bitcoin headers to `bitcoin-spv` and serves proofs | Live on testnet |
@@ -58,7 +58,7 @@ Three independent services, each holding one protocol key, co-sign only a full-r
 
 | Contract | Main entry points | State | Depends on |
 |---|---|---|---|
-| `bitcoin-spv` | `submit_headers`, `verify_transaction`, `consume_deposit`, `get_best_tip`, `get_header` | Header chain from a checkpoint, canonical hashes, consumed deposit txids | none |
+| `bitcoin-spv` | `submit_headers`, `verify_transaction`, `consume_writz_outpoint`, `get_best_tip`, `get_header` | Header chain from a checkpoint, canonical hashes, consumed outpoints | none |
 | `writz-lend` | `deposit`, `borrow`, `repay`, `liquidate`, `supply_usdc`, `withdraw_supply`, `publish_release_psbt`, `get_release_psbt` | Positions keyed by deposit txid, lender balances as scaled shares, supply and borrow indexes, protocol reserve | `bitcoin-spv`, USDC (SAC), price oracles |
 
 Testnet deployment: `writz-lend` `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`, `bitcoin-spv` `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`. Full log: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md).
@@ -156,7 +156,7 @@ Threat model: [STRIDE threat model](/security/stride-threat-model).
 |---|---|---|
 | Vault script | P2WSH, one protocol key, timelock path | 2-of-3 protocol keys, miniscript |
 | Liquidation | Keeper liquidation of the USDC side below 120% | Pre-signed steps, maturity, settlement by SPV proof |
-| `bitcoin-spv` | Header chain, proof of work, inclusion, deposit registry | Permissionless header submission, at least two relayers, watchtower |
+| `bitcoin-spv` | Header chain, proof of work, inclusion, outpoint registry | Permissionless header submission, at least two relayers, watchtower |
 | `writz-lend` | Deposits, USDC pool, interest, supply index, global cap, timelock margins, tip-age check | Per-borrower cap, loss sharing, delayed address changes |
 | Price | Reflector, one-hour staleness | RedStone as second source, divergence guard |
 | Signers | One key held by the relayer | Three independent protocol signers |

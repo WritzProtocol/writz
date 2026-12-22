@@ -101,9 +101,11 @@ pub enum SPVError {
     /// height-index budget now continues across calls (see `ReorgPending`).
     /// Kept so codes stay stable.
     ReorgTooDeep = 25,
-    /// A lending contract tried to consume a deposit txid that was already consumed.
+    /// No longer returned: the replay registry is keyed by outpoint (see
+    /// `OutpointAlreadyConsumed`). Kept so codes stay stable.
     TxidAlreadyConsumed = 26,
-    /// The caller is not a registered lending consumer.
+    /// No longer returned: the registry has no list of consumers. Kept so
+    /// codes stay stable.
     NotAConsumer = 27,
     /// A constructor or `set_ttls` `header_ttl_ledgers` or `consumed_ttl_ledgers` is
     /// outside `MIN_ENTRY_TTL_LEDGERS..=MAX_ENTRY_TTL_LEDGERS`.
@@ -135,4 +137,15 @@ pub enum SPVError {
     /// has fewer than 100 confirmations. A coinbase output cannot be spent
     /// before then and vanishes if its block is reorganized away.
     CoinbaseImmature = 36,
+    /// The output (`txid`, `vout`) is already recorded in this namespace of
+    /// the replay registry.
+    OutpointAlreadyConsumed = 37,
+    /// `raw_tx` has no output at `vout`, or its bytes are malformed.
+    OutputNotFound = 38,
+    /// The output at `vout` is not locked under the Writz script built from
+    /// the given protocol key, depositor key and timelock.
+    OutputScriptMismatch = 39,
+    /// `key_sig` is not a signature by the depositor key over the deposit
+    /// message naming the calling contract, the depositor and the txid.
+    InvalidKeyProof = 40,
 }
