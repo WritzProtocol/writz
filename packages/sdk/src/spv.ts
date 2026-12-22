@@ -1,7 +1,7 @@
 import { nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { bytesToHex, hexToBytes, isHash, reverseHex } from "./hex.js";
 import { ContractCaller, type ContractClientOptions } from "./soroban.js";
-import type { BestTip, Checkpoint, HeaderEntry, SorobanArgs, VerificationResult } from "./types.js";
+import type { BestTip, Checkpoint, HeaderEntry, SorobanArgs, TipStatus, VerificationResult } from "./types.js";
 
 const bytes = (hex: string) => nativeToScVal(hexToBytes(hex));
 const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
@@ -83,6 +83,23 @@ export class BitcoinSpvClient {
     const r = (await this.c.read("get_best_tip")) as Raw | null | undefined;
     if (!r) return null;
     return { hash: hexOf(r.hash), height: Number(r.height), chainwork: BigInt(r.chainwork as bigint) };
+  }
+
+  /**
+   * How fresh the best tip is: its height and hash, the time in its Bitcoin
+   * header and the ledger time it last changed. `null` before the checkpoint
+   * is set. Check both clocks: the header time is set by a miner, while
+   * `updatedAt` only moves when a new tip lands.
+   */
+  async getTipStatus(): Promise<TipStatus | null> {
+    const r = (await this.c.read("get_tip_status")) as Raw | null | undefined;
+    if (!r) return null;
+    return {
+      height: Number(r.height),
+      hash: hexOf(r.hash),
+      headerTime: Number(r.header_time),
+      updatedAt: Number(r.updated_at),
+    };
   }
 
   /** The trust root. Only blocks after it can be proven. */

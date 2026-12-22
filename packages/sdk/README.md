@@ -2,7 +2,7 @@
 
 Verify Bitcoin transactions on Stellar and lend in the Writz pool, from the browser, Node or Bun.
 
-- **Bitcoin verification.** Fetch an SPV proof for any signet transaction from the Writz relayer and check it against `bitcoin-spv`, the Bitcoin light client on Stellar: `verifyBitcoinTx`, `getSpvProof`, `verifyTransaction`, `getBestTip`, `getCheckpoint`, `getHeader`, `getCanonicalHash`.
+- **Bitcoin verification.** Fetch an SPV proof for any signet transaction from the Writz relayer and check it against `bitcoin-spv`, the Bitcoin light client on Stellar: `verifyBitcoinTx`, `getSpvProof`, `verifyTransaction`, `getBestTip`, `getTipStatus`, `getCheckpoint`, `getHeader`, `getCanonicalHash`.
 - **Writz Lend.** Lend USDC to the pool and earn the supply rate paid by BTC-backed borrowers: unsigned `supply_usdc` and `withdraw_supply` transactions for a wallet to sign, the lender's balance with accrued interest, the supply and borrow rates, pool state, positions and health ratios.
 - **Network preset.** Stellar testnet contract IDs, RPC, passphrase and relayer URL, generated from the Writz deployment record.
 - Typed errors: relayer error codes with `Retry-After` handling, and contract error codes by name.

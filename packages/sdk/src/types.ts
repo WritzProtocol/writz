@@ -66,6 +66,17 @@ export interface BestTip {
   chainwork: bigint;
 }
 
+/** Freshness of the best tip, from `bitcoin-spv` `get_tip_status`. */
+export interface TipStatus {
+  height: number;
+  /** Internal byte order. */
+  hash: string;
+  /** Unix seconds in the tip's Bitcoin header, set by its miner: up to two hours ahead of ledger time. */
+  headerTime: number;
+  /** Unix seconds of ledger time when the tip last changed. */
+  updatedAt: number;
+}
+
 export interface HeaderEntry {
   prev: string;
   merkleRoot: string;
