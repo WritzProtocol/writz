@@ -740,9 +740,12 @@ impl WritzLendContract {
     /// `bitcoin-spv` tip has reached its timelock height H minus 287:
     /// exactly where `liquidate` stops (`H >= tip + LIQUIDATION_CUTOFF_BLOCKS`
     /// no longer holds), so a debt is always either liquidatable or
-    /// written off, never both. From there the protocol has no way left to
-    /// collect it: the borrower can reclaim the Bitcoin alone from block
-    /// H + 1.
+    /// written off, never both. From there the protocol can no longer
+    /// enforce collection: liquidation is closed, and the borrower can
+    /// reclaim the Bitcoin alone from block H + 1. A voluntary `repay` is
+    /// still accepted until someone writes the position off; once
+    /// `write_off` is called, it wins and the position can no longer be
+    /// repaid.
     ///
     /// The debt, with interest accrued to this ledger, leaves
     /// `total_borrowed`, so it stops accruing interest, stops counting in
