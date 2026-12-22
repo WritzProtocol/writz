@@ -58,7 +58,7 @@ export default function ReclaimHelp() {
             </li>
             <li>
               <b>The deposit&apos;s details</b>: lock address, transaction ID and output, amount and timelock block. Your loan
-              backup has them; download it from the Wallets menu.
+              backup has them; download it from the Wallets menu. For a removed deposit, use Download details on its card.
             </li>
             <li>
               <b>A computer that can run the reference script</b> in the docs.

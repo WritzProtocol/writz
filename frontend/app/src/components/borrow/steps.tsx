@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { BTC_NETWORK_LABEL, config } from "@/config";
 import { btcTxUrl, stellarTxUrl } from "@/lib/explorer";
 import { hashOf } from "@/lib/flow/engine";
@@ -702,12 +702,12 @@ export function WaitStep({ m }: { m: JourneyModel }) {
         </p>
       )}
       {d.flow.phase === "failed" && (
-        <ErrorBox
+        <DepositFailed
+          m={m}
           error={d.flow.error}
-          context={{ flow: "deposit" }}
           tone="warning"
           label="Needs attention"
-          actions={
+          retry={
             <button type="button" className={ui.btn("line")} onClick={d.recheck}>
               Check again
             </button>
@@ -726,6 +726,87 @@ export function WaitStep({ m }: { m: JourneyModel }) {
       </p>
       {pd && <p className={ui.cx(bj.hint, "mono")}>{shortAddress(pd.btcTxid, 10, 8)}</p>}
     </div>
+  );
+}
+
+/**
+ * A failed deposit step. When the deposit can never become a loan, it also
+ * offers removing it, after a confirmation that says how the BTC comes back.
+ */
+function DepositFailed({
+  m,
+  error,
+  hash,
+  tone,
+  label,
+  retry,
+}: {
+  m: JourneyModel;
+  error: unknown;
+  hash?: string;
+  tone?: "warning";
+  label?: string;
+  retry: ReactNode;
+}) {
+  const d = m.deposit;
+  const [confirming, setConfirming] = useState(false);
+  const removable = d.cannotComplete && Boolean(d.pending);
+  return (
+    <>
+      <ErrorBox
+        error={error}
+        context={{ flow: "deposit" }}
+        hash={hash}
+        tone={tone}
+        label={label}
+        actions={
+          <>
+            {retry}
+            {removable && !confirming && (
+              <button type="button" className={ui.btn("line")} onClick={() => setConfirming(true)}>
+                Remove deposit
+              </button>
+            )}
+          </>
+        }
+      />
+      {removable && confirming && d.pending && (
+        <RemoveDepositConfirm height={d.pending.timelockHeight} d={d} onKeep={() => setConfirming(false)} />
+      )}
+    </>
+  );
+}
+
+function RemoveDepositConfirm({ height, d, onKeep }: { height: number; d: JourneyModel["deposit"]; onKeep(): void }) {
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    keep.current?.focus();
+  }, []);
+  return (
+    <Notice
+      tone="warning"
+      label="Remove this deposit?"
+      actions={
+        <>
+          <button type="button" className={ui.btn("line")} onClick={d.downloadDetails}>
+            Download details
+          </button>
+          <button type="button" className={ui.btn("line")} onClick={d.dismiss}>
+            Remove
+          </button>
+          <button type="button" className={ui.btn("gold")} onClick={onKeep} ref={keep}>
+            Keep it
+          </button>
+        </>
+      }
+    >
+      Your BTC stays in its lock, and after Bitcoin block <span className="mono">{height.toLocaleString("en-US")}</span>{" "}
+      your key alone can reclaim it. Removing only clears it from this page; its details stay on this device under{" "}
+      <Link href="/help/reclaim" className={ui.link}>
+        How to reclaim
+      </Link>
+      .
+    </Notice>
   );
 }
 
@@ -906,11 +987,11 @@ export function RegisterStep({ m }: { m: JourneyModel }) {
       )}
 
       {v.kind === "failed" && (
-        <ErrorBox
+        <DepositFailed
+          m={m}
           error={v.error}
-          context={{ flow: "deposit" }}
           hash={hash}
-          actions={
+          retry={
             <button type="button" className={ui.btn("gold")} onClick={d.register} disabled={Boolean(blocked)}>
               Try again
             </button>

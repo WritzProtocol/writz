@@ -13,7 +13,8 @@ import {
   type EditableStep,
   type JourneyStep,
 } from "@/lib/borrow/journey";
-import { ExternalLink } from "@/components/ui";
+import Link from "next/link";
+import { ExternalLink, Notice } from "@/components/ui";
 import { Enter, useEntrance } from "@/components/ui/entrance";
 import type { JourneyModel } from "./model";
 import { AmountStep, BitcoinStep, DoneStep, RegisterStep, ReviewStep, StellarStep, WaitStep, registerQuestion } from "./steps";
@@ -132,6 +133,15 @@ export function FocusJourney({ m: model }: { m: JourneyModel }) {
         </h1>
         <Enter name="grid" step={4} ready={!moved} className={bj.grid} data-aside={aside}>
           <div className={bj.col}>
+            {model.deposit.removed && (
+              <Notice tone="info">
+                Deposit removed. Its details are under{" "}
+                <Link href="/help/reclaim" className={ui.link}>
+                  How to reclaim
+                </Link>
+                .
+              </Notice>
+            )}
             {step === "amount" && <AmountStep m={model} />}
             {step === "stellar" && <StellarStep m={model} />}
             {step === "bitcoin" && <BitcoinStep m={model} />}

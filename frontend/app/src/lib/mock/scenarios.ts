@@ -4,6 +4,7 @@ import {
   OTHER_BTC_ADDRESS,
   OTHER_STELLAR_ADDRESS,
   POOL,
+  STELLAR_ADDRESS,
   STELLAR_ONLY,
   STELLAR_TX,
   STROOP,
@@ -22,6 +23,7 @@ import {
   stellarWallet,
 } from "./fixtures";
 import { borrowRateBp } from "@/lib/contracts/writzLend";
+import { PositionAlreadyExistsError } from "@/lib/flow/pendingDeposit";
 import type {
   MockArea,
   MockLend,
@@ -41,11 +43,11 @@ import type {
  *   G1-G8     global states            /  (any client route)
  *   H1-H23    home                     /
  *   O1-O9     guided first loan        /  (social sign-in with a Signet test key)
- *   B1-B37    deposit journey          /borrow/new
+ *   B1-B39    deposit journey          /borrow/new
  *   L1-L28    loan detail              /loans/1
  *   N1-N21    lend                     /lend
  *   P1-P2     protocol                 /protocol
- *   R1-R4     reclaim help             /help/reclaim
+ *   R1-R5     reclaim help             /help/reclaim
  *   tx.<id>   transaction lifecycle    draft, preparing, awaiting_signature, signature_cancelled,
  *                                      submitted, confirming, confirmed, timed_out, failed, needs_attention
  *   status.<kind>  position status rows, e.g. status.at_risk, status.reclaimable
@@ -306,6 +308,15 @@ const DEPOSIT: Scenario[] = [
   define("B38", "Ready to register, another Bitcoin wallet connected", (now) =>
     borrowNew({ positions: [deposits.ready(1, now)], deposit: { wrongBitcoinWallet: true } }),
   ),
+  define("B39", "Bitcoin transaction backs another wallet's deposit", (now) =>
+    borrowNew({
+      positions: [deposits.ready(1, now)],
+      flow: flow("deposit", "failed", {
+        phase: "failed",
+        error: new PositionAlreadyExistsError(OTHER_STELLAR_ADDRESS, STELLAR_ADDRESS),
+      }),
+    }),
+  ),
 ];
 
 const LOAN: Scenario[] = [
@@ -422,6 +433,16 @@ const HELP: Scenario[] = [
       wallets: BOTH_WALLETS,
       positions: [loans.repaidLocked(1, now)],
       reclaim: { timelockHeight: TIMELOCK, loan: { n: 1, p2wsh: LOCK_ADDRESS, txid: btcTxid(1) } },
+    }),
+  ),
+  define("R5", "Removed deposit on this device", (now) =>
+    help({
+      wallets: BOTH_WALLETS,
+      positions: [loans.repaidLocked(1, now)],
+      reclaim: {
+        timelockHeight: TIMELOCK,
+        removed: [{ ...deposits.ready(2, now).local.pendingDeposit!, vout: undefined, dismissedAt: now }],
+      },
     }),
   ),
 ];
