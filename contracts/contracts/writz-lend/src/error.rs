@@ -123,6 +123,16 @@ pub enum WritzLendError {
     /// `supply_usdc` or `borrow` was refused because written-off debt has
     /// impaired the pool: the supply index is below one tenth of its starting
     /// value, or some loss exceeded what the reserve and the lenders could
-    /// absorb. Repay, withdraw, liquidate and write-off keep working.
+    /// absorb. Repay, withdraw, liquidate, write-off and `cover_loss` keep
+    /// working.
     PoolImpaired = 84,
+    /// The `cover_loss` amount is zero or negative.
+    InvalidCoverAmount = 85,
+    /// `cover_loss` was refused because the pool is not impaired: it accepts
+    /// new supply, so a cover could be shared with lenders who joined after
+    /// the loss.
+    PoolNotImpaired = 86,
+    /// `cover_loss` was refused because the pool is impaired but nothing can
+    /// be covered: no lender holds a claim on it and no loss is unabsorbed.
+    NothingToCover = 87,
 }

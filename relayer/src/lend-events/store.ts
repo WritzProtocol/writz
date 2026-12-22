@@ -22,7 +22,7 @@ export interface LendEventRow {
   ledger: number;
   txHash: string;
   name: string;
-  /** Position txid (internal byte order, hex), or the supplier's address. */
+  /** Position txid (internal byte order, hex), the supplier's address, or the payer of a `loss_covered`. */
   subject: string;
   /** Decoded fields as JSON, with amounts as decimal strings. */
   data: string;

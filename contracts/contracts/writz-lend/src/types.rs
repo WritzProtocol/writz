@@ -97,10 +97,19 @@ pub struct ProtocolState {
     /// Ledger `borrow_index` was last brought up to date at.
     pub index_ledger: u32,
     /// Written-off debt, in USDC stroops, that neither the reserve nor the
-    /// lenders' assets could absorb. Never lowered. While it is non-zero the
-    /// pool refuses new supply and new borrows (`PoolImpaired`), for good:
-    /// there is no admin unfreeze.
+    /// lenders' assets could absorb. While it is non-zero the pool refuses
+    /// new supply and new borrows (`PoolImpaired`). There is no admin
+    /// unfreeze: only `cover_loss`, which pays it first, lowers it.
     pub unabsorbed_loss: i128,
+    /// The supply index just before the loss that impaired the pool: the
+    /// most a `cover_loss` can restore the index to, so a cover never lifts
+    /// a lender above the value they held before that loss. `0` when no
+    /// recovery is open. Set by `loss::absorb_loss` when a loss moves the
+    /// pool from not impaired to impaired, kept by later losses while it
+    /// stays impaired, and cleared when a cover leaves the pool not impaired,
+    /// or by the next loss that does not impair a pool that interest had
+    /// already reopened.
+    pub recovery_index: i128,
 }
 
 /// A lender's supply, projected to the current ledger (`get_supply_position`).

@@ -3528,6 +3528,18 @@ struct Projection {
 
 type ProtocolStateT = crate::types::ProtocolState;
 
+impl Projection {
+    /// The stored state with the projected indexes and totals written in.
+    fn stored_projected(&self) -> ProtocolStateT {
+        let mut state = self.stored.clone();
+        state.supply_index = self.supply_index;
+        state.borrow_index = self.borrow_index;
+        state.total_borrowed = self.total_borrowed;
+        state.reserve_usdc = self.reserve;
+        state
+    }
+}
+
 fn projection(s: &Setup) -> Projection {
     let stored = s.client.get_protocol_state();
     let (borrow_index, supply_index, total_borrowed, reserve) =
@@ -3969,9 +3981,13 @@ fn the_lenders_absorb_what_the_reserve_cannot() {
 fn a_heavy_loss_impairs_the_pool() {
     let s = setup();
     let txid = defaulted_position(&s, 2_000_000_000);
+    let before = s.client.get_supply_index();
     assert_eq!(try_write_off(&s, &txid), Ok(()));
+    // The index before the loss becomes the target of any cover.
+    assert_eq!(event_i128(&last_pool_event(&s), "recovery_index"), before);
     let index = s.client.get_supply_index();
     assert!(index < crate::rates::INDEX_ONE / 10, "index {index}");
+    assert_eq!(s.client.get_protocol_state().recovery_index, before);
 
     assert_eq!(
         s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
@@ -3997,11 +4013,11 @@ fn seed_unabsorbed_loss(s: &Setup, amount: i128) {
     });
 }
 
-/// Any unabsorbed loss impairs the pool for good: supply and borrow are
-/// refused, and nothing the admin can do lifts it. Everything that lets
-/// users exit or settles a loan keeps working.
+/// Any unabsorbed loss impairs the pool until a cover pays it: supply and
+/// borrow are refused, and nothing the admin can do lifts it. Everything
+/// that lets users exit or settles a loan keeps working.
 #[test]
-fn an_unabsorbed_loss_impairs_the_pool_for_good() {
+fn an_unabsorbed_loss_impairs_the_pool_until_it_is_covered() {
     let s = setup();
     s.client.supply_usdc(&s.supplier, &20_000_000_i128);
     let repaid = deposit_as(&s, &BytesN::from_array(&s.env, &[0x34; 32]));
@@ -4147,6 +4163,10 @@ fn the_written_off_event_carries_every_field() {
     let index = s.client.get_supply_index();
     s.client.write_off(&txid);
     let event = last_pool_event(&s);
+    let after = s.client.get_protocol_state();
+    // The lenders keep more than a tenth: the pool stays open, no target.
+    assert!(!crate::loss::is_impaired(&after));
+    assert_eq!(after.recovery_index, 0);
 
     let expected = WrittenOffEvent {
         txid: txid.clone(),
@@ -4155,10 +4175,479 @@ fn the_written_off_event_carries_every_field() {
         from_lenders: debt - reserve,
         unabsorbed: 0,
         supply_index_before: index,
-        supply_index_after: s.client.get_protocol_state().supply_index,
+        supply_index_after: after.supply_index,
         tip_height: TEST_TIMELOCK - 287,
+        impaired_after: false,
+        recovery_index: 0,
     };
     assert_eq!(event, expected.to_xdr(&s.env, &s.client.address));
+}
+
+// ── Recovery after a write-off ───────────────────────────────────────────────
+//
+// `cover_loss` lets anyone bring USDC into an impaired pool: it pays any
+// unabsorbed loss, then restores the supply index towards the index before
+// the loss that impaired the pool, and never further.
+
+fn try_cover(s: &Setup, from: &Address, amount: i128) -> Result<i128, WritzLendError> {
+    match s.client.try_cover_loss(from, &amount) {
+        Ok(Ok(used)) => Ok(used),
+        Err(Ok(err)) => Err(err),
+        other => panic!("unexpected cover_loss result: {:?}", other),
+    }
+}
+
+/// An account holding `usdc` stroops of USDC and nothing else.
+fn funded(s: &Setup, usdc: i128) -> Address {
+    let addr = Address::generate(&s.env);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&addr, &usdc);
+    addr
+}
+
+fn usdc_balance(s: &Setup, who: &Address) -> i128 {
+    TokenClient::new(&s.env, &s.usdc).balance(who)
+}
+
+/// Two lenders, 190 and 10 USDC, one loan of 199 USDC left unpaid into
+/// default and written off: the index falls between zero and a tenth.
+/// Returns the second lender and both balances just before the write-off.
+fn two_lenders_after_a_heavy_write_off(s: &Setup) -> (Address, i128, i128) {
+    let second = funded(s, 100_000_000);
+    s.client.supply_usdc(&second, &100_000_000_i128);
+    let txid = defaulted_position(s, 1_900_000_000);
+    let a = s.client.get_supply_balance(&s.supplier);
+    let b = s.client.get_supply_balance(&second);
+    assert_eq!(try_write_off(s, &txid), Ok(()));
+    let index = s.client.get_supply_index();
+    assert!(index > 0 && index < crate::rates::INDEX_ONE / 10, "index {index}");
+    (second, a, b)
+}
+
+/// The path #554 asks for: after a loss that impairs the pool, a cover
+/// restores each lender to the value they held before it, takes only what
+/// that needs, and reopens the pool.
+#[test]
+fn cover_restores_lenders_after_a_heavy_write_off_and_reopens_the_pool() {
+    let s = setup();
+    let (second, a, b) = two_lenders_after_a_heavy_write_off(&s);
+    let need = s.client.get_recovery_need();
+    assert!(need > 0);
+    let funder = funded(&s, 10 * need);
+    let cash = pool_cash(&s);
+
+    assert_eq!(try_cover(&s, &funder, 10 * need), Ok(need));
+    assert_eq!(usdc_balance(&s, &funder), 9 * need);
+    assert_eq!(pool_cash(&s), cash + need);
+    assert_eq!(s.client.get_recovery_need(), 0);
+    let state = s.client.get_protocol_state();
+    assert_eq!((state.recovery_index, state.unabsorbed_loss), (0, 0));
+
+    // Each lender is back at its value before the loss, never above it.
+    for (who, before) in [(&s.supplier, a), (&second, b)] {
+        let now = s.client.get_supply_balance(who);
+        assert!((before - 1..=before).contains(&now), "balance {now}, before the loss {before}");
+    }
+    // The USDC is there: both lenders withdraw in full.
+    s.client.withdraw_supply(&s.supplier, &s.client.get_supply_balance(&s.supplier));
+    s.client.withdraw_supply(&second, &s.client.get_supply_balance(&second));
+
+    // And the pool is open again.
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+    spv_mock(&s).set_tip(&MOCK_TIP_HEIGHT);
+    let other = deposit_as(&s, &BytesN::from_array(&s.env, &[0x37; 32]));
+    s.client.borrow(&s.depositor, &other, &1_i128);
+}
+
+/// At index zero nobody could withdraw, so the scaled balances are exactly
+/// the holdings at the loss: a cover is paid to those lenders pro rata.
+#[test]
+fn cover_at_index_zero_is_paid_pro_rata_to_the_lenders_who_were_there() {
+    let s = setup();
+    let second = funded(&s, 995_000_000);
+    s.client.supply_usdc(&second, &995_000_000_i128);
+    // A single loan that takes the whole pool, left unpaid into default.
+    let txid = setup_with_supply_and_deposit(&s, 995_000_000);
+    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 2_000_000);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    let a = s.client.get_supply_balance(&s.supplier);
+    let b = s.client.get_supply_balance(&second);
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(s.client.get_supply_index(), 0);
+    assert_eq!(s.client.get_supply_balance(&s.supplier), 0);
+
+    let funder = funded(&s, 10_000_000_000);
+    let used = try_cover(&s, &funder, 10_000_000_000).unwrap();
+    let (a_now, b_now) = (s.client.get_supply_balance(&s.supplier), s.client.get_supply_balance(&second));
+    assert!((a - 1..=a).contains(&a_now), "{a_now} vs {a}");
+    assert!((b - 1..=b).contains(&b_now), "{b_now} vs {b}");
+    assert!(a_now + b_now <= used);
+    s.client.withdraw_supply(&s.supplier, &a_now);
+    s.client.withdraw_supply(&second, &b_now);
+}
+
+/// A lender who exits an impaired pool takes what is there and gives up any
+/// later cover; the lenders who stayed are restored, and no one gets the
+/// leaver's share.
+#[test]
+fn a_lender_who_left_during_the_impairment_gets_nothing_from_a_later_cover() {
+    let s = setup();
+    let (second, a, b) = two_lenders_after_a_heavy_write_off(&s);
+    let left = s.client.get_supply_balance(&second);
+    assert!(left > 0 && left < b);
+    s.client.withdraw_supply(&second, &left);
+    let need = s.client.get_recovery_need();
+
+    let funder = funded(&s, 2 * need);
+    assert_eq!(try_cover(&s, &funder, 2 * need), Ok(need));
+    assert_eq!(s.client.get_supply_balance(&second), 0);
+    assert_eq!(usdc_balance(&s, &second), left);
+    let now = s.client.get_supply_balance(&s.supplier);
+    assert!((a - 1..=a).contains(&now), "balance {now}, before the loss {a}");
+}
+
+/// No new scaled unit can exist between the impairing loss and the cover,
+/// and the pool refuses a cover once it accepts supply again, so a new
+/// supplier never shares a cover.
+#[test]
+fn a_new_supplier_cannot_capture_a_cover() {
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let newcomer = funded(&s, 1_000_000_000);
+    assert_eq!(
+        s.client.try_supply_usdc(&newcomer, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+
+    let funder = funded(&s, 100_000_000_000);
+    try_cover(&s, &funder, 100_000_000_000).unwrap();
+    assert_eq!(try_cover(&s, &funder, 1), Err(WritzLendError::PoolNotImpaired));
+
+    s.client.supply_usdc(&newcomer, &1_000_000_000_i128);
+    let balance = s.client.get_supply_balance(&newcomer);
+    assert!((1_000_000_000 - 1..=1_000_000_000).contains(&balance), "balance {balance}");
+}
+
+/// A lender left with a few scaled units after the others exit cannot be
+/// lifted above its own value before the loss, so the next deposit is not
+/// diluted by an inflated index.
+#[test]
+fn a_remnant_lender_cannot_inflate_the_index() {
+    let s = setup();
+    let remnant = funded(&s, 10);
+    s.client.supply_usdc(&remnant, &10_i128);
+    let txid = defaulted_position(&s, 2_000_000_000);
+    let before = s.client.get_supply_balance(&remnant);
+    let index = s.client.get_supply_index();
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    s.client.withdraw_supply(&s.supplier, &s.client.get_supply_balance(&s.supplier));
+
+    let funder = funded(&s, 100_000_000_000);
+    let used = try_cover(&s, &funder, 100_000_000_000).unwrap();
+    // The need is rounded up and the balance down: a stroop apart at most.
+    assert!(used <= before + 1, "a remnant worth {before} took {used}");
+    assert_eq!(s.client.get_supply_index(), index);
+    assert!(s.client.get_supply_balance(&remnant) <= before);
+
+    let next = funded(&s, 1_000_000_000);
+    s.client.supply_usdc(&next, &1_000_000_000_i128);
+    let balance = s.client.get_supply_balance(&next);
+    assert!(balance >= 1_000_000_000 - 1, "a deposit of 100 USDC is worth {balance}");
+}
+
+#[test]
+fn cover_refused_when_not_impaired() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+    let funder = funded(&s, 1_000);
+    assert_eq!(try_cover(&s, &funder, 1_000), Err(WritzLendError::PoolNotImpaired));
+    assert_eq!(s.client.get_recovery_need(), 0);
+    assert_eq!(usdc_balance(&s, &funder), 1_000);
+}
+
+#[test]
+fn cover_refuses_a_non_positive_amount() {
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let funder = funded(&s, 1_000);
+    for amount in [0, -1] {
+        assert_eq!(try_cover(&s, &funder, amount), Err(WritzLendError::InvalidCoverAmount));
+    }
+}
+
+/// Impaired, but every lender has left and nothing is unabsorbed: there is
+/// no claim a cover could repair.
+#[test]
+fn cover_with_nothing_to_cover_is_refused() {
+    let s = setup();
+    let txid = defaulted_position(&s, 2_000_000_000);
+    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    s.client.withdraw_supply(&s.supplier, &s.client.get_supply_balance(&s.supplier));
+    assert_eq!(s.client.get_protocol_state().total_scaled_supply, 0);
+    assert_eq!(s.client.get_recovery_need(), 0);
+    let funder = funded(&s, 1_000);
+    assert_eq!(try_cover(&s, &funder, 1_000), Err(WritzLendError::NothingToCover));
+    assert_eq!(usdc_balance(&s, &funder), 1_000);
+}
+
+/// No admin, keeper or relayer role: the payer's signature is the only one,
+/// and it covers the USDC transfer the call makes.
+#[test]
+fn anyone_can_cover_and_only_the_payer_signs() {
+    use soroban_sdk::testutils::AuthorizedFunction;
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let funder = funded(&s, 100_000_000_000);
+    s.client.cover_loss(&funder, &100_000_000_000_i128);
+
+    let auths = s.env.auths();
+    assert_eq!(auths.len(), 1);
+    let (who, invocation) = &auths[0];
+    assert_eq!(who, &funder);
+    let AuthorizedFunction::Contract((contract, name, _)) = &invocation.function else {
+        panic!("not a contract call");
+    };
+    assert_eq!(contract, &s.client.address);
+    assert_eq!(name, &soroban_sdk::Symbol::new(&s.env, "cover_loss"));
+    assert_eq!(invocation.sub_invocations.len(), 1);
+}
+
+#[test]
+fn cover_works_while_paused() {
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    s.client.set_paused(&s.admin, &true);
+    let funder = funded(&s, 100_000_000_000);
+    assert!(try_cover(&s, &funder, 100_000_000_000).is_ok());
+}
+
+/// A cover that leaves the index below a tenth keeps the pool impaired, and
+/// the rest of the need can be brought in later.
+#[test]
+fn a_partial_cover_keeps_the_pool_impaired_and_can_be_topped_up() {
+    let s = setup();
+    let (_, a, _) = two_lenders_after_a_heavy_write_off(&s);
+    let need = s.client.get_recovery_need();
+    let state = s.client.get_protocol_state();
+    // Half of what would lift the index to a tenth.
+    let partial = state.total_scaled_supply * (crate::loss::MIN_OPERATIONAL_SUPPLY_INDEX - state.supply_index)
+        / crate::rates::INDEX_ONE
+        / 2;
+    assert!(partial > 0);
+    let funder = funded(&s, need);
+
+    assert_eq!(try_cover(&s, &funder, partial), Ok(partial));
+    assert_eq!(s.client.get_recovery_need(), need - partial);
+    assert_eq!(
+        s.client.try_supply_usdc(&s.supplier, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PoolImpaired))
+    );
+    assert_eq!(try_cover(&s, &funder, need), Ok(need - partial));
+    assert_eq!(usdc_balance(&s, &funder), 0);
+    let now = s.client.get_supply_balance(&s.supplier);
+    assert!((a - 1..=a).contains(&now));
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+}
+
+/// A cover that lifts the index to a tenth or more, short of the target,
+/// reopens the pool: the recovery ends there, a further cover is refused,
+/// and the rest of the loss comes back only through interest. The whole
+/// need has to be brought in one call to restore lenders in full.
+#[test]
+fn a_cover_that_reopens_the_pool_ends_the_recovery() {
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let need = s.client.get_recovery_need();
+    let funder = funded(&s, need);
+
+    assert_eq!(try_cover(&s, &funder, need / 2), Ok(need / 2));
+    let state = s.client.get_protocol_state();
+    assert!(state.supply_index >= crate::loss::MIN_OPERATIONAL_SUPPLY_INDEX);
+    assert_eq!(state.recovery_index, 0);
+    assert_eq!(s.client.get_recovery_need(), 0);
+    assert_eq!(try_cover(&s, &funder, need), Err(WritzLendError::PoolNotImpaired));
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+}
+
+#[test]
+fn cover_does_not_touch_the_reserve_or_total_borrowed() {
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let before = s.client.get_pool_totals();
+    let funder = funded(&s, 100_000_000_000);
+    let used = try_cover(&s, &funder, 100_000_000_000).unwrap();
+    let after = s.client.get_pool_totals();
+    assert_eq!(after.reserve_usdc, before.reserve_usdc);
+    assert_eq!(after.total_borrowed, before.total_borrowed);
+    assert!(after.total_supply_assets - before.total_supply_assets <= used);
+}
+
+/// An unabsorbed loss is paid first, and the pool reopens.
+#[test]
+fn cover_clears_an_unabsorbed_loss() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+    seed_unabsorbed_loss(&s, 3);
+    assert_eq!(s.client.get_recovery_need(), 3);
+    let funder = funded(&s, 1_000);
+    assert_eq!(try_cover(&s, &funder, 1_000), Ok(3));
+    assert_eq!(s.client.get_protocol_state().unabsorbed_loss, 0);
+    assert_eq!(s.client.get_supply_balance(&s.supplier), 1_000_000_000);
+    s.client.supply_usdc(&s.supplier, &1_000_000_000_i128);
+}
+
+#[test]
+fn the_loss_covered_event_carries_every_field() {
+    use crate::events::LossCoveredEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    two_lenders_after_a_heavy_write_off(&s);
+    let state = s.client.get_protocol_state();
+    let need = s.client.get_recovery_need();
+    let funder = funded(&s, need);
+    s.client.cover_loss(&funder, &need);
+    let event = last_pool_event(&s);
+
+    let expected = LossCoveredEvent {
+        from: funder,
+        used: need,
+        to_unabsorbed: 0,
+        to_lenders: need,
+        supply_index_before: state.supply_index,
+        supply_index_after: state.recovery_index,
+        recovery_index: state.recovery_index,
+        unabsorbed_after: 0,
+        impaired_after: false,
+    };
+    assert_eq!(event, expected.to_xdr(&s.env, &s.client.address));
+}
+
+/// Random impaired pools, then random sequences of lender exits, covers of
+/// part, all or more than the need, ledger advances and attempts to supply.
+/// After every call: the pool stays solvent, claims never exceed assets, a
+/// cover takes exactly the smaller of the amount and the need, no scaled
+/// unit is ever worth more than before the impairing loss, no lender ends
+/// with more than they held before it, a lender who left has nothing, and
+/// lenders gain at most what covers brought in, give or take a stroop of
+/// rounding each. Fixed seeds.
+#[test]
+fn covers_keep_lenders_bounded_over_random_sequences() {
+    let one = crate::rates::INDEX_ONE;
+    let (mut impaired_runs, mut covers, mut reopened) = (0u32, 0u32, 0u32);
+    for seq in 0..40u64 {
+        let mut rng = Lcg(0xc0e5_0000 + seq);
+        let s = setup();
+        s.env.cost_estimate().budget().reset_unlimited();
+
+        // 1 to 4 lenders supplying 199 to 215 USDC between them, one loan of
+        // 199 USDC, unpaid into default after up to about half a year.
+        let n = rng.range(1, 4) as usize;
+        let total = 1_990_000_000 + rng.range(0, 160_000_000) as i128;
+        let mut lenders: std::vec::Vec<Address> = std::vec::Vec::new();
+        let mut rest = total;
+        for i in 0..n {
+            let part = if i + 1 == n { rest } else { (rest * rng.range(1, 60) as i128 / 100).max(1) };
+            rest -= part;
+            let who = funded(&s, part);
+            s.client.supply_usdc(&who, &part);
+            lenders.push(who);
+        }
+        let txid = do_deposit(&s);
+        s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+        s.env.ledger().set_sequence_number(1_000 + rng.range(0, 3_000_000) as u32);
+        spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+        let before: std::vec::Vec<i128> = lenders.iter().map(|l| s.client.get_supply_balance(l)).collect();
+        assert_eq!(try_write_off(&s, &txid), Ok(()));
+        let target = s.client.get_protocol_state().recovery_index;
+        if target == 0 {
+            continue;
+        }
+        impaired_runs += 1;
+        let after_loss: i128 = lenders.iter().map(|l| s.client.get_supply_balance(l)).sum();
+        let mut withdrawn = std::vec![0i128; n];
+        let mut left = std::vec![false; n];
+        let funder = funded(&s, 1_000_000 * STROOPS_PER_USDC as i128);
+        let newcomer = funded(&s, 1_000 * STROOPS_PER_USDC as i128);
+        let mut newcomer_in = 0i128;
+        let mut brought = 0i128;
+
+        for _ in 0..rng.range(1, 30) {
+            match rng.range(0, 3) {
+                0 => {
+                    let i = rng.range(0, n as u64 - 1) as usize;
+                    let value = s.client.get_supply_balance(&lenders[i]);
+                    let amount = if rng.range(0, 1) == 0 { value } else { value * rng.range(1, 99) as i128 / 100 };
+                    if amount > 0 && s.client.try_withdraw_supply(&lenders[i], &amount).is_ok() {
+                        withdrawn[i] += amount;
+                        left[i] |= amount == value;
+                    }
+                }
+                1 => {
+                    let need = s.client.get_recovery_need();
+                    let amount = match rng.range(0, 2) {
+                        0 => need,
+                        1 => need * rng.range(0, 99) as i128 / 100,
+                        _ => 2 * need,
+                    }
+                    .max(1);
+                    let (cash, paid) = (pool_cash(&s), usdc_balance(&s, &funder));
+                    match s.client.try_cover_loss(&funder, &amount) {
+                        Ok(Ok(used)) => {
+                            assert_eq!(used, amount.min(need), "seq {seq}");
+                            assert_eq!(pool_cash(&s), cash + used, "seq {seq}");
+                            assert_eq!(paid - usdc_balance(&s, &funder), used, "seq {seq}");
+                            brought += used;
+                            covers += 1;
+                        }
+                        _ => assert_eq!(pool_cash(&s), cash, "seq {seq}: a refused cover moved USDC"),
+                    }
+                }
+                2 => {
+                    let ledger = s.env.ledger().sequence();
+                    s.env.ledger().set_sequence_number(ledger + rng.range(0, 1_000_000) as u32);
+                }
+                _ => {
+                    let impaired = crate::loss::is_impaired(&projection(&s).stored_projected());
+                    let amount = rng.range(1, 100 * STROOPS_PER_USDC) as i128;
+                    let ok = s.client.try_supply_usdc(&newcomer, &amount).is_ok();
+                    assert_eq!(ok, !impaired, "seq {seq}: supply accepted {ok} while impaired {impaired}");
+                    if ok {
+                        newcomer_in += amount;
+                    }
+                }
+            }
+
+            // Checks after every call.
+            let p = projection(&s);
+            let assets = crate::rates::total_supply_assets(&p.stored, p.supply_index);
+            assert!(pool_cash(&s) >= assets + p.reserve - p.total_borrowed, "seq {seq}: insolvent");
+            let balances: std::vec::Vec<i128> = lenders.iter().map(|l| s.client.get_supply_balance(l)).collect();
+            assert!(balances.iter().sum::<i128>() + s.client.get_supply_balance(&newcomer) <= assets, "seq {seq}: claims > assets");
+            if p.stored.recovery_index != 0 {
+                assert_eq!(p.stored.recovery_index, target, "seq {seq}: the target moved");
+                assert!(p.supply_index <= target, "seq {seq}: index above the target");
+            }
+            for i in 0..n {
+                let unit_cap = stored_scaled(&s, &lenders[i]) * target / one;
+                assert!(balances[i] <= unit_cap, "seq {seq}: lender {i} worth more than before the loss");
+                assert!(withdrawn[i] + balances[i] <= before[i] + 1, "seq {seq}: lender {i} above its pre-loss value");
+                if left[i] {
+                    assert_eq!(balances[i], 0, "seq {seq}: a lender who left was paid");
+                }
+            }
+            assert!(s.client.get_supply_balance(&newcomer) <= newcomer_in, "seq {seq}: a newcomer captured a cover");
+            let gained = balances.iter().sum::<i128>() + withdrawn.iter().sum::<i128>() - after_loss;
+            // Each balance is floored on its own, so their sum can gain up to
+            // a stroop per lender over the pool total, which itself rises by
+            // at most what was brought in (claims <= assets above).
+            assert!(gained <= brought + n as i128, "seq {seq}: lenders gained {gained} > brought in {brought}");
+        }
+        if !crate::loss::is_impaired(&projection(&s).stored_projected()) {
+            reopened += 1;
+        }
+    }
+    assert!(impaired_runs >= 20 && covers >= 20 && reopened >= 5, "impaired {impaired_runs}, covers {covers}, reopened {reopened}");
 }
 
 // ── Contract instance and code TTL ───────────────────────────────────────────

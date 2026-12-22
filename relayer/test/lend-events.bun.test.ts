@@ -155,6 +155,70 @@ describe("decodeLendEvent", () => {
     });
   });
 
+  test("written_off from a contract with recovery decodes the old fields and the new ones by name", () => {
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("written_off"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        debt: i128(2_000n),
+        from_lenders: i128(1_500n),
+        from_reserve: i128(500n),
+        impaired_after: xdr.ScVal.scvBool(true),
+        recovery_index: i128(1_000n),
+        supply_index_after: i128(50n),
+        supply_index_before: i128(1_000n),
+        tip_height: nativeToScVal(2_905_041, { type: "u32" }),
+        unabsorbed: i128(0n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(JSON.parse(row.data)).toEqual({
+      debt: "2000",
+      from_lenders: "1500",
+      from_reserve: "500",
+      impaired_after: true,
+      recovery_index: "1000",
+      supply_index_after: "50",
+      supply_index_before: "1000",
+      tip_height: 2905041,
+      unabsorbed: "0",
+    });
+    expect(decodeRawXdr(row.rawXdr)).toEqual({ name: row.name, subject: row.subject, data: row.data });
+  });
+
+  test("loss_covered keeps the payer as its subject and the cover split as its data", () => {
+    const event: RawLendEvent = {
+      id: "event-0002",
+      ledger: 102,
+      txHash: "hash2",
+      topic: [sym("loss_covered"), Address.fromString(SUPPLIER).toScVal()],
+      value: map({
+        impaired_after: xdr.ScVal.scvBool(false),
+        recovery_index: i128(1_000n),
+        supply_index_after: i128(1_000n),
+        supply_index_before: i128(50n),
+        to_lenders: i128(950n),
+        to_unabsorbed: i128(3n),
+        unabsorbed_after: i128(0n),
+        used: i128(953n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "loss_covered", subject: SUPPLIER, ledger: 102 });
+    expect(JSON.parse(row.data)).toEqual({
+      impaired_after: false,
+      recovery_index: "1000",
+      supply_index_after: "1000",
+      supply_index_before: "50",
+      to_lenders: "950",
+      to_unabsorbed: "3",
+      unabsorbed_after: "0",
+      used: "953",
+    });
+  });
+
   test("an archived event with no subject throws instead of being skipped", () => {
     expect(() => decodeLendEvent({ ...repayFull(1), topic: [sym("repay_full")] }, CONTRACT)).toThrow("no subject");
   });

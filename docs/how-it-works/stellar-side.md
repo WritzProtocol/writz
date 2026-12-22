@@ -63,7 +63,7 @@ pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
 - A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
 - The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance deployed on 2026-11-19 predates the guardian role
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates the last five.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates `written_off`, `loss_covered` and the last five.
 
 **Deployed:** `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
 
@@ -178,6 +178,8 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `repay` | writz-lend | Loan partially repaid |
 | `repay_full` | writz-lend | Loan fully repaid, position closed (emitted instead of `repay`) |
 | `liquidate` | writz-lend | Position liquidated |
+| `written_off` | writz-lend | A defaulted position's debt written off; the reserve absorbs the loss first, then the lenders |
+| `loss_covered` | writz-lend | Someone brought USDC into an impaired pool to repair a loss (`cover_loss`) |
 | `supply` | writz-lend | Lender supplied USDC to the pool |
 | `withdraw` | writz-lend | Lender withdrew USDC from the pool |
 | `paused_set` | writz-lend | Admin paused or unpaused new deposits/borrows/supply |

@@ -73,6 +73,30 @@ pub struct WrittenOffEvent {
     pub supply_index_after:  i128,
     /// The `bitcoin-spv` tip height the default was measured against.
     pub tip_height:          u32,
+    /// Whether the pool refuses new supply and borrows after this loss.
+    pub impaired_after:      bool,
+    /// The most a `cover_loss` can restore the supply index to, or `0` when
+    /// no recovery is open (`ProtocolState::recovery_index`).
+    pub recovery_index:      i128,
+}
+
+/// Emitted when `cover_loss` brings USDC into an impaired pool. `used` is
+/// what was taken from `from`: `to_unabsorbed` paid against
+/// `unabsorbed_loss`, then `to_lenders` raising `supply_index`.
+#[contractevent(topics = ["loss_covered"])]
+pub struct LossCoveredEvent {
+    #[topic]
+    pub from:                Address,
+    pub used:                i128,
+    pub to_unabsorbed:       i128,
+    pub to_lenders:          i128,
+    pub supply_index_before: i128,
+    pub supply_index_after:  i128,
+    /// The target the index was restored towards.
+    pub recovery_index:      i128,
+    pub unabsorbed_after:    i128,
+    /// Whether the pool still refuses new supply and borrows.
+    pub impaired_after:      bool,
 }
 
 /// Emitted when a lender supplies USDC to the pool.

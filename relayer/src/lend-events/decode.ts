@@ -3,8 +3,9 @@
  *
  * Every archived event has its subject in the second topic: the position
  * txid (including `written_off`, a defaulted position's write-off), the
- * supplier's address, or for the guardian events the admin who set
- * the guardian and the guardian who paused. Other administrative events are
+ * supplier's address, the account that paid a `loss_covered`, or for the
+ * guardian events the admin who set the guardian and the guardian who
+ * paused. Other administrative events are
  * not archived, so they decode to null. Contracts deployed before the
  * guardian role never emit its events; their archive is unchanged. An event with an archived name that does not have that
  * shape throws: skipping it would leave a silent hole in the record.
@@ -19,6 +20,7 @@ const ARCHIVED = new Set([
   "repay_full",
   "liquidate",
   "written_off",
+  "loss_covered",
   "supply",
   "withdraw",
   "guardian_set",

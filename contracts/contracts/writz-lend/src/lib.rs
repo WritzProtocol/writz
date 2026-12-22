@@ -14,9 +14,9 @@ mod test;
 use error::WritzLendError;
 use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
-    GuardianSetEvent, LiquidateEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
-    PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent, SupplyEvent,
-    WithdrawEvent, WrittenOffEvent,
+    GuardianSetEvent, LiquidateEvent, LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent,
+    OracleSetEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent,
+    SupplyEvent, WithdrawEvent, WrittenOffEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
@@ -335,7 +335,8 @@ impl WritzLendContract {
     /// written-off debt exceeds the reserve.
     ///
     /// Refused with `PoolImpaired` while the supply index is below one tenth
-    /// of its starting value or a loss was left unabsorbed (see `write_off`).
+    /// of its starting value or a loss was left unabsorbed (see `write_off`
+    /// and `cover_loss`).
     pub fn supply_usdc(
         env: Env,
         supplier: Address,
@@ -804,10 +805,91 @@ impl WritzLendContract {
             supply_index_before: split.supply_index_before,
             supply_index_after: split.supply_index_after,
             tip_height,
+            impaired_after: split.impaired_after,
+            recovery_index: split.recovery_index,
         }
         .publish(&env);
 
         Ok(())
+    }
+
+    // ── Recovery after a loss ─────────────────────────────────────────────────
+
+    /// Brings USDC from `from` into an impaired pool to repair a loss, and
+    /// returns how much it used. Permissionless: `from` signs and pays, no
+    /// other authorization is needed, and it works while the pool is paused.
+    /// A cover is voluntary; nothing in the protocol commits anyone to make
+    /// one.
+    ///
+    /// The USDC pays `unabsorbed_loss` first, then raises `supply_index`
+    /// additively for every lender in proportion to their scaled balance,
+    /// never above `recovery_index`, the index just before the loss that
+    /// impaired the pool. So a cover can restore each lender to at most the
+    /// value they held before that loss, and lender assets rise by at most
+    /// the USDC brought in. Only what that needs is taken from `from`
+    /// (`get_recovery_need`); the rest of `amount` stays with them. A cover
+    /// that repairs the pool in full reopens it to supply and borrows.
+    ///
+    /// Accepted only while the pool is impaired, when `supply_usdc` is
+    /// refused: every scaled unit that receives the cover was held when the
+    /// impairing loss was absorbed, so a new supplier cannot capture it. A
+    /// lender who withdrew during the impairment receives nothing from it.
+    /// The reserve and `total_borrowed` are not touched.
+    ///
+    /// Refused with:
+    /// - `InvalidCoverAmount` when `amount` is zero or negative;
+    /// - `PoolNotImpaired` while the pool accepts supply;
+    /// - `NothingToCover` when the pool is impaired but no lender holds a
+    ///   claim and no loss is unabsorbed;
+    /// - `Overflow` when the need does not fit in an `i128`.
+    pub fn cover_loss(env: Env, from: Address, amount: i128) -> Result<i128, WritzLendError> {
+        from.require_auth();
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        if amount <= 0 {
+            return Err(WritzLendError::InvalidCoverAmount);
+        }
+
+        let mut proto = get_protocol(&env);
+        accrue_global(&env, &mut proto);
+        if !loss::is_impaired(&proto) {
+            return Err(WritzLendError::PoolNotImpaired);
+        }
+        let (need_unabsorbed, need_lenders) = loss::recovery_need(&proto)?;
+        if need_unabsorbed == 0 && need_lenders == 0 {
+            return Err(WritzLendError::NothingToCover);
+        }
+
+        let split = loss::cover(&mut proto, amount)?;
+        let used = split.used();
+        let token = token::Client::new(&env, &config.usdc_token);
+        token.transfer(&from, &env.current_contract_address(), &used);
+        set_protocol(&env, &proto);
+
+        LossCoveredEvent {
+            from,
+            used,
+            to_unabsorbed: split.to_unabsorbed,
+            to_lenders: split.to_lenders,
+            supply_index_before: split.supply_index_before,
+            supply_index_after: split.supply_index_after,
+            recovery_index: split.recovery_index,
+            unabsorbed_after: split.unabsorbed_after,
+            impaired_after: split.impaired_after,
+        }
+        .publish(&env);
+
+        Ok(used)
+    }
+
+    /// The USDC, in stroops, a `cover_loss` would use now to repair the pool
+    /// in full: any `unabsorbed_loss` plus what restores `supply_index` to
+    /// `recovery_index`, rounded up, on the state projected to the current
+    /// ledger. `0` when the pool is not impaired, or when no lender holds a
+    /// claim and nothing is unabsorbed. `Overflow` when the need does not
+    /// fit in an `i128`.
+    pub fn get_recovery_need(env: Env) -> Result<i128, WritzLendError> {
+        let (to_unabsorbed, to_lenders) = loss::recovery_need(&projected(&env))?;
+        to_unabsorbed.checked_add(to_lenders).ok_or(WritzLendError::Overflow)
     }
 
     // ── Admin ─────────────────────────────────────────────────────────────────
