@@ -1,5 +1,6 @@
 import type { FlowState } from "@/lib/flow/engine";
 import type { PendingTx } from "@/lib/flow/pendingTx";
+import type { DismissedDeposit } from "@/lib/flow/pendingDeposit";
 import type { ChainReads, LocalInputs, PositionStatusKind, RelayerIndex } from "@/lib/status/types";
 import type { ReceiveChoiceDraft } from "@/lib/receive/options";
 import type { TimelineEvent } from "@/lib/receive/timeline";
@@ -125,6 +126,8 @@ export interface MockReclaim {
   timelockHeight: number;
   /** `?loan=n` on the help page. */
   loan?: { n: number; p2wsh: string; txid: string };
+  /** Deposits removed from the borrow page because they could never become a loan. */
+  removed?: DismissedDeposit[];
 }
 
 /** A social sign-in on the guided loop, with its Signet test key and funding. */

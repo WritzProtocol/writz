@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  PositionAlreadyExistsError,
   STELLAR_TX_TTL_MS,
+  cannotComplete,
   createPendingDepositStore,
   planResume,
   type DepositChainView,
+  type DismissedDeposit,
   type PendingDeposit,
 } from "./pendingDeposit";
 import { createJsonStore } from "./storage";
@@ -110,5 +113,87 @@ describe("pending deposit store", () => {
     expect(store.snapshot("GOWNER")).toBe(a);
     store.update("GOWNER", { confirmations: 1 }, NOW + 1);
     expect(store.snapshot("GOWNER")).not.toBe(a);
+  });
+});
+
+describe("removing a deposit that can't complete", () => {
+  const make = (storage = memoryStorage()) => ({
+    storage,
+    store: createPendingDepositStore(
+      createJsonStore<PendingDeposit>("writz.pendingDeposit.", () => storage),
+      createJsonStore<DismissedDeposit[]>("writz.dismissedDeposits.", () => storage),
+    ),
+  });
+
+  test("keeps every detail the reclaim needs on the device and clears the pending deposit", () => {
+    const { storage, store } = make();
+    store.save(pd({}), NOW);
+    const removed = store.dismiss("GOWNER", NOW + 5);
+
+    expect(removed).toEqual({ ...base, updatedAt: NOW, dismissedAt: NOW + 5 });
+    expect(store.load("GOWNER")).toBeNull();
+    expect(storage.data.has("writz.pendingDeposit.GOWNER")).toBe(false);
+    const [kept] = store.dismissed("GOWNER");
+    expect(kept).toMatchObject({
+      btcTxid: base.btcTxid,
+      vout: base.vout,
+      sats: base.sats,
+      p2wsh: base.p2wsh,
+      btcPubkey: base.btcPubkey,
+      timelockHeight: base.timelockHeight,
+    });
+    expect(store.dismissed("GOTHER")).toEqual([]);
+  });
+
+  test("survives a reload, and the same deposit is listed once", () => {
+    const { storage, store } = make();
+    store.save(pd({}), NOW);
+    store.dismiss("GOWNER", NOW + 1);
+    store.save(pd({}), NOW + 2);
+    store.dismiss("GOWNER", NOW + 3);
+    store.save(pd({ btcTxid: "cd".repeat(32) }), NOW + 4);
+    store.dismiss("GOWNER", NOW + 5);
+
+    const reloaded = make(storage).store;
+    expect(reloaded.dismissed("GOWNER").map((d) => [d.btcTxid, d.dismissedAt])).toEqual([
+      ["ab".repeat(32), NOW + 3],
+      ["cd".repeat(32), NOW + 5],
+    ]);
+  });
+
+  test("does nothing when no deposit is pending", () => {
+    const { storage, store } = make();
+    expect(store.dismiss("GOWNER", NOW)).toBeNull();
+    expect(storage.data.size).toBe(0);
+  });
+
+  test("keeps the pending deposit when the removed list can't be written", () => {
+    const storage = memoryStorage();
+    const { store } = make(storage);
+    store.save(pd({}), NOW);
+    const setItem = storage.setItem;
+    storage.setItem = (k, v) => {
+      if (k.startsWith("writz.dismissedDeposits.")) throw new Error("QuotaExceededError");
+      setItem(k, v);
+    };
+    expect(() => store.dismiss("GOWNER", NOW + 1)).toThrow("QuotaExceededError");
+    expect(store.load("GOWNER")).toMatchObject({ btcTxid: base.btcTxid });
+  });
+
+  test("keeps the loan number reserved, since BTC was sent under it", () => {
+    const { storage, store } = make();
+    storage.setItem("writz.reservedIndices.GOWNER", "[2]");
+    store.save(pd({ positionIndex: 2 }), NOW);
+    store.dismiss("GOWNER", NOW + 1);
+    expect(storage.getItem("writz.reservedIndices.GOWNER")).toBe("[2]");
+  });
+});
+
+describe("cannotComplete", () => {
+  test("only a transaction that backs another wallet's position is a dead end", () => {
+    expect(cannotComplete(new PositionAlreadyExistsError("GOTHER", "GOWNER"))).toBe(true);
+    expect(cannotComplete(new PositionAlreadyExistsError("GOWNER", "GOWNER"))).toBe(false);
+    expect(cannotComplete(new Error("PositionAlreadyExists"))).toBe(false);
+    expect(cannotComplete(null)).toBe(false);
   });
 });
