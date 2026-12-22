@@ -16,3 +16,9 @@ spv-types = { path = "../spv-types" }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 # Native SHA-256 to mine test headers at real targets (already in the lockfile).
 sha2 = "0.10"
+# Signs test key proofs (already in the lockfile, through writz-lend).
+k256 = { version = "0.13.4", default-features = false, features = ["ecdsa"] }
+# The real lending contract, for the registry scenarios that span several
+# pools and for the deposit cost. It depends on spv-types only, never on
+# this crate, so there is no dependency cycle.
+writz-lend = { path = "../writz-lend" }

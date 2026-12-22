@@ -47,28 +47,28 @@ Sets the trust-root checkpoint. Admin-gated and callable exactly once: after thi
 pub fn set_checkpoint(caller: Address, height: u32, block_hash: BytesN<32>, bits: u32, time: u32, period_start_time: u32) -> Result<(), SPVError>
 ```
 
-### `set_consumer`
+### `consume_writz_outpoint`
 
-Registers (or removes) a lending contract allowed to consume deposit txids. Admin-only. Every registered consumer shares one txid registry, so the same Bitcoin output cannot back two loans, even across two `writz-lend` instances (GHSA-2975-ggwh-pxw5). Emits `consumer_set` with the caller, the consumer and `allowed`.
+Records output `vout` of `raw_tx` in the Writz namespace of the replay registry, for a lending contract crediting it as a deposit. Every Writz pool on the light client shares this namespace with no registration step, so an output credited by one pool is refused by every other, including pools deployed later. Called by `writz-lend`'s `deposit` after its own checks. In order: `consumer` authorizes the call; `raw_tx` (without witness data) has an output at `vout` (`OutputNotFound`, 38); that output's scriptPubKey is exactly the Writz P2WSH for `protocol_pubkey`, `user_pubkey` and `timelock_height` (`OutputScriptMismatch`, 39); `key_sig` is `user_pubkey`'s BIP-137 signature over the deposit message naming `consumer`, `depositor` and the txid, rebuilt with the real caller (`InvalidKeyProof`, 40); and the output is not yet recorded (`OutpointAlreadyConsumed`, 37). It does not prove inclusion: the consumer calls `verify_transaction` first. Returns the txid.
 
 ```rust
-pub fn set_consumer(caller: Address, consumer: Address, allowed: bool) -> Result<(), SPVError>
+pub fn consume_writz_outpoint(consumer: Address, depositor: Address, raw_tx: Bytes, vout: u32, protocol_pubkey: BytesN<33>, user_pubkey: BytesN<33>, timelock_height: u32, key_sig: BytesN<65>) -> Result<BytesN<32>, SPVError>
 ```
 
-### `consume_deposit`
+### `consume_outpoint`
 
-Marks a deposit txid as consumed by a lending contract. Fails if the caller is not a registered consumer or the txid was already consumed. Called by `writz-lend`'s `deposit` after its own checks.
+Records output (`txid`, `vout`) in the caller's own namespace, `Caller(consumer)`, for any contract that keeps a replay guard here. `consumer` must authorize the call. Entries in one namespace never block another. Fails with `OutpointAlreadyConsumed` (37) if the output is already recorded in this namespace.
 
 ```rust
-pub fn consume_deposit(consumer: Address, txid: BytesN<32>) -> Result<(), SPVError>
+pub fn consume_outpoint(consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError>
 ```
 
-### `is_deposit_consumed`
+### `is_outpoint_consumed`
 
-Returns whether a deposit txid has already been consumed.
+Returns whether output (`txid`, `vout`) is recorded in `namespace` (`Namespace::Writz` or `Namespace::Caller(address)`). A marker is never removed: past its window it is archived, and restored unchanged before any call reads it again.
 
 ```rust
-pub fn is_deposit_consumed(txid: BytesN<32>) -> bool
+pub fn is_outpoint_consumed(namespace: Namespace, txid: BytesN<32>, vout: u32) -> bool
 ```
 
 ### `set_submitter`

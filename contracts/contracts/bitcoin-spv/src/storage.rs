@@ -1,4 +1,5 @@
 use soroban_sdk::{contracttype, BytesN, Env, IntoVal, Val};
+use spv_types::Namespace;
 
 use crate::types::{BestTip, Checkpoint, Config, HeaderEntry, PendingReorg, TipEntry};
 
@@ -20,10 +21,9 @@ pub enum DataKey {
     Header(BytesN<32>),
     /// Block hash of the most-work chain at a given height.
     Canonical(u32),
-    /// Lending contracts allowed to consume deposit txids.
-    Consumer(soroban_sdk::Address),
-    /// Deposit txids already consumed by a lending contract (GHSA-2975-ggwh-pxw5).
-    Consumed(BytesN<32>),
+    /// Bitcoin outputs (`txid`, `vout`) already recorded, per namespace of
+    /// the replay registry.
+    Consumed(Namespace, BytesN<32>, u32),
     /// Singleton: a chain switch still rewriting the height index.
     PendingReorg,
     /// Depth of a block's transaction tree, keyed by block hash, recorded
@@ -273,29 +273,18 @@ pub fn refresh_ttl(env: &Env) {
     }
 }
 
-// ── Shared deposit registry ───────────────────────────────────────────────────
+// ── Replay registry ───────────────────────────────────────────────────────────
 
-pub fn is_consumer(env: &Env, consumer: &soroban_sdk::Address) -> bool {
-    let key = DataKey::Consumer(consumer.clone());
-    env.storage().persistent().get(&key).unwrap_or(false)
-}
-
-pub fn set_consumer(env: &Env, consumer: &soroban_sdk::Address, allowed: bool) {
-    let key = DataKey::Consumer(consumer.clone());
-    env.storage().persistent().set(&key, &allowed);
-    env.storage().persistent().extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_BUMP);
-}
-
-pub fn is_consumed(env: &Env, txid: &BytesN<32>) -> bool {
-    let key = DataKey::Consumed(txid.clone());
+pub fn is_consumed(env: &Env, namespace: &Namespace, txid: &BytesN<32>, vout: u32) -> bool {
+    let key = DataKey::Consumed(namespace.clone(), txid.clone(), vout);
     env.storage().persistent().has(&key)
 }
 
 /// A consumed marker is never removed. Once its window ends it is archived,
 /// not deleted: an archived entry cannot be read or overwritten until it is
-/// restored, unchanged, so the txid stays consumed (see `is_consumed`).
-pub fn set_consumed(env: &Env, txid: &BytesN<32>, ttl: u32) {
-    let key = DataKey::Consumed(txid.clone());
+/// restored, unchanged, so the output stays consumed (see `is_consumed`).
+pub fn set_consumed(env: &Env, namespace: &Namespace, txid: &BytesN<32>, vout: u32, ttl: u32) {
+    let key = DataKey::Consumed(namespace.clone(), txid.clone(), vout);
     env.storage().persistent().set(&key, &true);
     touch(env, &key, ttl);
 }

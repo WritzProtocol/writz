@@ -21,7 +21,7 @@
 //! the expected return type for its `env.invoke_contract` calls into
 //! `bitcoin-spv`.
 
-use soroban_sdk::{contracttype, BytesN, U256};
+use soroban_sdk::{contracttype, Address, BytesN, U256};
 
 /// Bitcoin transaction output parsing. Moved here from `writz-lend` (its
 /// original caller).
@@ -34,6 +34,22 @@ pub mod script;
 /// Proof that a depositor controls the Bitcoin key their deposit names
 /// (GHSA-862g-739q-x6h8), used by `writz-lend`.
 pub mod key_proof;
+
+/// A namespace of the `bitcoin-spv` replay registry, which records each
+/// Bitcoin output (`txid`, `vout`) at most once per namespace.
+///
+/// - `Writz`: outputs locked under the Writz script. An entry is written
+///   only with a key proof by the depositor key that script commits to, so
+///   every Writz lending pool on a light client, deployed now or later,
+///   shares one record per output with no registration step.
+/// - `Caller(address)`: the outputs a contract records for itself, written
+///   only with that contract's authorization.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Namespace {
+    Writz,
+    Caller(Address),
+}
 
 /// A header accepted into `bitcoin-spv`, keyed by its block hash. Shared so
 /// `writz-lend` can read the tip's timestamp (#212).

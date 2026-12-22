@@ -37,7 +37,6 @@ export const CONFIG_EVENTS: Record<WatchedContract, Record<string, EventShape>> 
   "bitcoin-spv": {
     ttls_set: { caller: "admin", fields: { header_ttl_ledgers: "u32", consumed_ttl_ledgers: "u32" } },
     submitter_set: { caller: "admin", fields: { submitter: "optional-address" } },
-    consumer_set: { caller: "admin", fields: { consumer: "address", allowed: "bool" } },
     admin_set: { caller: "admin", fields: { new_admin: "address" } },
   },
 };

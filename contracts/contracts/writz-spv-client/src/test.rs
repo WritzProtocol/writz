@@ -105,8 +105,20 @@ fn tip_and_header_match_contract_types() {
 }
 
 #[test]
+fn namespace_matches_contract_type() {
+    let env = Env::default();
+    let app = Address::generate(&env);
+    let writz: spv_types::Namespace = roundtrip(&env, &Namespace::Writz);
+    assert_eq!(writz, spv_types::Namespace::Writz);
+    let caller: spv_types::Namespace = roundtrip(&env, &Namespace::Caller(app.clone()));
+    assert_eq!(caller, spv_types::Namespace::Caller(app.clone()));
+    let back: Namespace = roundtrip(&env, &spv_types::Namespace::Caller(app.clone()));
+    assert_eq!(back, Namespace::Caller(app));
+}
+
+#[test]
 fn error_codes_and_names_match_contract() {
-    for code in 1..=40u32 {
+    for code in 1..=64u32 {
         let e = soroban_sdk::Error::from_contract_error(code);
         let theirs = bitcoin_spv::SPVError::try_from(e);
         let ours = SPVError::try_from(e);
@@ -165,7 +177,17 @@ fn client_calls_the_real_contract() {
     );
     assert_eq!(spv.get_canonical_hash(&100), Some(cp_hash.clone()));
     assert!(spv.get_header(&cp_hash).is_some());
-    assert!(!spv.is_deposit_consumed(&BytesN::random(&env)));
+    // A contract records an output in its own namespace once.
+    let app = Address::generate(&env);
+    let paid = BytesN::random(&env);
+    assert!(!spv.is_outpoint_consumed(&Namespace::Caller(app.clone()), &paid, &0));
+    spv.consume_outpoint(&app, &paid, &0);
+    assert!(spv.is_outpoint_consumed(&Namespace::Caller(app.clone()), &paid, &0));
+    assert!(!spv.is_outpoint_consumed(&Namespace::Writz, &paid, &0));
+    assert_eq!(
+        spv.try_consume_outpoint(&app, &paid, &0),
+        Err(Ok(SPVError::OutpointAlreadyConsumed))
+    );
 
     let raw_tx = bytes(&env, RAW_TX);
     let proof = Vec::new(&env);

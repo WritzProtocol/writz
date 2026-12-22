@@ -17,7 +17,7 @@ The Stellar side of Writz v1 consists of two Soroban smart contracts (`bitcoin-s
 
 Verifies Bitcoin transactions on Soroban using Simplified Payment Verification. It keeps a compact header chain on Stellar, anchored at a checkpoint, and proves transactions against it (see [SPV Verification](/how-it-works/spv-verification)). `verify_transaction` takes a block hash, a Merkle proof, the transaction index and the raw transaction, and returns a `SpvVerificationResult` (defined once in the shared `spv-types` crate) containing the txid, block hash, block height and confirmation count.
 
-It also holds the shared deposit registry: `consume_deposit` records a Bitcoin txid the first time a registered lending contract uses it, so the same output can never back two positions.
+It also holds the outpoint replay registry: `consume_writz_outpoint` records a Bitcoin output (`txid`, `vout`) in the Writz namespace the first time a lending pool credits it, so the same output can never back two positions. The namespace is defined by the Writz script itself: the output must be locked under it, and the call needs the depositor's key proof naming the calling pool, so every Writz pool on the light client shares it with no registration step. Any other contract records outputs in its own namespace with `consume_outpoint`.
 
 **Deployed:** `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`
 
@@ -31,7 +31,7 @@ The lending contract. It registers Bitcoin deposits as positions keyed by txid, 
 
 ```rust
 // Deposit: rebuilds the Writz P2WSH from the protocol key, user_pubkey and timelock_height,
-// verifies SPV, checks key_sig, consumes the txid and creates a position keyed by txid.
+// verifies SPV, checks key_sig, consumes the output and creates a position keyed by txid.
 pub fn deposit(depositor: Address, /* SPV proof args */, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>) -> Result<BytesN<32>, WritzLendError>
 
 // Supply / withdraw USDC to and from the pool (scaled balances that grow with interest).
@@ -139,7 +139,7 @@ The transaction that creates an entry pays rent for its whole window, at the rat
 | Per-lender supply balances | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Published release PSBT (by txid) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Header and height index (two per block) | bitcoin-spv | `header_ttl_ledgers` | 90 days | 7 days |
-| Consumed deposit txid | bitcoin-spv | `consumed_ttl_ledgers` | 90 days | 7 days |
+| Consumed outpoint | bitcoin-spv | `consumed_ttl_ledgers` | 90 days | 7 days |
 | Config / Protocol accounting | writz-lend | fixed | 90 days | 90 days |
 | Contract instance and code | writz-lend, bitcoin-spv | fixed | 90 days | 90 days |
 | Config / Checkpoint / best tip | bitcoin-spv | fixed | 90 days | 90 days |
@@ -192,7 +192,6 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `spv_contract_set` | writz-lend | Admin changed the `bitcoin-spv` contract used for deposit verification |
 | `ttls_set` | bitcoin-spv | Admin changed the header and consumed-marker windows |
 | `submitter_set` | bitcoin-spv | Admin restricted header submission to an address, or reopened it to everyone |
-| `consumer_set` | bitcoin-spv | Admin registered or removed a lending contract allowed to consume deposit txids |
 | `admin_set` | bitcoin-spv | Admin handed the role to a new address |
 
 `supply`/`withdraw` carry `supplier`, `usdc_amount`, the `scaled_amount` minted or burned, the `supply_index` it was scaled at and the resulting `total_supply_assets` - enough to enumerate every lender and rebuild each scaled balance from events alone, the same way `deposit` events let you enumerate borrowers (see the [Contract migration runbook](/architecture/contract-migration-runbook)).
@@ -212,7 +211,7 @@ Events are the primary mechanism for the Writz backend to detect loan repayments
 2. `bitcoin-spv.verify_transaction(block_hash, merkle_proof, tx_index, raw_tx, min_confirmations)` returns a `SpvVerificationResult { txid, block_hash, block_height, confirmations }`.
 3. `timelock_height` is within 1,008..=105,000 blocks above `block_height`.
 4. `key_sig` is `user_pubkey`'s signature over `(contract, depositor, txid)`, made with the Bitcoin wallet (BIP-137).
-5. `bitcoin-spv.consume_deposit(writz-lend, txid)` records the txid in the shared registry, so one output backs one position.
+5. `bitcoin-spv.consume_writz_outpoint(writz-lend, depositor, raw_tx, vout, ...)` checks the output's script and the key proof again and records (`txid`, `vout`) in the Writz namespace, so one output backs one position.
 6. The amount paid to the P2WSH output in `raw_tx` is at least `min_deposit_satoshis`.
 
 It then stores `position[txid] = { depositor, btc_satoshis, user_pubkey, timelock_height, debt: 0 }` and emits `DepositEvent { txid, btc_satoshis, timelock_height }`.

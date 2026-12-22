@@ -161,7 +161,9 @@ impl WritzLendContract {
     ///    and requires the timelock to lie 1,008..=105,000 blocks above the
     ///    block that confirmed the deposit.
     /// 3. Parses the raw transaction on-chain to find the P2WSH output matching
-    ///    `p2wsh_script_pubkey` and read the deposited satoshi amount.
+    ///    `p2wsh_script_pubkey` and read the deposited satoshi amount, then
+    ///    records that output in the `bitcoin-spv` replay registry, so it can
+    ///    never back a position in this or any other Writz pool again.
     /// 4. Creates a `Position` entry in persistent storage.
     ///
     /// After this call succeeds the user can borrow USDC against the position.
@@ -263,22 +265,35 @@ impl WritzLendContract {
             return Err(WritzLendError::InvalidKeyProof);
         }
 
-        // 2. Reject duplicate deposits, here and across both lending pools
-        //    (GHSA-2975-ggwh-pxw5): consume the txid in the shared registry.
+        // 2. Reject a transaction that already backs a position here.
         let ttl = config.entry_ttl_ledgers;
         if get_position(&env, &txid, ttl).is_some() {
             return Err(WritzLendError::PositionAlreadyExists);
         }
-        env.invoke_contract::<()>(
-            &config.spv_contract,
-            &Symbol::new(&env, "consume_deposit"),
-            (env.current_contract_address(), txid.clone()).into_val(&env),
-        );
 
-        // 3. Parse the raw transaction on-chain to find the P2WSH output.
-        let btc_satoshis =
-            btc_parser::find_p2wsh_output(&raw_tx, &p2wsh_script_pubkey)
+        // 3. Parse the raw transaction on-chain to find the P2WSH output, then
+        //    record it in the light client's Writz namespace, shared by every
+        //    Writz pool on it. The light client re-checks the script and the
+        //    key proof and refuses an output already recorded, so the same
+        //    output never backs two positions.
+        let (vout, btc_satoshis) =
+            btc_parser::find_output(&raw_tx, &p2wsh_script_pubkey)
                 .ok_or(WritzLendError::OutputNotFound)?;
+        env.invoke_contract::<BytesN<32>>(
+            &config.spv_contract,
+            &Symbol::new(&env, "consume_writz_outpoint"),
+            (
+                env.current_contract_address(),
+                depositor.clone(),
+                raw_tx,
+                vout,
+                config.protocol_pubkey.clone(),
+                user_pubkey.clone(),
+                timelock_height,
+                key_sig,
+            )
+                .into_val(&env),
+        );
 
         // 4. Enforce minimum deposit.
         if btc_satoshis < config.min_deposit_satoshis {

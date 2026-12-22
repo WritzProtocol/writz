@@ -9,13 +9,13 @@
  *     outside the allowed window (#177)
  *   - a deposit without a signature from the Bitcoin key it names, or with
  *     that signature replayed from another account (GHSA-862g)
- *   - the same Bitcoin txid deposited into a lender that is not a registered
- *     consumer, and into a second lender after the first (GHSA-2975)
+ *   - the same Bitcoin output deposited into a second lender after the first,
+ *     and into a lender deployed after that deposit
  *   - a deposit into a block whose transaction tree depth is not recorded yet
  *
  * Unit tests run with mocked auth; this runs with real auth, including the
- * lending contract calling bitcoin-spv's consumed-txid registry on its own
- * behalf (GHSA-2975). Borrow and repay read the oracle, so they are covered by
+ * lending contract calling bitcoin-spv's outpoint registry on its own
+ * behalf, with no registration step. Borrow and repay read the oracle, so they are covered by
  * writz-lend's unit tests against a mock oracle, not here.
  *
  * Usage:
@@ -67,7 +67,7 @@ const USER_PUBKEY = Buffer.from(secp256k1.getPublicKey(USER_KEY, true));
 const OTHER_PUBKEY = Buffer.from(secp256k1.getPublicKey(OTHER_KEY, true));
 
 // Error numbers, from writz-lend and from bitcoin-spv through its registry.
-const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, NotConsumer: 27, AlreadyConsumed: 26, BlockDepthUnknown: 33 };
+const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, OutpointAlreadyConsumed: 37, BlockDepthUnknown: 33 };
 
 // ── output ───────────────────────────────────────────────────────────────────
 let passed = 0;
@@ -332,10 +332,6 @@ async function main() {
   ]);
   if (Number(depth) !== 1) throw new Error(`unexpected block depth ${depth}`);
   ok("a non-admin account recorded the block's tree depth from its coinbase (depth 1)");
-  await expectError(borrower, lendId, 'deposit', depositArgs(lendId), ERR.NotConsumer,
-    'a deposit into a lender bitcoin-spv has not registered');
-  await invoke(admin, spvId, 'set_consumer', [addr(admin.publicKey()), addr(lendId), nativeToScVal(true)]);
-  ok('writz-lend registered as a consumer of the shared txid registry');
   await expectError(borrower, lendId, 'deposit', depositArgs(lendId, { keySig: signFor(OTHER_KEY, lendId) }), ERR.BadKeySig,
     "a deposit of someone else's Writz output, without their Bitcoin key");
   await expectError(borrower, lendId, 'deposit', depositArgs(lendId, { keySig: signFor(USER_KEY, lendId, attacker.publicKey()) }), ERR.BadKeySig,
@@ -350,12 +346,17 @@ async function main() {
     'a deposit whose timelock opens under 1,008 blocks after confirmation');
   await invoke(borrower, lendId, 'deposit', depositArgs(lendId));
   ok('deposit to the depositor\'s own Writz script accepted');
-  if (!(await simulate(admin, spvId, 'is_deposit_consumed', [bytes(txid)]))) throw new Error('txid was not consumed in the shared registry');
-  ok('the deposit txid is now consumed in bitcoin-spv (the lending contract called the registry with real auth)');
+  const writzNamespace = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Writz')]);
+  if (!(await simulate(admin, spvId, 'is_outpoint_consumed', [writzNamespace, bytes(txid), u32(0)]))) {
+    throw new Error('the deposit output was not recorded in the outpoint registry');
+  }
+  ok('the deposit output is now recorded in bitcoin-spv (the lending contract called the registry with real auth)');
 
-  await invoke(admin, spvId, 'set_consumer', [addr(admin.publicKey()), addr(secondLendId), nativeToScVal(true)]);
-  await expectError(borrower, secondLendId, 'deposit', depositArgs(secondLendId), ERR.AlreadyConsumed,
-    'the same txid deposited into a second lender');
+  await expectError(borrower, secondLendId, 'deposit', depositArgs(secondLendId), ERR.OutpointAlreadyConsumed,
+    'the same output deposited into a second lender');
+  const laterLendId = await deployLender();
+  await expectError(borrower, laterLendId, 'deposit', depositArgs(laterLendId), ERR.OutpointAlreadyConsumed,
+    'the same output deposited into a lender deployed after the deposit, with no setup call');
 
   console.log(`\nAll ${passed} checks passed on the local network.`);
 }

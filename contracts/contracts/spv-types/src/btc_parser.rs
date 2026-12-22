@@ -16,6 +16,44 @@ use soroban_sdk::Bytes;
 /// Accepts both legacy (pre-SegWit) and SegWit serializations; any SegWit
 /// marker+flag bytes found at offset 4 are skipped defensively.
 pub fn find_p2wsh_output(raw_tx: &Bytes, expected_spk: &Bytes) -> Option<u64> {
+    find_output(raw_tx, expected_spk).map(|(_, value)| value)
+}
+
+/// Like [`find_p2wsh_output`], but returns the output's index (`vout`) with
+/// its satoshi value: the first output whose scriptPubKey equals
+/// `expected_spk`.
+pub fn find_output(raw_tx: &Bytes, expected_spk: &Bytes) -> Option<(u32, u64)> {
+    let mut found = None;
+    walk_outputs(raw_tx, |vout, value, spk| {
+        if spk == *expected_spk {
+            found = Some((vout, value));
+            return true;
+        }
+        false
+    })?;
+    found
+}
+
+/// Returns the satoshi value and scriptPubKey of output `vout` of a raw
+/// Bitcoin transaction, or `None` if the transaction has no such output or
+/// its bytes are malformed / truncated. Parses exactly as [`find_output`]
+/// does, so an index found by one names the same output in the other.
+pub fn output_at(raw_tx: &Bytes, vout: u32) -> Option<(u64, Bytes)> {
+    let mut found = None;
+    walk_outputs(raw_tx, |index, value, spk| {
+        if index == vout {
+            found = Some((value, spk));
+            return true;
+        }
+        false
+    })?;
+    found
+}
+
+/// Calls `visit(vout, value, script_pubkey)` for each output in order until
+/// it returns `true`. Returns `None` if the bytes are malformed or truncated
+/// before the walk stops.
+fn walk_outputs(raw_tx: &Bytes, mut visit: impl FnMut(u32, u64, Bytes) -> bool) -> Option<()> {
     let len = raw_tx.len();
     let mut pos: u32 = 0;
 
@@ -53,7 +91,7 @@ pub fn find_p2wsh_output(raw_tx: &Bytes, expected_spk: &Bytes) -> Option<u64> {
     pos += sz;
 
     // Parse outputs.
-    for _ in 0..output_count {
+    for vout in 0..output_count {
         // value: 8-byte little-endian u64.
         if pos + 8 > len {
             return None;
@@ -69,14 +107,13 @@ pub fn find_p2wsh_output(raw_tx: &Bytes, expected_spk: &Bytes) -> Option<u64> {
             return None;
         }
 
-        let spk_slice = raw_tx.slice(pos..spk_end);
-        if spk_slice == *expected_spk {
-            return Some(value);
+        if visit(vout, value, raw_tx.slice(pos..spk_end)) {
+            return Some(());
         }
         pos = spk_end;
     }
 
-    None
+    Some(())
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -122,7 +159,7 @@ mod tests {
 
     use soroban_sdk::{Bytes, Env};
 
-    use super::find_p2wsh_output;
+    use super::{find_output, find_p2wsh_output, output_at};
 
     fn env() -> Env {
         Env::default()
@@ -271,5 +308,57 @@ mod tests {
             find_p2wsh_output(&to_bytes(&env, &tx), &to_bytes(&env, &spk)),
             Some(big)
         );
+    }
+
+    // ── output_at ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn output_at_returns_each_output_by_index() {
+        let env = env();
+        let spk_a = fake_p2wsh_spk(0xaa);
+        let spk_b = fake_p2wsh_spk(0xbb);
+        let tx = to_bytes(&env, &build_legacy_tx(&[(50_000, &spk_a), (200_000, &spk_b)]));
+        assert_eq!(output_at(&tx, 0), Some((50_000, to_bytes(&env, &spk_a))));
+        assert_eq!(output_at(&tx, 1), Some((200_000, to_bytes(&env, &spk_b))));
+    }
+
+    #[test]
+    fn output_at_past_the_last_output_is_none() {
+        let env = env();
+        let spk = fake_p2wsh_spk(0xaa);
+        let tx = to_bytes(&env, &build_legacy_tx(&[(50_000, &spk)]));
+        assert_eq!(output_at(&tx, 1), None);
+        assert_eq!(output_at(&tx, u32::MAX), None);
+    }
+
+    #[test]
+    fn output_at_on_truncated_bytes_is_none() {
+        let env = env();
+        let spk = fake_p2wsh_spk(0xab);
+        let tx = build_legacy_tx(&[(100_000, &spk)]);
+        assert_eq!(output_at(&to_bytes(&env, &tx[..tx.len() - 10]), 0), None);
+        assert_eq!(output_at(&Bytes::new(&env), 0), None);
+    }
+
+    // ── find_output ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn find_output_returns_the_index_of_the_first_match() {
+        let env = env();
+        let spk_a = fake_p2wsh_spk(0xaa);
+        let spk_b = fake_p2wsh_spk(0xbb);
+        let tx = to_bytes(&env, &build_legacy_tx(&[(1, &spk_a), (2, &spk_b), (3, &spk_b)]));
+        assert_eq!(find_output(&tx, &to_bytes(&env, &spk_b)), Some((1, 2)));
+        assert_eq!(find_output(&tx, &to_bytes(&env, &fake_p2wsh_spk(0xcc))), None);
+    }
+
+    #[test]
+    fn find_output_and_output_at_agree_on_the_index() {
+        let env = env();
+        let spk_a = fake_p2wsh_spk(0xaa);
+        let spk_b = fake_p2wsh_spk(0xbb);
+        let tx = to_bytes(&env, &build_legacy_tx(&[(1, &spk_a), (2, &spk_a), (3, &spk_b)]));
+        let (vout, value) = find_output(&tx, &to_bytes(&env, &spk_b)).unwrap();
+        assert_eq!(output_at(&tx, vout), Some((value, to_bytes(&env, &spk_b))));
     }
 }
