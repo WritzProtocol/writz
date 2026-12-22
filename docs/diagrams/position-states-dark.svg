@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 960 608" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="position-states-dark-title position-states-dark-desc" id="position-states-dark-root">
 <title id="position-states-dark-title">Lifecycle of a Writz position</title>
-<desc id="position-states-dark-desc">A position starts when a Bitcoin deposit is verified, moves between no debt and an open loan as the borrower borrows and repays, ends released, liquidated by a keeper when unhealthy or unpaid at maturity, or reclaimed by the borrower after the timelock, in which case an unpaid loan becomes a loss for lenders.</desc>
+<desc id="position-states-dark-desc">A position starts when a Bitcoin deposit is verified, moves between no debt and an open loan as the borrower borrows and repays, ends released, liquidated by a keeper when unhealthy or unpaid at maturity, or reclaimed by the borrower after the timelock, in which case an unpaid loan is written off as a loss for the reserve, then lenders.</desc>
 <defs>
       <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
       #position-states-dark-root { font-family: 'Work Sans', system-ui, sans-serif; color: #F6F7F8; }
@@ -28,7 +28,7 @@
 <rect x="536" y="232" width="72" height="16" rx="2" fill="#0C0E12"/><text x="572.0" y="244" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RECOVERED</text>
 <rect x="604" y="360" width="60" height="16" rx="2" fill="#0C0E12"/><text x="634.0" y="372" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SETTLED</text>
 <rect x="128" y="232" width="56" height="16" rx="2" fill="#0C0E12"/><text x="156.0" y="244" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">AFTER H</text>
-<rect x="216" y="280" width="84" height="16" rx="2" fill="#0C0E12"/><text x="258.0" y="292" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">UNPAID AT H</text>
+<rect x="216" y="280" width="84" height="16" rx="2" fill="#0C0E12"/><text x="258.0" y="292" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WRITTEN OFF</text>
 <circle cx="168" cy="52" r="6" fill="#F6F7F8"/>
 <rect x="56" y="96" width="224" height="80" rx="6" fill="#0C0E12"/>
 <rect x="56" y="96" width="224" height="80" rx="6" fill="#0C0E12" stroke="#F6F7F8" stroke-width="1"/>
@@ -57,7 +57,7 @@
 <circle cx="936" cy="136" r="8" fill="none" stroke="#F6F7F8" stroke-width="1.2"/><circle cx="936" cy="136" r="5" fill="#F6F7F8"/>
 <circle cx="936" cy="384" r="8" fill="none" stroke="#F6F7F8" stroke-width="1.2"/><circle cx="936" cy="384" r="5" fill="#F6F7F8"/>
 <circle cx="312" cy="384" r="8" fill="none" stroke="#F6F7F8" stroke-width="1.2"/><circle cx="312" cy="384" r="5" fill="#F6F7F8"/>
-<text x="24" y="476" fill="#B6BBC4" font-size="15" font-style="italic" font-family="'Work Sans', system-ui, sans-serif">Liquidation stops 288 blocks before H; a loan unpaid by then is a loss for the reserve, then lenders.</text>
+<text x="24" y="476" fill="#B6BBC4" font-size="15" font-style="italic" font-family="'Work Sans', system-ui, sans-serif">Liquidation stops 288 blocks before H; an unpaid loan is then written off, a loss for the reserve, then lenders.</text>
 <text x="24" y="500" fill="#B6BBC4" font-size="15" font-style="italic" font-family="'Work Sans', system-ui, sans-serif">Designed: maturity, and borrowing again after repaying. Today, repaying in full closes the position.</text>
 <line x1="32" y1="544" x2="928" y2="544" stroke="#f6f7f8" stroke-width="0.8" stroke-opacity="0.12"/>
 <text x="32" y="572" fill="#B6BBC4" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>

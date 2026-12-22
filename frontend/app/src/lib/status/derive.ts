@@ -98,6 +98,9 @@ function openStatus(inputs: StatusInputs, p: Position): PositionStatus {
   const released = releaseFromOutspend(inputs);
   if (released) return released;
 
+  // Written off: no debt, but no co-signed release either, so it must never read as repaid.
+  if (c.status === "defaulted") return { kind: "defaulted" };
+
   if (p.releaseTxid) {
     return outspend === undefined ? checking("outspend") : { kind: "releasing", btcTxid: p.releaseTxid };
   }
@@ -120,7 +123,7 @@ function coreStatus(inputs: StatusInputs): PositionStatus {
   return checking("position");
 }
 
-const RECLAIM_OVERLAY: ReadonlySet<PositionStatusKind> = new Set(["active", "at_risk", "repaid_locked"]);
+const RECLAIM_OVERLAY: ReadonlySet<PositionStatusKind> = new Set(["active", "at_risk", "repaid_locked", "defaulted"]);
 
 function timelockOf(inputs: StatusInputs): Timelock | null {
   const height = inputs.local.position?.timelockHeight ?? inputs.local.pendingDeposit?.timelockHeight;

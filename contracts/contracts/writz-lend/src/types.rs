@@ -9,6 +9,13 @@ pub enum PositionStatus {
     Closed,
     /// Position was undercollateralized and liquidated by the keeper.
     Liquidated,
+    /// The loan was not repaid while it could still be liquidated: the
+    /// Bitcoin tip reached 287 blocks before the timelock height with debt
+    /// outstanding, and `write_off` took that debt off the books, absorbed
+    /// by the reserve and then by the lenders. `usdc_debt` is zero; the
+    /// written-off amount is in the `written_off` event. Terminal: it is
+    /// never repaid, liquidated or released by the protocol.
+    Defaulted,
 }
 
 /// A single BTC-collateralized lending position.
@@ -62,7 +69,9 @@ pub struct ProtocolState {
     pub total_scaled_supply: i128,
     /// Cumulative supply index, scaled by `rates::INDEX_ONE`. Grows by the
     /// lenders' 85% share of the interest each accrual adds to
-    /// `total_borrowed`. The counterpart of `borrow_index`.
+    /// `total_borrowed`, and falls when a loss exceeds the reserve
+    /// (`loss::absorb_loss`), so a lender's balance can go down. The
+    /// counterpart of `borrow_index`.
     pub supply_index: i128,
     /// Total outstanding USDC debt across all active positions (in stroops).
     /// Updated on every borrow, repay, accrual, and liquidation.
@@ -77,6 +86,7 @@ pub struct ProtocolState {
     /// back from lenders (`PROTOCOL_FEE_BP`). Pays the keeper's liquidation
     /// bonus, so the bonus never comes from BTC and never from lender principal
     /// beyond this reserve (GHSA-5rxp-7f9g-r66x, #193).
+    /// It is also the first to absorb a written-off debt, before the lenders.
     pub reserve_usdc: i128,
     /// Cumulative borrow index, scaled by `rates::INDEX_ONE`. It grows at the
     /// borrow rate in force over each interval and is brought up to date
@@ -86,6 +96,11 @@ pub struct ProtocolState {
     pub borrow_index: i128,
     /// Ledger `borrow_index` was last brought up to date at.
     pub index_ledger: u32,
+    /// Written-off debt, in USDC stroops, that neither the reserve nor the
+    /// lenders' assets could absorb. Never lowered. While it is non-zero the
+    /// pool refuses new supply and new borrows (`PoolImpaired`), for good:
+    /// there is no admin unfreeze.
+    pub unabsorbed_loss: i128,
 }
 
 /// A lender's supply, projected to the current ledger (`get_supply_position`).
@@ -160,8 +175,8 @@ pub struct Config {
     /// has no ZK privacy).
     pub keeper_stale_after_secs: u64,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
-    /// are refused. `repay`/`withdraw_supply`/`liquidate`/`publish_release_psbt`
-    /// stay open so users can still exit - a pause is an emergency brake on
+    /// are refused. `repay`/`withdraw_supply`/`liquidate`/`write_off`/
+    /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
     /// new exposure, not a freeze on existing positions. Admin-gated via
     /// `set_paused`. See `docs/architecture/contract-migration-runbook.md`,
     /// Track 2, for why this exists.

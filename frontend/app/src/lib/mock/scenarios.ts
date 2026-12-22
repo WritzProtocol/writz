@@ -375,6 +375,8 @@ const LOAN: Scenario[] = [
 ];
 
 const LEND: Scenario[] = [
+  define("L29", "Written off", (now) => loanWorld(loans.defaulted(1, now))),
+  define("L30", "Written off, reclaim available", (now) => loanWorld(loans.defaultedReclaimable(1, now))),
   define("N1", "Disconnected", () =>
     lend({ trustline: loading(), walletUsdcStroops: loading(), suppliedStroops: loading() }, { wallets: NO_WALLETS }),
   ),
@@ -466,6 +468,7 @@ const STATUS: Scenario[] = [
   statusRow("releasing", (now) => loans.releasing(1, now)),
   statusRow("released", (now) => loans.released(1, now)),
   statusRow("liquidated", (now) => loans.liquidated(1, now)),
+  statusRow("defaulted", (now) => loans.defaulted(1, now)),
   statusRow("reclaimable", (now) => loans.reclaimable(1, now)),
   statusRow("syncing", (now) => loans.syncing(1, now)),
 ];

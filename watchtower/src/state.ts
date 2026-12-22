@@ -113,7 +113,10 @@ export interface DepositBlock {
 
 /** What W11 last found for a position's collateral. */
 export interface CollateralRecord {
-  /** `Closed` or `Liquidated` once the position is read so: it is not watched again. */
+  /**
+   * `Closed` or `Liquidated` once the position is read so, or `Defaulted`
+   * once its time lock is reached: it is not watched again.
+   */
   finalStatus: string | null;
   /** JSON of the finding while the collateral is spent and the loan open. */
   failure: string | null;
@@ -430,7 +433,8 @@ export class StateStore {
 
   /**
    * Clean deposits W11 watches, with their block and outputs: those not
-   * known to be closed or liquidated, least recently checked first.
+   * known to be closed, liquidated, or written off with the time lock reached,
+   * least recently checked first.
    */
   watchedCollateral(limit: number): (DepositBlock & CollateralRecord)[] {
     return this.db
@@ -454,8 +458,8 @@ export class StateStore {
 
   /**
    * Spent-collateral findings still open, for positions not known to be
-   * closed or liquidated, whose deposit W9 has not found failed (that is its
-   * own finding).
+   * closed, liquidated, or written off with the time lock reached, whose
+   * deposit W9 has not found failed (that is its own finding).
    */
   collateralFailures(): string[] {
     return this.db

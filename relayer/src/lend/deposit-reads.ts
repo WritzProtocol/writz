@@ -291,7 +291,7 @@ export async function positionExists(
 export interface PositionSummary {
   /** The depositor's Stellar address; the only account that can borrow against it. */
   depositor: string;
-  /** "Active", "Closed" or "Liquidated". */
+  /** "Active", "Closed", "Liquidated" or "Defaulted". */
   status: string;
   /** The deposit's 34-byte P2WSH scriptPubKey, hex: the output a release spends. */
   p2wshScriptPubkey: string;

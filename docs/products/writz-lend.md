@@ -164,6 +164,8 @@ The liquidator pays the full outstanding USDC debt and receives a 10% USDC bonus
 
 **No BTC moves in a liquidation today.** The protocol never takes or sells your BTC, and it does not hand BTC to the liquidator. The relayer only co-signs a release after a full repayment, so a liquidated position's BTC stays in its script until the timelock height, when the key in the script can spend it alone. The protocol's exposure from this is bounded by the 50,000 USDC total borrow cap.
 
+**An unpaid loan near its timelock is written off.** A liquidation is refused within 288 Bitcoin blocks of a position's timelock height, because the borrower's own exit is about to open. From 287 blocks before the timelock, a loan that still owes USDC is in default: anyone can call `write_off(txid)`, which takes the debt off the pool's books and marks the position `Defaulted`. Its debt is zero from then on and it is never released by Writz; the BTC stays in its script, and the key in the script can spend it alone once the timelock height is reached. A loan cannot be repaid once it is written off, so repay before that point.
+
 **Protecting yourself from liquidation:**
 - Keep your health factor above 1.5. The app shows it in four bands: healthy at 150% or more, below the borrow limit from 130%, at risk from 120%, and liquidatable below 120%
 - Watch the BTC/USD price
@@ -213,7 +215,10 @@ which is 5.33% x 50% x 0.85.
 **What you are exposed to**
 
 - Your USDC funds loans backed by BTC at a 150% minimum collateral ratio, eligible for liquidation below 120%. A liquidation repays the full debt to the pool in USDC; the liquidator is paid from the protocol reserve, not with BTC (see Liquidation above).
-- A liquidation is refused within 288 Bitcoin blocks of a position's timelock (`LiquidationWindowClosed`), because the borrower's own exit is about to open. A position that is neither repaid nor liquidated by then stays borrowed, and its interest keeps being credited to lenders even though it may never be paid. The contract has no write-off for such debt yet, so lender balances can then exceed what the pool can pay back. The pool's total exposure is bounded by the 50,000 USDC borrow cap.
+- A liquidation is refused within 288 Bitcoin blocks of a position's timelock (`LiquidationWindowClosed`), because the borrower's own exit is about to open. A loan that is neither repaid nor liquidated by then is a loss: from 287 blocks before its timelock anyone can write it off with `write_off(txid)`, and its debt stops accruing interest and stops counting as lent out.
+- **Your balance can fall.** A written-off debt is absorbed in a fixed order. The protocol reserve absorbs it first, in full. What the reserve cannot cover lowers the supply index, so every lender's balance falls at once, in proportion to their share of the pool, rounded against the lenders by at most a stroop each. Anything beyond what all lenders hold is recorded as `unabsorbed_loss`. The `written_off` event records the debt, how much came from the reserve and from lenders, and the supply index before and after.
+- **New supply and borrows stop after a heavy loss.** If the supply index falls below one tenth of its starting value, or any loss is left unabsorbed, `supply_usdc` and `borrow` are refused with `PoolImpaired`. Withdrawals, repayments, liquidations and write-offs keep working. An unabsorbed loss is never cleared, so that refusal is permanent for the contract; there is no admin switch to lift it.
+- The pool's total exposure is bounded by the 50,000 USDC borrow cap.
 - Collateral is priced by a single oracle today (Reflector BTC/USD), and the contracts are not audited yet. Writz lending is on testnet only, with test USDC that has no value.
 
 | Lender call | What it does | Signed by |
@@ -223,6 +228,7 @@ which is 5.33% x 50% x 0.85.
 | `get_supply_balance(lender)` | The lender's balance with interest, in stroops (7 decimals) | Read only |
 | `get_supply_position(lender)` | The lender's scaled units and their current value in stroops | Read only |
 | `get_pool_totals()` | Total supplied, total borrowed, the reserve and the free liquidity, in stroops | Read only |
+| `write_off(txid)` | Writes off a loan still owing USDC from 287 blocks before its timelock; the reserve absorbs the loss first, then the lenders | Anyone, no signature |
 | `get_borrow_rate_bp()` | The current annual borrow rate in basis points (`800` is 8%) | Read only |
 | `get_supply_rate_bp()` | The current annual supply rate in whole basis points (`500` is 5%) | Read only |
 

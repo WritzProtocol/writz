@@ -76,6 +76,12 @@ describe("replay", () => {
     expect(state.repaidInFull).toEqual([T2]);
   });
 
+  test("a written-off position replays as Defaulted, owed no release", () => {
+    const state = replay([row("deposit", T1), row("borrow", T1), row("written_off", T1)]);
+    expect(state.positions.get(T1)).toBe("Defaulted");
+    expect(state.repaidInFull).toEqual([]);
+  });
+
   test("a supply event with no scaled amount throws", () => {
     expect(() => replay([row("supply", LENDER)])).toThrow("scaled_amount");
   });

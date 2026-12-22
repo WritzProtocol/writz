@@ -126,6 +126,35 @@ describe("decodeLendEvent", () => {
     expect(JSON.parse(row.data)).toEqual({});
   });
 
+  test("written_off keeps the position txid as its subject and the loss split as its data", () => {
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("written_off"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        debt: i128(2_000n),
+        from_lenders: i128(1_500n),
+        from_reserve: i128(500n),
+        supply_index_after: i128(900n),
+        supply_index_before: i128(1_000n),
+        tip_height: nativeToScVal(2_905_041, { type: "u32" }),
+        unabsorbed: i128(0n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "written_off", subject: TXID.toString("hex"), ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({
+      debt: "2000",
+      from_lenders: "1500",
+      from_reserve: "500",
+      supply_index_after: "900",
+      supply_index_before: "1000",
+      tip_height: 2905041,
+      unabsorbed: "0",
+    });
+  });
+
   test("an archived event with no subject throws instead of being skipped", () => {
     expect(() => decodeLendEvent({ ...repayFull(1), topic: [sym("repay_full")] }, CONTRACT)).toThrow("no subject");
   });

@@ -8,7 +8,8 @@ import { internalHash } from "./spv.ts";
  * internal byte order the contract keys positions by.
  */
 
-export type PositionStatus = "Active" | "Closed" | "Liquidated";
+/** `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path. */
+export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 export interface LendPosition {
   /** Lowercase hex. */
@@ -52,7 +53,7 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
   const p = struct(raw, "position");
   if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
   const status = Array.isArray(p.status) ? p.status[0] : undefined;
-  if (status !== "Active" && status !== "Closed" && status !== "Liquidated") throw new TypeError("position status is not a known variant");
+  if (status !== "Active" && status !== "Closed" && status !== "Liquidated" && status !== "Defaulted") throw new TypeError("position status is not a known variant");
   if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
     throw new TypeError("position depositor is not an address");
   }

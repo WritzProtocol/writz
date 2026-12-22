@@ -94,7 +94,8 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 ```rust
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
-    //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64 }
+    //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64,
+    //   unabsorbed_loss: i128 }  // unabsorbed_loss: contracts built from this repo; deployed testnet instances predate it
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
@@ -106,6 +107,9 @@ fn get_health_ratio_bp(txid: BytesN<32>) -> Result<i128, WritzLendError>; // 150
 // Lender side: permissionless writes, the supplier signs. Amounts in TEST_USDC_SAC stroops.
 fn supply_usdc(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
 fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
+// Anyone, no signature: writes off a loan still owing USDC once the tip reaches its timelock
+// height minus 287. Reserve first, then every lender's balance through supply_index.
+fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>;
 ```
 
 Indexes are scaled by 10^18. Lender yield is the interest Bitcoin borrowers pay: `get_supply_rate_bp` is variable and reads `0` while nothing, or very little, is borrowed, so read it live and never present a fixed APY. `get_supply_balance` includes accrued interest. `withdraw_supply` fails with #13 InsufficientSupply above the lender's balance and #11 InsufficientLiquidity above what is not lent out; `supply_usdc` fails with #17 Paused while the pool is paused, and the supplier needs a trustline to the test USDC (without one, simulation fails inside the token contract). Generate a typed client from the deployed ID for anything else; the full list is in [Contract Reference](/developers/contract-reference).

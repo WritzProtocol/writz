@@ -125,8 +125,10 @@ describe("W8 configuration events", () => {
     const store = await primed();
     const deposit = recorded(LEND_ID, "deposit", ADMIN, map({}));
     deposit.topics = ["deposit", new Uint8Array(32)];
+    const writtenOff = recorded(LEND_ID, "written_off", ADMIN, map({}));
+    writtenOff.topics = ["written_off", new Uint8Array(32)];
     const failed = { ...recorded(LEND_ID, "paused_set", ADMIN, map({ paused: xdr.ScVal.scvBool(true) })), inSuccessfulContractCall: false };
-    expect(await run(stellarWith(), store, { lend: [deposit, failed] })).toEqual([]);
+    expect(await run(stellarWith(), store, { lend: [deposit, writtenOff, failed] })).toEqual([]);
   });
 
   test("an event this watchtower does not know pages, from either contract", async () => {

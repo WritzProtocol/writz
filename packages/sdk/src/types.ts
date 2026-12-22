@@ -95,9 +95,16 @@ export interface ProtocolState {
   borrowIndex: bigint;
   indexLedger: number;
   lastKeeperHeartbeat: bigint;
+  /**
+   * Written-off debt neither the reserve nor the lenders could absorb. While
+   * it is non-zero the pool refuses new supply and borrows for good. `0n` on
+   * contracts deployed before the write-off existed.
+   */
+  unabsorbedLoss: bigint;
 }
 
-export type PositionStatus = "Active" | "Closed" | "Liquidated";
+/** `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`). */
+export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 /** A `writz-lend` position, keyed by the BTC deposit txid. */
 export interface Position {
