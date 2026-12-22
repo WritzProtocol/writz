@@ -95,7 +95,7 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
     //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64,
-    //   unabsorbed_loss: i128 }  // unabsorbed_loss: contracts built from this repo; deployed testnet instances predate it
+    //   unabsorbed_loss: i128, recovery_index: i128 }  // both: contracts built from this repo; deployed testnet instances predate them
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
@@ -110,6 +110,11 @@ fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError
 // Anyone, no signature: writes off a loan still owing USDC once the tip reaches its timelock
 // height minus 287. Reserve first, then every lender's balance through supply_index.
 fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>;
+// The payer signs: brings USDC into an impaired pool, unabsorbed loss first, then every lender
+// back to its value before the loss. All or nothing: amount below get_recovery_need() fails with
+// #88 CoverBelowNeed. Pulls amount, refunds amount - used in the same call, returns used.
+fn cover_loss(from: Address, amount: i128) -> Result<i128, WritzLendError>;
+fn get_recovery_need() -> Result<i128, WritzLendError>;  // USDC stroops; 0 when the pool is not impaired
 ```
 
 Indexes are scaled by 10^18. Lender yield is the interest Bitcoin borrowers pay: `get_supply_rate_bp` is variable and reads `0` while nothing, or very little, is borrowed, so read it live and never present a fixed APY. `get_supply_balance` includes accrued interest. `withdraw_supply` fails with #13 InsufficientSupply above the lender's balance and #11 InsufficientLiquidity above what is not lent out; `supply_usdc` fails with #17 Paused while the pool is paused, and the supplier needs a trustline to the test USDC (without one, simulation fails inside the token contract). Generate a typed client from the deployed ID for anything else; the full list is in [Contract Reference](/developers/contract-reference).

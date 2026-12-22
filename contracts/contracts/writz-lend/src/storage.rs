@@ -164,6 +164,7 @@ pub fn get_protocol(env: &Env) -> ProtocolState {
             borrow_index: crate::rates::INDEX_ONE,
             index_ledger: env.ledger().sequence(),
             unabsorbed_loss: 0,
+            recovery_index: 0,
         },
     }
 }

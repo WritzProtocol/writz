@@ -30,6 +30,7 @@ export function decodeProtocolState(v: unknown): ProtocolState {
     indexLedger: Number(r.index_ledger),
     lastKeeperHeartbeat: big(r.last_keeper_heartbeat),
     unabsorbedLoss: r.unabsorbed_loss === undefined ? 0n : big(r.unabsorbed_loss),
+    recoveryIndex: r.recovery_index === undefined ? 0n : big(r.recovery_index),
   };
 }
 

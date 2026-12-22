@@ -158,6 +158,7 @@ describe("WritzLendClient", () => {
     expect(s.supplyIndex).toBe(10n ** 18n);
     expect(s.indexLedger).toBe(5352956);
     expect(s.unabsorbedLoss).toBe(0n);
+    expect(s.recoveryIndex).toBe(0n);
   });
 
   test("decodes the unabsorbed loss of a pool that has one", async () => {
@@ -176,6 +177,25 @@ describe("WritzLendClient", () => {
     const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
     expect(s.unabsorbedLoss).toBe(42n);
     expect(s.supplyIndex).toBe(0n);
+  });
+
+  test("decodes the recovery target of an impaired pool", async () => {
+    const { server } = fakeServer({
+      retval: scStruct({
+        total_scaled_supply: nativeToScVal(10_000_000_000n, { type: "i128" }),
+        supply_index: nativeToScVal(10n ** 16n, { type: "i128" }),
+        total_borrowed: nativeToScVal(0n, { type: "i128" }),
+        reserve_usdc: nativeToScVal(0n, { type: "i128" }),
+        borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
+        index_ledger: nativeToScVal(5352956, { type: "u32" }),
+        last_keeper_heartbeat: nativeToScVal(1792788367n, { type: "u64" }),
+        unabsorbed_loss: nativeToScVal(0n, { type: "i128" }),
+        recovery_index: nativeToScVal(10n ** 18n + 7n, { type: "i128" }),
+      }),
+    });
+    const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
+    expect(s.recoveryIndex).toBe(10n ** 18n + 7n);
+    expect(s.supplyIndex).toBe(10n ** 16n);
   });
 
   test("decodes a position and its enum status", async () => {

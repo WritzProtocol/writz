@@ -97,10 +97,17 @@ export interface ProtocolState {
   lastKeeperHeartbeat: bigint;
   /**
    * Written-off debt neither the reserve nor the lenders could absorb. While
-   * it is non-zero the pool refuses new supply and borrows for good. `0n` on
-   * contracts deployed before the write-off existed.
+   * it is non-zero the pool refuses new supply and borrows; only
+   * `cover_loss` lowers it. `0n` on contracts deployed before the write-off
+   * existed.
    */
   unabsorbedLoss: bigint;
+  /**
+   * The supply index just before the loss that impaired the pool, the most a
+   * `cover_loss` can restore it to; `0n` when no recovery is open, and on
+   * contracts deployed before `cover_loss` existed.
+   */
+  recoveryIndex: bigint;
 }
 
 /** `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`). */
