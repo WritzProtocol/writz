@@ -28,7 +28,8 @@ function parseResults(log) {
   const results = new Map();
   let crate = null;
   for (const line of stripColor(log).split(/\r?\n/)) {
-    const running = line.match(/^\s*Running .*\(.*[/\\]deps[/\\](.+)-[0-9a-f]+(?:\.exe)?\)$/);
+    // Only the file name: the directory changes between cargo versions.
+    const running = line.match(/^\s*Running .*[/\\]([^/\\]+)-[0-9a-f]+(?:\.exe)?\)$/);
     if (running) {
       crate = crateKey(running[1]);
       continue;
@@ -79,6 +80,7 @@ function selfTest() {
   const cases = [
     ['all-ok.txt', null],
     ['all-ok-color.txt', null],
+    ['all-ok-build-dir.txt', null],
     ['missing.txt', /did not run/],
     ['ignored.txt', /is ignored/],
     ['failed.txt', /is FAILED/],

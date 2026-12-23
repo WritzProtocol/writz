@@ -1,0 +1,6 @@
+     Running unittests src/lib.rs (target/debug/build/demo-crate/0123456789abcdef/out/demo_crate-0123456789abcdef)
+
+running 2 tests
+test test::first ... ok
+test test::second - should panic ... ok
+test result: ok.
