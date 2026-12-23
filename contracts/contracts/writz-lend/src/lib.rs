@@ -1494,8 +1494,3 @@ fn accrue_position_interest(env: &Env, pos: &mut Position, proto: &mut ProtocolS
     pos.debt_index = proto.borrow_index;
     pos.last_update_ledger = env.ledger().sequence();
 }
-
-#[cfg(target_family = "wasm")]
-#[used]
-#[link_section = "size_gate_demo"]
-static SIZE_GATE_DEMO: [u8; 30_000] = [1; 30_000];
