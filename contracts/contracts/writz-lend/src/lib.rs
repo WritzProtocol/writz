@@ -1498,4 +1498,4 @@ fn accrue_position_interest(env: &Env, pos: &mut Position, proto: &mut ProtocolS
 #[cfg(target_family = "wasm")]
 #[used]
 #[link_section = "size_gate_demo"]
-static SIZE_GATE_DEMO: [u8; 25_000] = [1; 25_000];
+static SIZE_GATE_DEMO: [u8; 30_000] = [1; 30_000];
