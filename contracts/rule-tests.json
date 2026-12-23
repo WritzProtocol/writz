@@ -1,0 +1,12 @@
+[
+  {"rule": "A borrow leaves at least the margin before the timelock", "crate": "writz-lend", "test": "test::borrow_with_exactly_the_margin_succeeds"},
+  {"rule": "A borrow leaves at least the margin before the timelock", "crate": "writz-lend", "test": "test::borrow_one_block_inside_the_margin_fails"},
+  {"rule": "A borrow leaves at least the margin before the timelock", "crate": "writz-lend", "test": "test::borrow_top_up_inside_the_margin_fails"},
+  {"rule": "The borrow margin can be raised but never lowered below the default", "crate": "writz-lend", "test": "test::borrow_timelock_margin_can_be_raised_but_not_lowered"},
+  {"rule": "A loan below the liquidation threshold is liquidatable", "crate": "writz-lend", "test": "test::liquidation_of_undercollateralized_position"},
+  {"rule": "A healthy loan is not liquidatable", "crate": "writz-lend", "test": "test::liquidation_of_healthy_position_panics"},
+  {"rule": "No liquidation within 288 blocks of the timelock", "crate": "writz-lend", "test": "test::liquidation_at_the_cutoff_succeeds"},
+  {"rule": "No liquidation within 288 blocks of the timelock", "crate": "writz-lend", "test": "test::liquidation_past_the_cutoff_fails"},
+  {"rule": "Liquidation fails closed on a stale or missing Bitcoin tip", "crate": "writz-lend", "test": "test::liquidation_fails_closed_on_a_stale_or_missing_tip"},
+  {"rule": "A release is refused for a liquidated position", "crate": "writz-lend", "test": "test::publish_release_psbt_refused_for_a_liquidated_position"}
+]
