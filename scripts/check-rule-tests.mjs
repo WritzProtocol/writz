@@ -18,13 +18,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_MAP = join(root, 'contracts', 'rule-tests.json');
 const FIXTURES = join(root, 'scripts', 'fixtures', 'rule-tests');
 
+// CI sets CARGO_TERM_COLOR=always, so the log carries color codes.
+const stripColor = (text) => text.replace(/\x1b\[[0-9;]*m/g, '');
+
 const crateKey = (name) => name.replaceAll('-', '_');
 
 /** Map of "crate test" to the result cargo printed for it. */
 function parseResults(log) {
   const results = new Map();
   let crate = null;
-  for (const line of log.split(/\r?\n/)) {
+  for (const line of stripColor(log).split(/\r?\n/)) {
     const running = line.match(/^\s*Running .*\(.*[/\\]deps[/\\](.+)-[0-9a-f]+(?:\.exe)?\)$/);
     if (running) {
       crate = crateKey(running[1]);
@@ -75,6 +78,7 @@ function selfTest() {
   const map = readMap(join(FIXTURES, 'map.json'));
   const cases = [
     ['all-ok.txt', null],
+    ['all-ok-color.txt', null],
     ['missing.txt', /did not run/],
     ['ignored.txt', /is ignored/],
     ['failed.txt', /is FAILED/],
@@ -115,7 +119,7 @@ if (!logFile) {
 const { problems, rules } = check(readMap(mapFile), readFileSync(logFile, 'utf8'));
 for (const [rule, tests] of rules) console.log(`${rule}: ${tests.join(', ')}`);
 if (problems.length) {
-  console.error(`\n${problems.length} rule(s) without a passing test:`);
+  console.error(`\n${problems.length} problem(s) in the rule map:`);
   for (const problem of problems) console.error(`  ${problem}`);
   process.exit(1);
 }
