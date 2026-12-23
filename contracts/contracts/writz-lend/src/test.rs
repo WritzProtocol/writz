@@ -2816,7 +2816,7 @@ fn timelock_rule_defaults() {
 
 /// H exactly 4,320 blocks above the tip is enough to borrow.
 #[test]
-fn borrow_with_exactly_the_margin_succeeds() {
+fn borrow_with_exactly_the_margin_succeeds_renamed() {
     let s = setup();
     let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_320));
