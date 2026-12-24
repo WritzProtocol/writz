@@ -495,7 +495,7 @@ function index(pages: Page[], opts: { now?: () => number; oldestLedger?: number 
     contractId: 'C',
     freshForMs: 5_000,
     now: opts.now ?? (() => 0),
-    filter: FILTER,
+    filters: [FILTER],
     decode: (e) => ({ kind: 'deposit', txid: e.topic[0] as string }),
   });
   return { idx, server };
@@ -582,7 +582,7 @@ describe('PositionEventIndex', () => {
       contractId: 'C',
       freshForMs: 5_000,
       now: () => t,
-      filter: FILTER,
+      filters: [FILTER],
       decode: (e) => ({ kind: e.topic[0] as 'deposit', txid: e.topic[1] as string }),
     });
     server.getEvents.mockResolvedValueOnce(page([ev('deposit', 'd', 2_000), ev('borrow', 'b', 2_001)] as never, 2_001, 2_001));

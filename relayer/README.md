@@ -216,8 +216,13 @@ The full cycle of one `writz-lend` position, one event per transaction, each wit
 | `borrowed` | `stellar` | Each `borrow` event |
 | `received` | `stellar` | A swap of the borrowed USDC to a stablecoin or XLM (`detail: "as EURC"`, `"as XLM"`, ...), or a CCTP `deposit_for_burn` towards Base Sepolia (`detail: "sent to Base Sepolia"`) |
 | `received` | `base-sepolia` | The mint of that burn (`detail: "on Base Sepolia"`), when the CCTP relay on this relayer completed or observed it; `at` is when the relay recorded it |
-| `repaid` | `stellar` | Each `repay` and `repay_full` event, and a `liquidate` event (`detail: "by liquidation"`) |
+| `repaid` | `stellar` | Each `repay` and `repay_full` event |
+| `liquidated` | `stellar` | A `liquidation_opened` event: the keeper's payment entered escrow. Also the `liquidate` event of contracts deployed before liquidations settled by proof |
+| `cosigned` | `stellar` | The `rung_cosigned` event: the protocol published its signature of the selected liquidation transaction |
+| `refunded` | `stellar` | The `liquidation_refunded` event: the escrow went back to the keeper and the loan is active again |
 | `released` | `bitcoin` | The transaction that spent the deposit's P2WSH output (the cooperative release or the timelock path), found through Esplora's `outspends` |
+| `liquidation_tx` | `bitcoin` | That spend, when it is the liquidation transaction the contract selected |
+| `settled` | `stellar` | The `liquidation_settled` event: the liquidation transaction was proved and the escrow went to the lenders |
 
 Only transactions that exist are listed: a step not taken yet has no event. `owner` is the position's depositor, `status` its `PositionStatus`.
 

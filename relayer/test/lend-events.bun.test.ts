@@ -221,6 +221,54 @@ describe("decodeLendEvent", () => {
     });
   });
 
+  const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
+  const bytes = (length: number, fill: number) => xdr.ScVal.scvBytes(Buffer.alloc(length, fill));
+  const keeper = new Address(SUPPLIER).toScVal();
+  const position = xdr.ScVal.scvBytes(TXID);
+  const settlementEvents: [string, xdr.ScVal[], xdr.ScVal, object][] = [
+    [
+      "ladder_stored",
+      [position],
+      map({ rung_txids: xdr.ScVal.scvVec([bytes(32, 1), bytes(32, 2)]), sigs: xdr.ScVal.scvVec([bytes(65, 3)]), vout: u32(1) }),
+      { rung_txids: ["01".repeat(32), "02".repeat(32)], sigs: ["03".repeat(65)], vout: 1 },
+    ],
+    [
+      "liquidation_opened",
+      [position, keeper],
+      map({ deadline_height: u32(900), debt: i128(5n), rung: u32(2), rung_txid: bytes(32, 2), trigger: xdr.ScVal.scvVec([sym("Price")]), vout: u32(1) }),
+      { deadline_height: 900, debt: "5", rung: 2, rung_txid: "02".repeat(32), trigger: ["Price"], vout: 1 },
+    ],
+    [
+      "rung_cosigned",
+      [position],
+      map({ rung: u32(2), rung_txid: bytes(32, 2), sig: bytes(65, 4), vout: u32(1) }),
+      { rung: 2, rung_txid: "02".repeat(32), sig: "04".repeat(65), vout: 1 },
+    ],
+    [
+      "liquidation_settled",
+      [position],
+      map({ rung_txid: bytes(32, 2), to_lenders: i128(5n), vout: u32(1) }),
+      { rung_txid: "02".repeat(32), to_lenders: "5", vout: 1 },
+    ],
+    ["liquidation_refunded", [position, keeper], map({ amount: i128(5n), vout: u32(1) }), { amount: "5", vout: 1 }],
+    // The superseded contract's event.
+    ["liquidate", [position], map({ bonus_paid: i128(1n), keeper }), { bonus_paid: "1", keeper: SUPPLIER }],
+  ];
+  for (const [name, topics, value, data] of settlementEvents) {
+    const event: RawLendEvent = { id: "event-0001", ledger: 101, txHash: "hash1", topic: [sym(name), ...topics], value };
+
+    test(`${name} keeps the position txid as its subject`, () => {
+      const row = decodeLendEvent(event, CONTRACT)!;
+      expect(row).toMatchObject({ name, subject: TXID.toString("hex"), ledger: 101 });
+      expect(JSON.parse(row.data)).toEqual(data);
+      expect(decodeRawXdr(row.rawXdr)).toEqual({ name: row.name, subject: row.subject, data: row.data });
+    });
+
+    test(`${name} with no subject throws`, () => {
+      expect(() => decodeLendEvent({ ...event, topic: [sym(name)] }, CONTRACT)).toThrow("no subject");
+    });
+  }
+
   test("an archived event with no subject throws instead of being skipped", () => {
     expect(() => decodeLendEvent({ ...repayFull(1), topic: [sym("repay_full")] }, CONTRACT)).toThrow("no subject");
   });

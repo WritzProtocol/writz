@@ -23,7 +23,7 @@ import { runLendEventsCycle, type LendEventsCycleDeps, type LendEventsServer } f
 import { openLendEventStore, type LendEventRow } from "../lend-events/store.js";
 import type { ReleaseStore } from "../repay-watcher/release-store.js";
 import { ledgerOfCursor } from "../rpc-cursor.js";
-import { replay } from "./replay.js";
+import { replay, txidOfKey } from "./replay.js";
 import { verifyAgainstChain, type LendChainReader } from "./verify.js";
 
 /** Attempts to find a quiet window before giving up on a busy contract. */
@@ -139,7 +139,9 @@ export async function rebuildLendState(deps: RebuildDeps): Promise<RebuildReport
       temp.exportTo(finished);
       for (const suffix of ["-wal", "-shm"]) fs.rmSync(archivePath + suffix, { force: true });
       fs.renameSync(finished, archivePath);
-      deps.openReleases().recordBatch(contractId, missingReleases, cursor, now());
+      // The release queue is keyed by txid.
+      const owed = [...new Set(missingReleases.map(txidOfKey))];
+      deps.openReleases().recordBatch(contractId, owed, cursor, now());
       return report;
     }
   } finally {

@@ -24,6 +24,7 @@ import type { LendEventsCycleDeps } from "../lend-events/poller.js";
 import { lendEventsDbPath } from "../lend-events/store.js";
 import { openReleaseStore, watcherDbPath } from "../repay-watcher/release-store.js";
 import { RebuildMismatch, rebuildLendState, type ArchiveSource, type RebuildServer } from "./rebuild.js";
+import type { PositionKey } from "./replay.js";
 import type { LendChainReader } from "./verify.js";
 
 const READ_ONLY_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -35,12 +36,20 @@ function required(name: string): string {
 }
 
 function chainReader(client: WritzLendClient): LendChainReader {
-  const txid = (hex: string) => Buffer.from(hex, "hex");
+  const outpoint = (position: PositionKey) => {
+    const [txid, vout] = position.split(":");
+    if (vout === undefined) {
+      throw new Error(`position ${txid} has no output index: its events come from a contract that did not publish one, which this version cannot read`);
+    }
+    return { txid: Buffer.from(txid!, "hex"), vout: Number(vout) };
+  };
   return {
-    positionStatus: async (hex) => (await client.get_position({ txid: txid(hex) })).result?.status.tag ?? null,
+    positionStatus: async (p) => (await client.get_position({ outpoint: outpoint(p) })).result?.status.tag ?? null,
     scaledSupply: async (lender) => (await client.get_supply_position({ lender })).result.scaled,
     totalScaledSupply: async () => (await client.get_protocol_state()).result.total_scaled_supply,
-    hasRelease: async (hex) => Boolean((await client.get_release_psbt({ txid: txid(hex) })).result),
+    hasRelease: async (p) => Boolean((await client.get_release_psbt({ outpoint: outpoint(p) })).result),
+    escrowStatus: async (p) => (await client.get_escrow({ outpoint: outpoint(p) })).result?.status.tag ?? null,
+    rungCosigned: async (p) => (await client.is_rung_cosigned({ outpoint: outpoint(p) })).result,
   };
 }
 
