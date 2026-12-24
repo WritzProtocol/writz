@@ -27,9 +27,9 @@ const T2 = "22".repeat(32);
 const eventId = (ledger: number, index: number) => cursorForLedger(ledger).replace(/-\d{10}$/, `-${String(index).padStart(10, "0")}`);
 
 /** A real `writz-lend` event, encoded and decoded the way the archive stores it. */
-function event(ledger: number, name: string, subject: string, value: Record<string, bigint> = {}): LendEventRow {
+function event(ledger: number, name: string, subject: string, value: Record<string, bigint | number> = {}): LendEventRow {
   const subjectVal = subject.startsWith("G") ? new Address(subject).toScVal() : nativeToScVal(Buffer.from(subject, "hex"));
-  const types = Object.fromEntries(Object.keys(value).map((k) => [k, ["symbol", "i128"]]));
+  const types = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, ["symbol", typeof v === "number" ? "u32" : "i128"]]));
   const row = decodeLendEvent(
     {
       id: eventId(ledger, 1),
@@ -44,18 +44,19 @@ function event(ledger: number, name: string, subject: string, value: Record<stri
   return row;
 }
 
+const V = { vout: 1 };
 /** One lender, one open loan, one repaid loan. */
 const history = () => {
   let l = FIRST_LEDGER;
   return [
     event(++l, "supply", LENDER, { scaled_amount: 1_000n }),
     event(++l, "withdraw", LENDER, { scaled_amount: 300n }),
-    event(++l, "deposit", T1), event(++l, "borrow", T1, { amount: 50n }),
-    event(++l, "deposit", T2), event(++l, "borrow", T2, { amount: 20n }), event(++l, "repay_full", T2),
+    event(++l, "deposit", T1, V), event(++l, "borrow", T1, { amount: 50n, ...V }),
+    event(++l, "deposit", T2, V), event(++l, "borrow", T2, { amount: 20n, ...V }), event(++l, "repay_full", T2, V),
   ];
 };
 const chain = (over: Partial<LendChainReader> = {}): LendChainReader => ({
-  positionStatus: async (t) => ({ [T1]: "Active", [T2]: "Closed" })[t] ?? null,
+  positionStatus: async ({ txid, vout }) => (vout === V.vout ? { [T1]: "Active", [T2]: "Closed" }[txid] : undefined) ?? null,
   scaledSupply: async () => 700n,
   totalScaledSupply: async () => 700n,
   hasRelease: async () => false,
@@ -172,7 +173,7 @@ describe("rebuild from an archive file", () => {
     const all = history();
     const s = setup();
     const report = await rebuild(s, server(all.slice(4)), chain(), asSource(fileOf(all.slice(0, 4), all[3]!.id)));
-    expect(report).toMatchObject({ events: 7, positions: 2, repaidInFull: 1, missingReleases: [T2], swapped: true });
+    expect(report).toMatchObject({ events: 7, positions: 2, repaidInFull: 1, missingReleases: [{ txid: T2, ...V }], swapped: true });
   });
 
   test("a consistently edited file fails the chain checks and leaves the live data alone", async () => {
@@ -211,9 +212,9 @@ describe("rebuild from an archive file", () => {
     let scaled = 0n;
     for (let i = 0; rows.length < 10_000; i++) {
       const txid = (i + 1).toString(16).padStart(64, "0");
-      rows.push(event(++ledger, "supply", LENDER, { scaled_amount: 10n }), event(++ledger, "deposit", txid));
+      rows.push(event(++ledger, "supply", LENDER, { scaled_amount: 10n }), event(++ledger, "deposit", txid, V));
       scaled += 10n;
-      if (i % 2 === 0) rows.push(event(++ledger, "repay_full", txid));
+      if (i % 2 === 0) rows.push(event(++ledger, "repay_full", txid, V));
     }
     rows.length = 10_000;
     const statuses = new Map<string, string>();
@@ -228,7 +229,7 @@ describe("rebuild from an archive file", () => {
     const source = asSource(text);
     const parsed = performance.now();
     const report = await rebuild(setup(), server([]), chain({
-      positionStatus: async (t) => statuses.get(t) ?? null,
+      positionStatus: async ({ txid }) => statuses.get(txid) ?? null,
       scaledSupply: async () => scaled,
       totalScaledSupply: async () => scaled,
       hasRelease: async () => true,

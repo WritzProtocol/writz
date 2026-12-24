@@ -1,16 +1,24 @@
 import { describe, expect, it } from "bun:test";
+import { nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { config } from "@/config";
 import type { Position as RawPosition } from "./writzLendGenerated";
 import {
   INDEX_ONE,
+  POSITION_PROBE_OUTPUTS,
+  READ_ONLY_SOURCE,
   accrueBalance,
   supplyRate,
   borrowRateBp,
   debtAt,
   displayTxid,
+  findPositionVout,
   internalTxid,
   poolStateAt,
+  positionLedgerKey,
+  positionOutpoint,
   projectRates,
   toChainPosition,
+  writzLendClient,
   type RateState,
 } from "./writzLend";
 
@@ -80,10 +88,12 @@ describe("toChainPosition", () => {
       depositor: "GOWNER",
       status: { tag: "Active", values: undefined },
       user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
+      collateral_vout: 3,
     };
     const c = toChainPosition(raw, state(7_500n * STROOP), 1_000 + 6_311_520);
     expect(c).toMatchObject({
       txid: "ab".repeat(31) + "cd",
+      vout: 3,
       status: "active",
       depositor: "GOWNER",
       collateralSats: 5_000_000n,
@@ -116,6 +126,7 @@ describe("toChainPosition", () => {
       depositor: "GOWNER",
       status: { tag: "Active", values: undefined },
       user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
+      collateral_vout: 0,
     };
     // Same ledger: the projected debt as is.
     expect(toChainPosition(raw, proto, ledger).debtStroops).toBe(1_080n * STROOP);
@@ -178,5 +189,57 @@ describe("accrueBalance", () => {
     expect(accrueBalance(10n, 0, 60_000)).toBe(10n);
     expect(accrueBalance(10n, 0.05, 0)).toBe(10n);
     expect(accrueBalance(0n, 0.05, 60_000)).toBe(0n);
+  });
+});
+
+describe("a position known only by its txid", () => {
+  const LEND = "CCMSOCBVX2S645MQFFXJRHVHRWH2NY62KLOJXNDYFOJRYHIC47EO6ZZK";
+  const TXID = "ab".repeat(31) + "cd";
+  const keyOf = (k: xdr.LedgerKey) => k.toXDR("base64");
+  /** An RPC holding a position at each of `vouts`, answering in the reverse of the order asked. */
+  const ledger = (vouts: number[]) => {
+    const asked: string[] = [];
+    const held = new Map(vouts.map((v) => [keyOf(positionLedgerKey(LEND, TXID, v)), v]));
+    const read = async (...keys: xdr.LedgerKey[]) => {
+      asked.push(...keys.map(keyOf));
+      const entries = keys.flatMap((k) => {
+        const vout = held.get(keyOf(k));
+        if (vout === undefined) return [];
+        const data = k.contractData();
+        const val = nativeToScVal({ collateral_vout: vout }, { type: { collateral_vout: ["symbol", "u32"] } });
+        const entry = new xdr.ContractDataEntry({
+          ext: new xdr.ExtensionPoint(0),
+          contract: data.contract(),
+          key: data.key(),
+          durability: data.durability(),
+          val,
+        });
+        return [{ val: xdr.LedgerEntryData.contractData(entry) }];
+      });
+      return { entries: entries.reverse() };
+    };
+    return { asked, read };
+  };
+
+  it("builds the key the contract stores a position under", () => {
+    const [outpoint] = writzLendClient(READ_ONLY_SOURCE, LEND).spec.funcArgsToScVals("get_position", {
+      outpoint: positionOutpoint({ txid: TXID, vout: 7 }),
+    });
+    const data = positionLedgerKey(LEND, TXID, 7).contractData();
+    expect(data.key().toXDR("base64")).toBe(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Position"), outpoint]).toXDR("base64"));
+    expect(data.durability().name).toBe("persistent");
+  });
+
+  it("asks for every output one request can hold and takes the lowest that has a position", async () => {
+    (config.contracts as { writzLend: string }).writzLend = LEND;
+    const { asked, read } = ledger([POSITION_PROBE_OUTPUTS - 1, 4]);
+    expect(await findPositionVout(TXID, read)).toBe(4);
+    expect(asked).toEqual(Array.from({ length: POSITION_PROBE_OUTPUTS }, (_, v) => keyOf(positionLedgerKey(LEND, TXID, v))));
+  });
+
+  it("finds nothing past the outputs one request can hold, or for another transaction", async () => {
+    (config.contracts as { writzLend: string }).writzLend = LEND;
+    expect(await findPositionVout(TXID, ledger([POSITION_PROBE_OUTPUTS]).read)).toBeNull();
+    expect(await findPositionVout("ef".repeat(32), ledger([0]).read)).toBeNull();
   });
 });

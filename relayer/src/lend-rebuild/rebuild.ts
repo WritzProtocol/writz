@@ -21,9 +21,9 @@ import fs from "fs";
 import path from "path";
 import { runLendEventsCycle, type LendEventsCycleDeps, type LendEventsServer } from "../lend-events/poller.js";
 import { openLendEventStore, type LendEventRow } from "../lend-events/store.js";
-import type { ReleaseStore } from "../repay-watcher/release-store.js";
+import type { ReleaseStore, RepaidPosition } from "../repay-watcher/release-store.js";
 import { ledgerOfCursor } from "../rpc-cursor.js";
-import { replay } from "./replay.js";
+import { replay, type PositionOutpoint } from "./replay.js";
 import { verifyAgainstChain, type LendChainReader } from "./verify.js";
 
 /** Attempts to find a quiet window before giving up on a busy contract. */
@@ -64,7 +64,9 @@ export interface RebuildReport {
   suppliers: number;
   totalScaled: bigint;
   repaidInFull: number;
-  missingReleases: string[];
+  missingReleases: PositionOutpoint[];
+  /** Missing releases the watcher could not queue: another output of their transaction is pending. */
+  notQueued: RepaidPosition[];
   swapped: boolean;
 }
 
@@ -129,6 +131,7 @@ export async function rebuildLendState(deps: RebuildDeps): Promise<RebuildReport
         totalScaled: state.totalScaled,
         repaidInFull: state.repaidInFull.length,
         missingReleases,
+        notQueued: [],
         swapped: !dryRun,
       };
       if (dryRun) return report;
@@ -139,8 +142,8 @@ export async function rebuildLendState(deps: RebuildDeps): Promise<RebuildReport
       temp.exportTo(finished);
       for (const suffix of ["-wal", "-shm"]) fs.rmSync(archivePath + suffix, { force: true });
       fs.renameSync(finished, archivePath);
-      deps.openReleases().recordBatch(contractId, missingReleases, cursor, now());
-      return report;
+      const notQueued = deps.openReleases().recordBatch(contractId, missingReleases, cursor, now());
+      return { ...report, notQueued };
     }
   } finally {
     temp.close();

@@ -207,8 +207,10 @@ pub fn __constructor(admin: Address, spv_contract: Address, usdc_token: Address,
 
 Register a BTC deposit by submitting an SPV proof. `user_pubkey` must differ from the protocol key, else `UserKeyIsProtocolKey`.
 
+The position is keyed by its collateral outpoint, the deposit transaction's txid and the index of the output locked under the script, and `deposit` returns it: `Outpoint { txid: BytesN<32>, vout: u32 }`, the txid in internal byte order. Every call that names a position takes that outpoint. Two outputs of one transaction are two positions; a second deposit of the same outpoint is refused with `PositionAlreadyExists`.
+
 ```rust
-pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>) -> Result<BytesN<32>, WritzLendError>
+pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>) -> Result<Outpoint, WritzLendError>
 ```
 
 ### `supply_usdc`
@@ -232,7 +234,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the position's timelock height H to be at least `borrow_timelock_margin_blocks` (4,320 by default) above the `bitcoin-spv` tip, and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, and any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero.
 
 ```rust
-pub fn borrow(borrower: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<(), WritzLendError>
+pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
 ```
 
 ### `repay`
@@ -244,7 +246,7 @@ Repay some or all of the USDC debt on a position. The `repayer` signs and the US
 - `usdc_amount` of zero: refused with `InvalidRepayAmount` while debt is outstanding. On a position that owes nothing (never borrowed against, or already paid down to zero), it closes the position only when `repayer` is the depositor; any other account gets `NotPositionOwner`. This is how the app closes a deposit that was never borrowed against.
 
 ```rust
-pub fn repay(repayer: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<(), WritzLendError>
+pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
 ```
 
 ### `liquidate`
@@ -252,7 +254,7 @@ pub fn repay(repayer: Address, txid: BytesN<32>, usdc_amount: i128) -> Result<()
 Liquidate an undercollateralized position. Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
 ```rust
-pub fn liquidate(keeper: Address, txid: BytesN<32>) -> Result<(), WritzLendError>
+pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
 ```
 
 ### `write_off`
@@ -268,7 +270,7 @@ After a write-off that leaves the supply index below one tenth of its starting v
 The `written_off` event also carries `impaired_after` and `recovery_index` (`0` when no recovery is open).
 
 ```rust
-pub fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>
+pub fn write_off(outpoint: Outpoint) -> Result<(), WritzLendError>
 ```
 
 ### `cover_loss`
@@ -414,7 +416,7 @@ Publishes a co-signed Path A release PSBT for a repaid position. Relayer only.
 Only a `Closed` position takes a release, whether it was closed by repaying its debt or by the zero-debt close: an `Active`, `Liquidated` or `Defaulted` position is refused with `PositionNotClosed`. A position holds one release. Publishing the same bytes again succeeds without a write, so a relayer retry is harmless, and different bytes are refused with `ReleaseAlreadyPublished`, so a stored release is never replaced.
 
 ```rust
-pub fn publish_release_psbt(relayer: Address, txid: BytesN<32>, psbt: Bytes) -> Result<(), WritzLendError>
+pub fn publish_release_psbt(relayer: Address, outpoint: Outpoint, psbt: Bytes) -> Result<(), WritzLendError>
 ```
 
 ### `get_release_psbt`
@@ -422,15 +424,15 @@ pub fn publish_release_psbt(relayer: Address, txid: BytesN<32>, psbt: Bytes) -> 
 Returns the relayer-published release PSBT for a position, or `None` if the relayer hasn't published one yet (or the position was never fully repaid).
 
 ```rust
-pub fn get_release_psbt(txid: BytesN<32>) -> Option<Bytes>
+pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
 ```
 
 ### `get_position`
 
-Returns the position for the given Bitcoin txid, or `None`. An `Active` position is projected to the current ledger, as the next write would compute it: `usdc_debt` includes the interest accrued since the position was last touched, `debt_index` is the projected borrow index (the value of `get_borrow_index`) and `last_update_ledger` is the current ledger. Nothing is written. `Closed`, `Liquidated` and `Defaulted` positions are returned as stored. Repaying the returned `usdc_debt` in the same ledger closes the position.
+Returns the position at the given collateral outpoint, or `None`. `Position::btc_txid` and `Position::collateral_vout` are that outpoint. An `Active` position is projected to the current ledger, as the next write would compute it: `usdc_debt` includes the interest accrued since the position was last touched, `debt_index` is the projected borrow index (the value of `get_borrow_index`) and `last_update_ledger` is the current ledger. Nothing is written. `Closed`, `Liquidated` and `Defaulted` positions are returned as stored. Repaying the returned `usdc_debt` in the same ledger closes the position.
 
 ```rust
-pub fn get_position(txid: BytesN<32>) -> Option<Position>
+pub fn get_position(outpoint: Outpoint) -> Option<Position>
 ```
 
 ### `get_health_ratio_bp`
@@ -438,7 +440,7 @@ pub fn get_position(txid: BytesN<32>) -> Option<Position>
 Returns the health ratio (in basis points) for a position, on its debt with interest accrued to the current ledger (the same debt `get_position` returns). `15000` is 150%; below `12000` the position is under the liquidation threshold; `i128::MAX` means no debt.
 
 ```rust
-pub fn get_health_ratio_bp(txid: BytesN<32>) -> Result<i128, WritzLendError>
+pub fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>
 ```
 
 ### `get_borrow_timelock_margin`
@@ -521,7 +523,7 @@ pub fn get_pool_totals() -> PoolTotals // { total_supply_assets, total_borrowed,
 Extend the TTL of a position entry to the full `entry_ttl_ledgers` window (180 days on mainnet).
 
 ```rust
-pub fn refresh_position_ttl(txid: BytesN<32>) -> bool
+pub fn refresh_position_ttl(outpoint: Outpoint) -> bool
 ```
 
 ### `refresh_supply_balance_ttl`
@@ -545,7 +547,7 @@ pub fn refresh_protocol_ttl()
 Extend the TTL of a published release PSBT to another window.
 
 ```rust
-pub fn refresh_release_psbt_ttl(txid: BytesN<32>) -> bool
+pub fn refresh_release_psbt_ttl(outpoint: Outpoint) -> bool
 ```
 
 ### Events
@@ -554,12 +556,12 @@ Topic fields are in **bold**.
 
 | Event | Topic | Fields |
 |---|---|---|
-| `DepositEvent` | `deposit` | **txid**, btc_satoshis, timelock_height |
-| `BorrowEvent` | `borrow` | **txid**, borrower, usdc_amount |
-| `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey |
-| `RepayEvent` | `repay` | **txid**, usdc_amount |
-| `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid |
-| `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, impaired_after, recovery_index |
+| `DepositEvent` | `deposit` | **txid**, btc_satoshis, timelock_height, vout |
+| `BorrowEvent` | `borrow` | **txid**, borrower, usdc_amount, vout |
+| `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey, vout |
+| `RepayEvent` | `repay` | **txid**, usdc_amount, vout |
+| `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid, vout |
+| `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, vout, impaired_after, recovery_index |
 | `LossCoveredEvent` | `loss_covered` | **from**, used, refunded, to_unabsorbed, to_lenders, supply_index_before, supply_index_after, recovery_index, unabsorbed_after, impaired_after |
 | `SupplyEvent` | `supply` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
 | `WithdrawEvent` | `withdraw` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
@@ -590,8 +592,8 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 4 | `SpvVerificationFailed` | The SPV verification call to the bitcoin-spv contract failed. |
 | 5 | `OutputNotFound` | No P2WSH output matching the provided scriptPubKey was found in the transaction. |
 | 6 | `DepositTooSmall` | The BTC deposit is below the minimum required amount. |
-| 7 | `PositionAlreadyExists` | A position already exists for this Bitcoin txid. |
-| 8 | `PositionNotFound` | No position found for the given Bitcoin txid. |
+| 7 | `PositionAlreadyExists` | A position already exists for this collateral outpoint. |
+| 8 | `PositionNotFound` | No position found for the given collateral outpoint. |
 | 9 | `PositionNotActive` | The position is not in Active status (closed, liquidated or written off as defaulted). |
 | 10 | `ExceedsCollateralRatio` | The borrow amount would exceed the maximum loan-to-value ratio. |
 | 11 | `InsufficientLiquidity` | Not enough USDC liquidity in the pool. |

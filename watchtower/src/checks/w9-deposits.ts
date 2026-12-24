@@ -1,7 +1,7 @@
 import { SourceUnavailable } from "../bitcoin/source.ts";
 import type { DepositCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
-import type { DepositRecord, StateStore } from "../state.ts";
+import type { DepositRecord, StateStore, UntrackedDeposit } from "../state.ts";
 import { type LendConfig, readLendConfig, readPosition, usdc } from "../stellar/lend.ts";
 import { displayHash, readBestTip, readCanonicalHash, type SpvTip } from "../stellar/spv.ts";
 import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } from "./types.ts";
@@ -14,7 +14,7 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  * result, using only the sources' own decoding of the transaction, never the
  * contract's or the relayer's parser. For each deposit:
  *
- * 1. `get_position(txid)`: script, amount, status, debt.
+ * 1. `get_position(outpoint)`: script, amount, status, debt.
  * 2. On the quorum of sources, the transaction exists and is confirmed, and
  *    its block is bitcoin-spv's `get_canonical_hash` at that height.
  * 3. It has an output with exactly the position's scriptPubKey and amount.
@@ -86,6 +86,13 @@ function eventTime(iso: string, id: string): number {
   return ms;
 }
 
+/** The `vout` in a deposit event's data: the output index of the position it opened. */
+function eventVout(value: unknown, id: string): number {
+  const vout = typeof value === "object" && value !== null ? (value as Record<string, unknown>).vout : undefined;
+  if (typeof vout !== "number" || !Number.isInteger(vout) || vout < 0 || vout > 0xffffffff) throw new TypeError(`deposit event ${id} has no vout`);
+  return vout;
+}
+
 export class DepositVerifier {
   constructor(private readonly store: StateStore) {}
 
@@ -95,6 +102,7 @@ export class DepositVerifier {
       if (!e.inSuccessfulContractCall || e.topics[0] !== "deposit") continue;
       this.store.recordDeposit({
         txid: displayHash(e.topics[1], `txid of deposit event ${e.id}`),
+        vout: eventVout(e.value, e.id),
         eventId: e.id,
         ledger: e.ledger,
         closedAtMs: eventTime(e.ledgerClosedAt, e.id),
@@ -137,7 +145,7 @@ export class DepositVerifier {
 
   /** Steps 1 to 4. Fills in the deposit's depositor once the position is read. */
   private async verify(ctx: CheckContext, d: DepositRecord, reads: RunReads): Promise<Verification> {
-    const position = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid);
+    const position = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid, d.vout);
     if (position === null) return failed(d, "position-missing", "page", {}, [], "no position");
     d.depositor = position.depositor;
     const exposure = `position ${position.status}, debt ${usdc(position.usdcDebt)}`;
@@ -208,6 +216,19 @@ function failed(d: DepositRecord, failure: DepositFailure, severity: Severity, v
   };
 }
 
+/** A second position from one Bitcoin transaction: the checks follow one position per transaction, so nothing watches it. */
+function untracked(d: UntrackedDeposit): Finding {
+  return {
+    key: `untracked-deposit:${d.txid}:${d.vout}`,
+    severity: "page",
+    summary:
+      `Deposit ${d.txid}:${d.vout} opened a second position from a Bitcoin transaction already followed at output ${d.trackedVout}: ` +
+      "the watchtower follows one position per transaction, so this one is not verified, not watched for a spend and not written off",
+    values: { txid: d.txid, vout: d.vout, trackedVout: d.trackedVout, eventId: d.eventId },
+    sources: [],
+  };
+}
+
 export function depositCheck(verifier: DepositVerifier, store: StateStore, config: Pick<DepositCheckConfig, "verifyPerPoll">): EventCheck {
   return {
     id: "W9",
@@ -232,7 +253,7 @@ export function depositCheck(verifier: DepositVerifier, store: StateStore, confi
       }
       const waiting = store.deposits("pending").length;
       if (waiting > 0) ctx.inconclusive(`${waiting} deposits not verified yet${reasons.size > 0 ? `: ${[...reasons].sort().join("; ")}` : ""}`);
-      return store.deposits("failed").map((d) => JSON.parse(d.failure!) as Finding);
+      return [...store.deposits("failed").map((d) => JSON.parse(d.failure!) as Finding), ...store.untrackedDeposits().map(untracked)];
     },
   };
 }

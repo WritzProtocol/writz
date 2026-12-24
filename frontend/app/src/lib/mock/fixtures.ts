@@ -86,6 +86,7 @@ export function chainPosition(n: number, over: Partial<ChainPosition> = {}): Cha
   const debt = over.debtStroops ?? 0n;
   return {
     txid: btcTxid(n),
+    vout: 0,
     status: "active",
     depositor: STELLAR_ADDRESS,
     collateralSats: COLLATERAL_SATS,

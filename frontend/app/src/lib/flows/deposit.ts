@@ -66,8 +66,8 @@ export interface DepositDeps {
   findOutput(txid: string, address: string): Promise<OutputLookup>;
   /** Finds this Bitcoin key's Writz output in `txid` and the timelock it was built with. */
   locateDeposit(txid: string, btcPubkey: string): Promise<DepositLookup>;
-  /** The depositor of `get_position(txid)` on `writz-lend`, or null when it has none. */
-  getDepositor(btcTxid: string): Promise<string | null>;
+  /** The depositor of the position at `vout` of `btcTxid` on `writz-lend`, or null when it has none. */
+  getDepositor(btcTxid: string, vout: number): Promise<string | null>;
   getTxStatus(hash: string): Promise<TxStatus>;
   /** Signs and submits `deposit()`; resolves once confirmed. */
   register(input: RegisterInput): Promise<{ hash: string }>;
@@ -219,8 +219,8 @@ export const depositDeps: DepositDeps = {
     const { address } = deriveP2WSH(protocolPubkeyHex, btcPubkey, out.timelockHeight);
     return { vout: out.vout, sats: out.valueSats, timelockHeight: out.timelockHeight, p2wsh: address };
   },
-  async getDepositor(btcTxid) {
-    return (await readPosition(btcTxid))?.depositor ?? null;
+  async getDepositor(btcTxid, vout) {
+    return (await readPosition(btcTxid, vout))?.depositor ?? null;
   },
   getTxStatus,
   register: realRegister,
@@ -391,7 +391,10 @@ export async function trackDeposit(
     let pd = pendingDeposits.load(owner);
     if (!pd) throw new Error("No deposit in progress.");
 
-    const depositorForTxid = await withRetry(() => deps.getDepositor(pd!.btcTxid), deps, signal);
+    // Until the deposit output is located there is no outpoint to ask `writz-lend` about.
+    const { btcTxid, vout } = pd;
+    const depositorForTxid =
+      vout === undefined ? null : await withRetry(() => deps.getDepositor(btcTxid, vout), deps, signal);
     const stellarTx =
       pd.stellarTxHash && !depositorForTxid
         ? await deps.getTxStatus(pd.stellarTxHash).catch(() => "NOT_FOUND" as const)
@@ -425,21 +428,22 @@ export async function trackDeposit(
 }
 
 /**
- * A `PositionAlreadyExists` raised by the contract (the txid was registered
+ * A `PositionAlreadyExists` raised by the contract (the outpoint was registered
  * after `trackDeposit` read it) names who holds the position, so the message
  * can tell another wallet's deposit from this one's. Any other error, or a
  * failed read, comes back unchanged.
  */
 async function withDepositor(
   e: unknown,
-  btcTxid: string,
+  pd: Pick<PendingDeposit, "btcTxid" | "vout">,
   owner: string,
   deps: DepositDeps,
   signal?: AbortSignal,
 ): Promise<unknown> {
   const raw = errorMessage(e);
-  if (resolveContractError(raw)?.variant !== "PositionAlreadyExists") return e;
-  const depositor = await withRetry(() => deps.getDepositor(btcTxid), deps, signal).catch(() => null);
+  const { btcTxid, vout } = pd;
+  if (resolveContractError(raw)?.variant !== "PositionAlreadyExists" || vout === undefined) return e;
+  const depositor = await withRetry(() => deps.getDepositor(btcTxid, vout), deps, signal).catch(() => null);
   return depositor ? new PositionAlreadyExistsError(depositor, owner, raw) : e;
 }
 
@@ -498,7 +502,7 @@ export async function registerDeposit(params: {
     }));
   } catch (e) {
     if (e instanceof TxTimedOutError) emit({ type: "timed_out", hash: e.hash });
-    throw await withDepositor(e, pd.btcTxid, owner, deps, signal);
+    throw await withDepositor(e, pd, owner, deps, signal);
   }
 
   activity.removeTx(owner, hash);

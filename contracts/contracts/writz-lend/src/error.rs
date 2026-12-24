@@ -17,9 +17,9 @@ pub enum WritzLendError {
     OutputNotFound = 5,
     /// The BTC deposit is below the minimum required amount.
     DepositTooSmall = 6,
-    /// A position already exists for this Bitcoin txid.
+    /// A position already exists for this collateral outpoint.
     PositionAlreadyExists = 7,
-    /// No position found for the given Bitcoin txid.
+    /// No position found for the given collateral outpoint.
     PositionNotFound = 8,
     /// The position is not in Active status (closed, liquidated or written
     /// off as defaulted).

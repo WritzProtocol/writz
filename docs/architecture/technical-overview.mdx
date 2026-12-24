@@ -59,7 +59,7 @@ Three independent services, each holding one protocol key, co-sign only a full-r
 | Contract | Main entry points | State | Depends on |
 |---|---|---|---|
 | `bitcoin-spv` | `submit_headers`, `verify_transaction`, `consume_writz_outpoint`, `get_best_tip`, `get_header` | Header chain from a checkpoint, canonical hashes, consumed outpoints | none |
-| `writz-lend` | `deposit`, `borrow`, `repay`, `liquidate`, `supply_usdc`, `withdraw_supply`, `publish_release_psbt`, `get_release_psbt` | Positions keyed by deposit txid, lender balances as scaled shares, supply and borrow indexes, protocol reserve | `bitcoin-spv`, USDC (SAC), price oracles |
+| `writz-lend` | `deposit`, `borrow`, `repay`, `liquidate`, `supply_usdc`, `withdraw_supply`, `publish_release_psbt`, `get_release_psbt` | Positions keyed by collateral outpoint (deposit txid and output index), lender balances as scaled shares, supply and borrow indexes, protocol reserve | `bitcoin-spv`, USDC (SAC), price oracles |
 
 Testnet deployment: `writz-lend` `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`, `bitcoin-spv` `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`. Full log: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md).
 
@@ -105,7 +105,7 @@ Every loan has a maturity in Bitcoin blocks, set well before the vault's timeloc
 
 1. The borrower locks Bitcoin in a vault output and, as designed, pre-signs the liquidation steps.
 2. After the required confirmations (1 on testnet, 6 on mainnet), the relayer serves the SPV proof: raw transaction, Merkle path and block hash.
-3. `writz-lend.deposit` rebuilds the expected script, asks `bitcoin-spv` to verify inclusion and depth, checks that H lies 1,008 to 105,000 blocks above the confirming block and that the borrower signed with the deposit key, consumes the deposit txid so it cannot back two positions, and opens the position.
+3. `writz-lend.deposit` rebuilds the expected script, asks `bitcoin-spv` to verify inclusion and depth, checks that H lies 1,008 to 105,000 blocks above the confirming block and that the borrower signed with the deposit key, consumes the deposit output so it cannot back two positions, and opens the position, keyed by that outpoint.
 4. `writz-lend.borrow` checks the timelock margin against the light client's tip, pool liquidity, the global cap, the price and the post-borrow health, and pays USDC.
 
 ### Repay and release

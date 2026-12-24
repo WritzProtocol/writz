@@ -112,7 +112,7 @@ export function clientRelayerSource(deps: {
 export function createClientStatusSource(get: Fetch = timedFetch()): StatusSource {
   return {
     getPosition: readPosition,
-    hasReleasePsbt: async (txid) => (await getReleasePsbt(txid)) !== null,
+    hasReleasePsbt: async (txid, vout) => (await getReleasePsbt(txid, vout)) !== null,
     getOraclePrice: getBtcPriceStroops,
     ...esploraReads(config.bitcoin.apiUrl, esploraFetch),
     relayer: clientRelayerSource({

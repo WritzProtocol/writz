@@ -198,22 +198,37 @@ async function openPosition(name, keys, signer, borrower) {
     bytes(keys.publicKey), bytes(keySig),
   ], DEPOSIT_SATS);
   await step(`${name} borrow`, borrower, 'borrow', [
-    addr(borrower.publicKey()), bytes(internal(loan.btcTxid)), i128(LOAN_USDC),
+    addr(borrower.publicKey()), await outpoint(loan), i128(LOAN_USDC),
   ], LOAN_USDC);
 }
 
 const internal = (display) => Buffer.from(display, 'hex').reverse();
 
+/** The collateral outpoint that names a loan's position on `writz-lend`. */
+async function outpoint(loan) {
+  if (loan.vout === undefined) {
+    const tx = await (await http(`${ESPLORA}/tx/${loan.btcTxid}`)).json();
+    const vout = tx.vout.findIndex((o) => o.scriptpubkey === loan.script);
+    if (vout < 0) throw new Error(`${loan.btcTxid} has no output paying the deposit script`);
+    loan.vout = vout;
+    save();
+  }
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('txid'), val: bytes(internal(loan.btcTxid)) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('vout'), val: u32(loan.vout) }),
+  ]);
+}
+
 /** Repays a position to zero. Debt moves every ledger, so a short payment is topped up. */
 async function repayInFull(name, borrower) {
-  const txid = internal(state.loans[name].btcTxid);
+  const key = await outpoint(state.loans[name]);
   for (let attempt = 1; attempt <= 6; attempt++) {
-    const position = await read('get_position', [bytes(txid)]);
+    const position = await read('get_position', [key]);
     if (position.status[0] === 'Closed' || position.usdc_debt === 0n) return;
     const borrowIndex = await read('get_borrow_index');
     const debt = (position.usdc_debt * borrowIndex) / position.debt_index;
     try {
-      await step(`${name} repay ${attempt}`, borrower, 'repay', [addr(borrower.publicKey()), bytes(txid), i128(debt)], debt);
+      await step(`${name} repay ${attempt}`, borrower, 'repay', [addr(borrower.publicKey()), key, i128(debt)], debt);
     } catch (e) {
       if (!String(e).includes('#12')) throw e;
     }

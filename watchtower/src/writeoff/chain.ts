@@ -34,11 +34,12 @@ export interface WriteOffChain {
   /** The most one write-off transaction may cost: the bid plus the resource-fee cap. */
   readonly maxFeeStroops: number;
   /**
-   * Simulate `write_off(txid)` and, only when writz-lend accepts it, send it
-   * and wait for it. `txid` is display-order hex. Throws a
-   * `WriteOffSendError` when a simulated write-off was not confirmed.
+   * Simulate `write_off(outpoint)` and, only when writz-lend accepts it,
+   * send it and wait for it. `txid` is display-order hex and `vout` the
+   * position's output index. Throws a `WriteOffSendError` when a simulated
+   * write-off was not confirmed.
    */
-  writeOff(txid: string): Promise<WriteOffOutcome>;
+  writeOff(txid: string, vout: number): Promise<WriteOffOutcome>;
 }
 
 export interface SorobanWriteOffOptions {
@@ -79,11 +80,11 @@ export function sorobanWriteOff(opts: SorobanWriteOffOptions, signer: WriteOffSi
   return {
     account: signer.publicKey,
     maxFeeStroops,
-    async writeOff(txid: string): Promise<WriteOffOutcome> {
-      const internal = internalHash(txid);
+    async writeOff(txid: string, vout: number): Promise<WriteOffOutcome> {
+      const outpoint = { txid: Buffer.from(internalHash(txid)), vout };
       let signedFee: number | null = null;
       try {
-        const tx = await client.write_off({ txid: Buffer.from(internal) }, { fee: String(opts.feeStroops), timeoutInSeconds: opts.timeoutSeconds });
+        const tx = await client.write_off({ outpoint }, { fee: String(opts.feeStroops), timeoutInSeconds: opts.timeoutSeconds });
         const result = tx.result;
         if (result.isErr()) {
           const message = result.unwrapErr().message;
@@ -91,7 +92,7 @@ export function sorobanWriteOff(opts: SorobanWriteOffOptions, signer: WriteOffSi
         }
         const sent = await tx.signAndSend({
           signTransaction: async (txXdr: string) => {
-            const signed = await signer.signWriteOff(txXdr, opts.networkPassphrase, { writzLendId: opts.writzLendId, txid: internal, maxFeeStroops });
+            const signed = await signer.signWriteOff(txXdr, opts.networkPassphrase, { writzLendId: opts.writzLendId, outpoint, maxFeeStroops });
             signedFee = Number(TransactionBuilder.fromXDR(signed.signedTxXdr, opts.networkPassphrase).fee);
             return signed;
           },

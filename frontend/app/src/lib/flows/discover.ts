@@ -5,7 +5,6 @@ import { config } from "@/config";
 import { readPosition, writzLendId, type ChainPosition } from "@/lib/contracts/writzLend";
 import { pendingDeposits } from "@/lib/flow/pendingDeposit";
 import { listPositions, savePosition, type Position } from "@/lib/position";
-import { esploraFetch } from "@/lib/bitcoin/esplora";
 
 /**
  * Finds a wallet's `writz-lend` loans from the chain, so they are the same on
@@ -94,15 +93,6 @@ export async function horizonDepositCalls(
   return calls.reverse();
 }
 
-/** The output of a Bitcoin transaction paying `scriptPubKeyHex`, from Esplora. */
-export async function findVout(txid: string, scriptPubKeyHex: string): Promise<number | undefined> {
-  const res = await esploraFetch(`${config.bitcoin.apiUrl}/tx/${txid}`).catch(() => null);
-  if (!res?.ok) return undefined;
-  const tx = (await res.json()) as { vout: { scriptpubkey: string }[] };
-  const vout = tx.vout.findIndex((o) => o.scriptpubkey.toLowerCase() === scriptPubKeyHex.toLowerCase());
-  return vout === -1 ? undefined : vout;
-}
-
 /** The local status hint a chain position implies; a release this device sent is kept. */
 function localStatus(chain: ChainPosition, prior?: Position): Position["status"] {
   if (chain.status === "liquidated") return "liquidated";
@@ -115,7 +105,7 @@ function localStatus(chain: ChainPosition, prior?: Position): Position["status"]
 export function mergeChainPosition(
   chain: ChainPosition,
   prior: Position | undefined,
-  fresh: { owner: string; index: number; createdAt: number; stellarTxHash?: string; vout?: number },
+  fresh: { owner: string; index: number; createdAt: number; stellarTxHash?: string },
 ): Position {
   return {
     ...prior,
@@ -129,7 +119,7 @@ export function mergeChainPosition(
     status: localStatus(chain, prior),
     btcPubkey: chain.userPubkey,
     timelockHeight: chain.timelockHeight,
-    vout: prior?.vout ?? fresh.vout,
+    vout: chain.vout,
     stellarTxHash: prior?.stellarTxHash ?? fresh.stellarTxHash,
   };
 }
@@ -144,24 +134,23 @@ export function nextIndex(used: Iterable<number>): number {
 
 export interface DiscoverDeps {
   depositCalls(owner: string): Promise<DepositCall[]>;
-  readPosition(txid: string): Promise<ChainPosition | null>;
-  findVout(txid: string, scriptPubKeyHex: string): Promise<number | undefined>;
+  /** The position at `vout` when the caller knows it; otherwise the one found for the txid. */
+  readPosition(txid: string, vout?: number): Promise<ChainPosition | null>;
   list(owner: string): Position[];
   save(position: Position): void;
   /** The deposit in progress and the loan index it reserved, if any. */
-  pending(owner: string): { txid: string; index: number } | null;
+  pending(owner: string): { txid: string; vout?: number; index: number } | null;
 }
 
 export const discoverDeps: DiscoverDeps = {
   depositCalls: (owner) =>
     horizonDepositCalls(owner, { horizonUrl: config.horizonUrl, contractId: writzLendId() }),
   readPosition,
-  findVout,
   list: listPositions,
   save: savePosition,
   pending(owner) {
     const pd = pendingDeposits.load(owner);
-    return pd ? { txid: pd.btcTxid, index: pd.positionIndex } : null;
+    return pd ? { txid: pd.btcTxid, vout: pd.vout, index: pd.positionIndex } : null;
   },
 };
 
@@ -172,12 +161,11 @@ export async function syncPosition(
   extra: { stellarTxHash?: string; createdAt?: number; index?: number } = {},
   deps: DiscoverDeps = discoverDeps,
 ): Promise<Position | null> {
-  const chain = await deps.readPosition(txid);
-  if (!chain || chain.depositor !== owner) return null;
   const local = deps.list(owner);
   const prior = local.find((p) => p.id === txid);
-  const vout = prior?.vout ?? (await deps.findVout(txid, chain.scriptPubKey).catch(() => undefined));
   const pending = deps.pending(owner);
+  const chain = await deps.readPosition(txid, prior?.vout ?? (pending?.txid === txid ? pending.vout : undefined));
+  if (!chain || chain.depositor !== owner) return null;
   const index =
     prior?.index ??
     extra.index ??
@@ -187,7 +175,6 @@ export async function syncPosition(
     index,
     createdAt: extra.createdAt ?? Date.now(),
     stellarTxHash: extra.stellarTxHash,
-    vout,
   });
   deps.save(position);
   return position;

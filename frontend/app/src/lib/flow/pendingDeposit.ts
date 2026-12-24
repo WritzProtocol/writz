@@ -87,16 +87,15 @@ export const STELLAR_TX_TTL_MS = 360_000;
 
 /** What the chain says about a pending deposit, read on load. */
 export interface DepositChainView {
-  /** The depositor of `get_position(txid)` on `writz-lend`, or null when the txid was never deposited. */
+  /** The depositor of the position at the deposit output on `writz-lend`; null when it has none or the output is not located yet. */
   depositorForTxid: string | null;
   /** `getTransaction(stellarTxHash)`, read only when a hash is stored. */
   stellarTx: "SUCCESS" | "FAILED" | "NOT_FOUND" | null;
 }
 
 /**
- * `deposit()` found a position for this txid already. Carries who holds it,
- * since positions are keyed by txid and a second depositor paid by the same
- * Bitcoin transaction can't open one.
+ * `deposit()` found a position for this deposit output already. Carries who
+ * holds it, since positions are keyed by outpoint and an output backs one.
  */
 export class PositionAlreadyExistsError extends Error {
   constructor(
@@ -114,8 +113,8 @@ export class PositionAlreadyExistsError extends Error {
 
 /**
  * True when the deposit can never become a position for this wallet: its
- * Bitcoin transaction already backs another wallet's position, and positions
- * are keyed by txid. The only way out is reclaiming the BTC after its lock date.
+ * output already backs another wallet's position, and positions are keyed by
+ * outpoint. The only way out is reclaiming the BTC after its lock date.
  */
 export function cannotComplete(error: unknown): boolean {
   return error instanceof PositionAlreadyExistsError && error.depositor !== error.wallet;
@@ -130,8 +129,8 @@ export type ResumeAction =
 
 /**
  * Where a pending deposit resumes, skipping every step the chain shows as
- * done. Never plans a second `deposit()` when the txid already has a
- * position on chain.
+ * done. Never plans a second `deposit()` when the deposit output already
+ * has a position on chain.
  */
 export function planResume(
   pd: PendingDeposit,

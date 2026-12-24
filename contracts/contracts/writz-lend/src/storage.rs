@@ -1,4 +1,5 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN, Env, IntoVal, Val};
+use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Val};
+use spv_types::Outpoint;
 
 use crate::types::{Config, Position, ProtocolState};
 
@@ -14,16 +15,16 @@ pub enum DataKey {
     Config,
     /// Singleton: global accounting state (borrowed/supplied totals).
     Protocol,
-    /// Per-deposit position, keyed by the Bitcoin txid.
-    Position(BytesN<32>),
+    /// Per-deposit position, keyed by the collateral outpoint.
+    Position(Outpoint),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
     /// The relayer-published, co-signed Path A release PSBT for a fully
-    /// repaid position, keyed by Bitcoin txid. Lets a user
+    /// repaid position, keyed by the collateral outpoint. Lets a user
     /// retrieve and broadcast their release transaction even if the Writz
     /// frontend is unavailable.
-    ReleasePsbt(BytesN<32>),
+    ReleasePsbt(Outpoint),
     /// Singleton, in instance storage: the guardian allowed to pause the
     /// pool, absent until the admin sets one with `set_guardian`.
     Guardian,
@@ -198,8 +199,8 @@ pub fn refresh_protocol_ttl(env: &Env) {
 /// Reads a position and, when it is near the end of its window, tops it
 /// back up, so a loan that is being borrowed against, repaid or liquidated
 /// stays live without a separate refresh.
-pub fn get_position(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Position> {
-    let key = DataKey::Position(txid.clone());
+pub fn get_position(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Position> {
+    let key = DataKey::Position(outpoint.clone());
     let result: Option<Position> = env.storage().persistent().get(&key);
     if result.is_some() {
         touch(env, &key, ttl);
@@ -207,8 +208,8 @@ pub fn get_position(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Position> 
     result
 }
 
-pub fn set_position(env: &Env, txid: &BytesN<32>, pos: &Position, ttl: u32) {
-    let key = DataKey::Position(txid.clone());
+pub fn set_position(env: &Env, outpoint: &Outpoint, pos: &Position, ttl: u32) {
+    let key = DataKey::Position(outpoint.clone());
     env.storage().persistent().set(&key, pos);
     touch(env, &key, ttl);
 }
@@ -216,9 +217,9 @@ pub fn set_position(env: &Env, txid: &BytesN<32>, pos: &Position, ttl: u32) {
 /// Extend the TTL of a position entry to the full configured window.
 ///
 /// Permissionless: any keeper or the borrower themselves can call this.
-/// Returns false if no position exists for the given txid.
-pub fn refresh_position_ttl(env: &Env, txid: &BytesN<32>, ttl: u32) -> bool {
-    let key = DataKey::Position(txid.clone());
+/// Returns false if no position exists for the given outpoint.
+pub fn refresh_position_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
+    let key = DataKey::Position(outpoint.clone());
     if !env.storage().persistent().has(&key) {
         return false;
     }
@@ -265,8 +266,8 @@ pub fn refresh_supply_balance_ttl(env: &Env, lender: &Address, ttl: u32) -> bool
 
 // ── Release PSBT ─────────────────────────────────────────────────────────────
 
-pub fn get_release_psbt(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Bytes> {
-    let key = DataKey::ReleasePsbt(txid.clone());
+pub fn get_release_psbt(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Bytes> {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     let result: Option<Bytes> = env.storage().persistent().get(&key);
     if result.is_some() {
         touch(env, &key, ttl);
@@ -274,8 +275,8 @@ pub fn get_release_psbt(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Bytes>
     result
 }
 
-pub fn set_release_psbt(env: &Env, txid: &BytesN<32>, psbt: &Bytes, ttl: u32) {
-    let key = DataKey::ReleasePsbt(txid.clone());
+pub fn set_release_psbt(env: &Env, outpoint: &Outpoint, psbt: &Bytes, ttl: u32) {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     env.storage().persistent().set(&key, psbt);
     touch(env, &key, ttl);
 }
@@ -288,9 +289,9 @@ pub fn set_release_psbt(env: &Env, txid: &BytesN<32>, psbt: &Bytes, ttl: u32) {
 /// A user who has repaid but hasn't yet fetched or broadcast their release
 /// transaction could otherwise let this entry expire with no way to bump it
 /// short of triggering another write. Returns false if no PSBT is on record
-/// for this txid.
-pub fn refresh_release_psbt_ttl(env: &Env, txid: &BytesN<32>, ttl: u32) -> bool {
-    let key = DataKey::ReleasePsbt(txid.clone());
+/// for this outpoint.
+pub fn refresh_release_psbt_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     if !env.storage().persistent().has(&key) {
         return false;
     }

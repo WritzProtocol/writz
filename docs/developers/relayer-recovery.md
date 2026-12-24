@@ -125,28 +125,28 @@ Measured on 2026-11-02 with 10,000 events, a 4.1 MB file: parsing and checking t
 
 **With no archive at all,** recover the releases by hand. Positions and balances are still safe on chain.
 
-1. List the `repay_full` events from a source with longer history: a second RPC provider, Hubble or Galexie, or an explorer for a small gap. You need each position's txid in internal byte order, as in `topic[1]` of the event.
-2. Queue them. `handleRepayFull` is idempotent, so a txid that already has its release is harmless, and the sweep does the rest.
+1. List the `repay_full` events from a source with longer history: a second RPC provider, Hubble or Galexie, or an explorer for a small gap. You need each position's collateral outpoint: the txid in internal byte order, as in `topic[1]` of the event, and the `vout` field of its data.
+2. Queue them. `handleRepayFull` is idempotent, so a position that already has its release is harmless, and the sweep does the rest.
 
 ```bash
 bun -e '
 import { openReleaseStore, watcherDbPath } from "./src/repay-watcher/release-store.js";
 import { cursorForLedger } from "./src/rpc-cursor.js";
-const txids = ["<hex>"];
-openReleaseStore(watcherDbPath()).recordBatch(process.env.WRITZ_LEND_ID, txids, cursorForLedger(<current ledger>), Date.now());
+const repaid = [{ txid: "<hex>", vout: <output index> }];
+openReleaseStore(watcherDbPath()).recordBatch(process.env.WRITZ_LEND_ID, repaid, cursorForLedger(<current ledger>), Date.now());
 '
 ```
 
 3. Start the relayer and confirm `get_release_psbt` returns a value for each one.
 
-Never write ad-hoc PSBT signing for this. `handleRepayFull` also checks the position's script against the protocol key, and refuses to co-sign on a mismatch.
+Never write ad-hoc PSBT signing for this. `handleRepayFull` also checks the position's script against the protocol key and against the output named, and refuses to co-sign on a mismatch. A row with no `vout` (recorded before positions were keyed by the collateral outpoint) is never co-signed: its `last_error` says so. The table holds one row per transaction, so a second output of a transaction whose release is still pending is logged as not queued; `rebuild-lend-state` queues it once the first is published.
 
 ## Stuck releases
 
 A stuck row has used its attempts. The usual cause is a deterministic failure, such as the script mismatch above after a protocol key change. Read the error in the `pending_releases` table:
 
 ```bash
-sqlite3 data/watcher.db "SELECT txid, attempts, last_error FROM pending_releases WHERE attempts >= 24;"
+sqlite3 data/watcher.db "SELECT txid, vout, attempts, last_error FROM pending_releases WHERE attempts >= 24;"
 ```
 
 Fix the cause, then let it retry:

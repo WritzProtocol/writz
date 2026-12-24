@@ -113,6 +113,25 @@ describe("a txid that already backs a position", () => {
     expect(e).toMatchObject({ depositor: "GOTHER", wallet: OWNER, message: "PositionAlreadyExists" });
   });
 
+  it("asks who holds the deposit output itself, and only once that output is known", async () => {
+    pendingDeposits.update(OWNER, { vout: undefined });
+    const asked: [string, number][] = [];
+    const d: DepositDeps = {
+      ...deps(["GOTHER"], taken),
+      getDepositor: async (txid, vout) => {
+        asked.push([txid, vout]);
+        return "GOTHER";
+      },
+      findOutput: async () => {
+        expect(asked).toEqual([]);
+        return { vout: 4, sats: 50_000n };
+      },
+    };
+    const e = await caught(trackDeposit(OWNER, { emit: () => {}, deps: d }));
+    expect(e).toBeInstanceOf(PositionAlreadyExistsError);
+    expect(asked).toEqual([[TXID, 4]]);
+  });
+
   it("reads who holds the position when the contract rejects the deposit", async () => {
     const e = await caught(register(deps([null, "GOTHER"], taken)));
     expect(e).toBeInstanceOf(PositionAlreadyExistsError);

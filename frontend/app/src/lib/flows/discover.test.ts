@@ -112,6 +112,7 @@ describe("horizonDepositCalls", () => {
 
 const chain = (txid: string, over: Partial<ChainPosition> = {}): ChainPosition => ({
   txid,
+  vout: 1,
   status: "active",
   depositor: OWNER,
   collateralSats: 5_000_000n,
@@ -129,7 +130,6 @@ function deps(over: Partial<DiscoverDeps> & { onChain?: Record<string, ChainPosi
   const d: DiscoverDeps = {
     depositCalls: async () => [],
     readPosition: async (txid) => over.onChain?.[txid] ?? null,
-    findVout: async () => 1,
     list: () => [...saved.values()],
     save: (p) => void saved.set(p.id, p),
     pending: () => null,
@@ -176,9 +176,29 @@ describe("discoverPositions", () => {
       vout: 0,
       releaseTxid: "e".repeat(64),
     };
-    const { d, saved } = deps({ local: [known], onChain: { [txid(3)]: chain(txid(3), { status: "closed" }) } });
+    const { d, saved } = deps({ local: [known], onChain: { [txid(3)]: chain(txid(3), { status: "closed", vout: 0 }) } });
     await discoverPositions(OWNER, d);
     expect(saved.get(txid(3))).toMatchObject({ index: 4, status: "released", debtStroops: "0", vout: 0, releaseTxid: "e".repeat(64) });
+  });
+
+  it("reads a loan at the output this device or its deposit in progress recorded, and by txid otherwise", async () => {
+    const known: Position = { id: txid(5), owner: OWNER, txid: txid(5), collateralSats: "1", debtStroops: "0", index: 0, status: "active", createdAt: 0, vout: 2 };
+    const asked: [string, number | undefined][] = [];
+    const { d, saved } = deps({
+      local: [known],
+      depositCalls: async () => [
+        { txid: txid(6), stellarTxHash: "a".repeat(64), at: 1 },
+        { txid: txid(7), stellarTxHash: "b".repeat(64), at: 2 },
+      ],
+      pending: () => ({ txid: txid(6), vout: 3, index: 1 }),
+      readPosition: async (id, vout) => {
+        asked.push([id, vout]);
+        return chain(id, { vout: vout ?? 9 });
+      },
+    });
+    await discoverPositions(OWNER, d);
+    expect(asked).toEqual([[txid(5), 2], [txid(6), 3], [txid(7), undefined]]);
+    expect([...saved.values()].map((p) => p.vout)).toEqual([2, 3, 9]);
   });
 
   it("does not drop a known loan when the chain read lags", async () => {

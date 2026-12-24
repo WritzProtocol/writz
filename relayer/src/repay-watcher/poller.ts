@@ -23,10 +23,26 @@
  * in particular - loadable under Jest without needing to fix that
  * interop gap in the test toolchain.
  */
-import { MAX_RELEASE_ATTEMPTS, releaseStore, type ReleaseStore, type ReleaseSummary } from "./release-store.js";
+import {
+  MAX_RELEASE_ATTEMPTS,
+  releaseStore,
+  type ReleaseStore,
+  type ReleaseSummary,
+  type RepaidPosition,
+} from "./release-store.js";
 import { withBackoff } from "../bitcoin/header-sync.js";
 
 const REPAY_FULL_TOPIC = "repay_full";
+
+/** The collateral outpoint of the position a release is for, txid in internal byte order. */
+export interface ReleaseOutpoint {
+  txid: Buffer;
+  vout: number;
+}
+
+export const NO_OUTPUT_INDEX =
+  "recorded without an output index, before positions were keyed by the collateral outpoint: " +
+  "no release is co-signed for a guessed output";
 
 /** The subset of `rpc.Server` the poll cycle actually needs - narrowed so
  * tests can pass a plain mock object instead of a real RPC server. */
@@ -35,19 +51,22 @@ export interface EventsServer {
     request:
       | { filters: { type: "contract"; contractIds: string[] }[]; cursor: string }
       | { filters: { type: "contract"; contractIds: string[] }[]; startLedger: number },
-  ): Promise<{ events: { topic: unknown[]; cursor?: string }[]; cursor: string }>;
+  ): Promise<{ events: { topic: unknown[]; value?: unknown; cursor?: string }[]; cursor: string }>;
 }
 
 /**
- * Decodes an event's topics into `{topic0, txid}` (both `undefined` if the
- * shape doesn't match what a `repay_full` event looks like). Isolated as
+ * Decodes an event into `{topic0, txid, vout}`: the name and txid from its
+ * topics (both `undefined` if the shape doesn't match what a `repay_full`
+ * event looks like) and the position's output index from its data (`null`
+ * when the data carries none). Isolated as
  * its own function - and injectable via `PollCycleDeps.decodeEvent` - so
  * `runPollCycle`'s batch/cursor control flow can be unit tested with plain
  * mock objects, independent of the Soroban SDK's real XDR decoding.
  */
 export function decodeRepayFullEvent(event: {
   topic: unknown[];
-}): { topic0: string | undefined; txid: Buffer | undefined } {
+  value?: unknown;
+}): { topic0: string | undefined; txid: Buffer | undefined; vout: number | null } {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { scValToNative } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
   const topic0 = event.topic[0] ? (scValToNative(event.topic[0] as never) as string) : undefined;
@@ -55,7 +74,10 @@ export function decodeRepayFullEvent(event: {
   const txid = txidTopic
     ? Buffer.from(scValToNative(txidTopic as never) as Uint8Array)
     : undefined;
-  return { topic0, txid };
+  const data = event.value === undefined ? undefined : (scValToNative(event.value as never) as unknown);
+  const raw = data && typeof data === "object" ? (data as Record<string, unknown>).vout : undefined;
+  const vout = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 0xffffffff ? raw : null;
+  return { topic0, txid, vout };
 }
 
 export interface PollCycleDeps {
@@ -66,14 +88,15 @@ export interface PollCycleDeps {
   deployLedger: number | undefined;
   /** Defaults to `decodeRepayFullEvent`. Override in tests to avoid
    * needing real Soroban XDR ScVal objects in fixtures. */
-  decodeEvent?: (event: { topic: unknown[] }) => { topic0: string | undefined; txid: Buffer | undefined };
+  decodeEvent?: (event: { topic: unknown[]; value?: unknown }) => { topic0: string | undefined; txid: Buffer | undefined; vout: number | null };
   now?: () => number;
 }
 
 /**
  * Runs a single poll cycle: fetch events since the persisted cursor, and
  * record every `repay_full` together with the new cursor. A failed read or
- * write leaves the cursor in place, so nothing is skipped.
+ * write leaves the cursor in place, so nothing is skipped. A repayment the
+ * store cannot queue is logged as an error.
  *
  * Exported (separately from `startRepayWatcher`) so it can be unit tested
  * against a mocked `EventsServer`, without needing a real Soroban RPC
@@ -93,35 +116,43 @@ export async function runPollCycle(deps: PollCycleDeps): Promise<void> {
     ? await server.getEvents({ filters, cursor: persistedCursor })
     : await server.getEvents({ filters, startLedger: deployLedger! });
 
-  const repaid: string[] = [];
+  const repaid: RepaidPosition[] = [];
   for (const event of response.events) {
-    const { topic0, txid } = decodeEvent(event);
-    if (topic0 === REPAY_FULL_TOPIC && txid) repaid.push(txid.toString("hex"));
+    const { topic0, txid, vout } = decodeEvent(event);
+    if (topic0 === REPAY_FULL_TOPIC && txid) repaid.push({ txid: txid.toString("hex"), vout });
   }
-  store.recordBatch(contractId, repaid, response.cursor, now());
+  for (const { txid, vout } of store.recordBatch(contractId, repaid, response.cursor, now())) {
+    console.error(
+      `[repay-watcher] release for ${txid}:${vout} was not queued: another output of the same transaction ` +
+        "is still pending. Run rebuild-lend-state once that one is published",
+    );
+  }
 }
 
 export interface ReleaseSweepDeps {
   store: ReleaseStore;
   contractId: string;
-  publish: (txid: Buffer) => Promise<void>;
+  publish: (position: ReleaseOutpoint) => Promise<void>;
   /** Whether the contract shows the release. A row is removed only on true. */
-  isPublished: (txid: Buffer) => Promise<boolean>;
+  isPublished: (position: ReleaseOutpoint) => Promise<boolean>;
   now?: () => number;
 }
 
 /**
  * Publishes the releases that are due. A failure is recorded on its own row
- * and the sweep moves on, so one position never holds up another.
+ * and the sweep moves on, so one position never holds up another. A row
+ * without an output index is never published: the position it names cannot
+ * be told from another output of the same transaction.
  */
 export async function runReleaseSweep(deps: ReleaseSweepDeps): Promise<void> {
   const { store, contractId, publish, isPublished } = deps;
   const now = deps.now ?? Date.now;
   for (const row of store.due(contractId, now())) {
-    const txid = Buffer.from(row.txid, "hex");
     try {
-      await publish(txid);
-      if (!(await isPublished(txid))) throw new Error("published, but the release is not visible on chain yet");
+      if (row.vout === null) throw new Error(NO_OUTPUT_INDEX);
+      const position = { txid: Buffer.from(row.txid, "hex"), vout: row.vout };
+      await publish(position);
+      if (!(await isPublished(position))) throw new Error("published, but the release is not visible on chain yet");
       store.remove(contractId, row.txid);
       console.log(`[repay-watcher] published release PSBT for ${row.txid}`);
     } catch (e) {
@@ -148,24 +179,24 @@ export const PUBLISH_RETRIES = 2;
 export const PUBLISH_RETRY_BASE_DELAY_MS = 2_000;
 
 export function withPromptRetry(
-  handle: (txid: Buffer) => Promise<void>,
+  handle: (position: ReleaseOutpoint) => Promise<void>,
   {
     retries = PUBLISH_RETRIES,
     baseDelayMs = PUBLISH_RETRY_BASE_DELAY_MS,
     sleep,
   }: { retries?: number; baseDelayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
-): (txid: Buffer) => Promise<void> {
-  return (txid) => {
+): (position: ReleaseOutpoint) => Promise<void> {
+  return (position) => {
     let attempt = 0;
     return withBackoff(
       async () => {
         attempt++;
         try {
-          return await handle(txid);
+          return await handle(position);
         } catch (e) {
           if (attempt <= retries) {
             console.warn(
-              `[repay-watcher] attempt ${attempt} for ${txid.toString("hex")} failed, retrying:`,
+              `[repay-watcher] attempt ${attempt} for ${position.txid.toString("hex")}:${position.vout} failed, retrying:`,
               e instanceof Error ? e.message.split("\n")[0] : e,
             );
           }
@@ -254,7 +285,7 @@ export function startRepayWatcher(): RepayWatcherHandle {
         await runReleaseSweep({
           store: releaseStore(),
           contractId: config.writzLendId,
-          publish: withPromptRetry((txid) => handleRepayFull(txid, { esplora, signer: signer!, relayerKeypair })),
+          publish: withPromptRetry((position) => handleRepayFull(position, { esplora, signer: signer!, relayerKeypair })),
           isPublished: isReleasePublished,
         });
       } catch (e) {

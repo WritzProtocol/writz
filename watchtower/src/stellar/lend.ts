@@ -5,7 +5,7 @@ import { internalHash } from "./spv.ts";
 /**
  * Typed reads of writz-lend through plain simulation and ledger entries.
  * Position txids are display-order hex here; `spv.ts` converts them to the
- * internal byte order the contract keys positions by.
+ * internal byte order of the outpoint the contract keys positions by.
  */
 
 /** `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path. */
@@ -46,11 +46,20 @@ function nonNegative(value: unknown, what: string): bigint {
   return value;
 }
 
-/** `get_position(txid)`, or `null` when writz-lend has no position for that transaction. */
-export async function readPosition(stellar: StellarReader, lendId: string, txid: string): Promise<LendPosition | null> {
-  const raw = await stellar.simulateRead(lendId, "get_position", [xdr.ScVal.scvBytes(Buffer.from(internalHash(txid)))]);
+/** The `Outpoint` argument of writz-lend for a display-order txid and its output index. */
+export function outpointArg(txid: string, vout: number): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: xdr.ScVal.scvBytes(Buffer.from(internalHash(txid))) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(u32(vout, "position vout")) }),
+  ]);
+}
+
+/** `get_position(outpoint)`, or `null` when writz-lend has no position for that output. */
+export async function readPosition(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<LendPosition | null> {
+  const raw = await stellar.simulateRead(lendId, "get_position", [outpointArg(txid, vout)]);
   if (raw === null || raw === undefined) return null;
   const p = struct(raw, "position");
+  if (u32(p.collateral_vout, "position collateral_vout") !== vout) throw new TypeError("position collateral_vout is not the output asked for");
   if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
   const status = Array.isArray(p.status) ? p.status[0] : undefined;
   if (status !== "Active" && status !== "Closed" && status !== "Liquidated" && status !== "Defaulted") throw new TypeError("position status is not a known variant");

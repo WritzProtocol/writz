@@ -8,7 +8,7 @@ use soroban_sdk::{
     symbol_short, Address, Bytes, BytesN, Env, Vec,
 };
 
-use spv_types::{SpvVerificationResult, TipStatus};
+use spv_types::{Outpoint, SpvVerificationResult, TipStatus};
 
 use crate::{
     error::WritzLendError,
@@ -462,7 +462,7 @@ fn initialize_sets_config() {
 // ── deposit ───────────────────────────────────────────────────────────────────
 
 /// A deposit whose SPV proof yields `txid`, so one test can hold several positions.
-fn deposit_as(s: &Setup, txid: &BytesN<32>) -> BytesN<32> {
+fn deposit_as(s: &Setup, txid: &BytesN<32>) -> Outpoint {
     MockSpvClient::new(&s.env, &s.spv).set_txid(txid);
     let sig = sign_with(&s.env, &user_signing_key(), &s.client.address, &s.depositor, txid);
     s.client.deposit(
@@ -471,7 +471,7 @@ fn deposit_as(s: &Setup, txid: &BytesN<32>) -> BytesN<32> {
     )
 }
 
-fn do_deposit(s: &Setup) -> BytesN<32> {
+fn do_deposit(s: &Setup) -> Outpoint {
     s.client.deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
@@ -518,39 +518,246 @@ fn deposit_consumes_the_vout_of_the_matching_output() {
     tx.extend_from_slice(&0u32.to_le_bytes());
     let raw_tx = Bytes::from_slice(&s.env, &tx);
 
-    let txid = s.client.deposit(
+    let outpoint = s.client.deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &raw_tx, &s.spk,
         &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sign_deposit(&s),
     );
     assert_eq!(MockSpvClient::new(&s.env, &s.spv).last_consumed(), Some((1, true)));
-    assert_eq!(s.client.get_position(&txid).unwrap().btc_satoshis, 500_000);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().btc_satoshis, 500_000);
 }
 
 #[test]
 fn deposit_creates_active_position() {
     let s = setup();
-    let txid = do_deposit(&s);
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let outpoint = do_deposit(&s);
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Active);
     assert_eq!(pos.btc_satoshis, 500_000);
     assert_eq!(pos.usdc_debt, 0);
     assert_eq!(pos.depositor, s.depositor);
 }
 
-#[test]
-fn deposit_returns_the_txid_from_spv() {
-    let s = setup();
-    let txid = do_deposit(&s);
-    // Mock SPV always returns [0xde; 32].
-    assert_eq!(txid.to_array(), [0xdeu8; 32]);
+/// A second depositor, with a Bitcoin key of its own.
+fn second_signing_key() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_slice(&[0x43u8; 32]).unwrap()
+}
+
+fn pubkey_of(env: &Env, key: &k256::ecdsa::SigningKey) -> BytesN<33> {
+    let point = key.verifying_key().to_encoded_point(true);
+    let mut out = [0u8; 33];
+    out.copy_from_slice(point.as_bytes());
+    BytesN::from_array(env, &out)
+}
+
+/// A legacy Bitcoin transaction paying each `(value_sat, scriptPubKey)` in order.
+fn build_tx(env: &Env, outputs: &[(u64, &Bytes)]) -> Bytes {
+    let mut tx = std::vec::Vec::new();
+    tx.extend_from_slice(&1u32.to_le_bytes());
+    tx.push(0x01);
+    tx.extend_from_slice(&[0u8; 32]);
+    tx.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    tx.push(0x00);
+    tx.extend_from_slice(&0xffff_fffeu32.to_le_bytes());
+    tx.push(outputs.len() as u8);
+    for (value_sat, spk) in outputs {
+        tx.extend_from_slice(&value_sat.to_le_bytes());
+        tx.push(spk.len() as u8);
+        for i in 0..spk.len() {
+            tx.push(spk.get(i).unwrap());
+        }
+    }
+    tx.extend_from_slice(&0u32.to_le_bytes());
+    Bytes::from_slice(env, &tx)
+}
+
+/// Deposits the output of `raw_tx` locked to `key` for `depositor`.
+fn try_deposit_output(
+    s: &Setup,
+    depositor: &Address,
+    key: &k256::ecdsa::SigningKey,
+    raw_tx: &Bytes,
+) -> Result<Outpoint, WritzLendError> {
+    let pubkey = pubkey_of(&s.env, key);
+    let spk = spv_types::script::p2wsh_script_pubkey(&s.env, &fake_protocol_pubkey(&s.env), &pubkey, TEST_TIMELOCK);
+    let sig = sign_with(&s.env, key, &s.client.address, depositor, &mock_txid(&s.env));
+    match s.client.try_deposit(
+        depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, raw_tx, &spk,
+        &TEST_TIMELOCK, &pubkey, &sig,
+    ) {
+        Ok(Ok(outpoint)) => Ok(outpoint),
+        Err(Ok(e)) => Err(e),
+        other => panic!("unexpected deposit result: {other:?}"),
+    }
+}
+
+/// One transaction paying the deposit scripts of two depositors: 500,000 sats
+/// to the setup's depositor at output 0 and 300,000 sats to a second one at
+/// output 1. Returns the second depositor, the transaction and both outpoints.
+fn two_positions_from_one_transaction(s: &Setup) -> (Address, Bytes, Outpoint, Outpoint) {
+    let second = Address::generate(&s.env);
+    let second_spk = spv_types::script::p2wsh_script_pubkey(
+        &s.env,
+        &fake_protocol_pubkey(&s.env),
+        &pubkey_of(&s.env, &second_signing_key()),
+        TEST_TIMELOCK,
+    );
+    let raw_tx = build_tx(&s.env, &[(500_000, &s.spk), (300_000, &second_spk)]);
+    let first = try_deposit_output(s, &s.depositor, &user_signing_key(), &raw_tx).unwrap();
+    let other = try_deposit_output(s, &second, &second_signing_key(), &raw_tx).unwrap();
+    (second, raw_tx, first, other)
 }
 
 #[test]
-#[should_panic]
-fn deposit_duplicate_txid_panics() {
+fn deposit_returns_the_outpoint() {
     let s = setup();
-    do_deposit(&s);
-    do_deposit(&s); // same txid from mock SPV → should panic
+    let other = fake_p2wsh_spk(0x11, &s.env);
+
+    let at_zero = build_tx(&s.env, &[(500_000, &s.spk), (7_000, &other)]);
+    assert_eq!(
+        try_deposit_output(&s, &s.depositor, &user_signing_key(), &at_zero),
+        Ok(Outpoint { txid: mock_txid(&s.env), vout: 0 }),
+    );
+
+    let s = setup();
+    let at_one = build_tx(&s.env, &[(7_000, &other), (500_000, &s.spk)]);
+    assert_eq!(
+        try_deposit_output(&s, &s.depositor, &user_signing_key(), &at_one),
+        Ok(Outpoint { txid: mock_txid(&s.env), vout: 1 }),
+    );
+}
+
+#[test]
+fn two_outputs_of_one_transaction_open_two_positions() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
+    let (second, _, first, other) = two_positions_from_one_transaction(&s);
+    assert_eq!(first, Outpoint { txid: mock_txid(&s.env), vout: 0 });
+    assert_eq!(other, Outpoint { txid: mock_txid(&s.env), vout: 1 });
+
+    let first_pos = s.client.get_position(&first).unwrap();
+    assert_eq!(first_pos.depositor, s.depositor);
+    assert_eq!(first_pos.btc_satoshis, 500_000);
+    assert_eq!(first_pos.collateral_vout, 0);
+    let other_pos = s.client.get_position(&other).unwrap();
+    assert_eq!(other_pos.depositor, second);
+    assert_eq!(other_pos.btc_satoshis, 300_000);
+    assert_eq!(other_pos.collateral_vout, 1);
+    assert_eq!(other_pos.btc_txid, first_pos.btc_txid);
+
+    s.client.borrow(&s.depositor, &first, &1_000_000_000_i128);
+    assert_eq!(s.client.get_position(&first).unwrap().usdc_debt, 1_000_000_000);
+    let other_after = s.client.get_position(&other).unwrap();
+    assert_eq!(other_after.usdc_debt, 0);
+    assert_eq!(other_after.status, PositionStatus::Active);
+    assert_eq!(other_after.depositor, second);
+    assert_eq!(other_after.btc_satoshis, 300_000);
+}
+
+#[test]
+fn the_same_outpoint_twice_is_refused() {
+    let s = setup();
+    let (second, raw_tx, _, _) = two_positions_from_one_transaction(&s);
+    assert_eq!(
+        try_deposit_output(&s, &s.depositor, &user_signing_key(), &raw_tx),
+        Err(WritzLendError::PositionAlreadyExists),
+    );
+    assert_eq!(
+        try_deposit_output(&s, &second, &second_signing_key(), &raw_tx),
+        Err(WritzLendError::PositionAlreadyExists),
+    );
+}
+
+#[test]
+fn an_unknown_vout_of_a_known_txid_is_not_found() {
+    let s = setup();
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let unknown = Outpoint { txid: outpoint.txid.clone(), vout: outpoint.vout + 1 };
+    assert!(s.client.get_position(&unknown).is_none());
+    assert_eq!(
+        s.client.try_borrow(&s.depositor, &unknown, &1_000_000_000_i128),
+        Err(Ok(WritzLendError::PositionNotFound)),
+    );
+}
+
+/// The topics of an event and the `vout` in its data map.
+fn topics_and_vout(s: &Setup, event: &soroban_sdk::xdr::ContractEvent) -> (Vec<soroban_sdk::Val>, u32) {
+    use soroban_sdk::xdr::{ContractEventBody, ScVal};
+    use soroban_sdk::TryFromVal;
+    let ContractEventBody::V0(body) = &event.body;
+    let mut topics = Vec::new(&s.env);
+    for topic in body.topics.iter() {
+        topics.push_back(soroban_sdk::Val::try_from_val(&s.env, topic).unwrap());
+    }
+    let ScVal::Map(Some(map)) = &body.data else { panic!("event data is not a map") };
+    let vout = map
+        .iter()
+        .find_map(|e| match (&e.key, &e.val) {
+            (ScVal::Symbol(sym), ScVal::U32(v)) if sym.to_utf8_string_lossy() == "vout" => Some(*v),
+            _ => None,
+        })
+        .expect("event has no u32 vout");
+    (topics, vout)
+}
+
+#[test]
+fn position_events_carry_the_vout() {
+    use soroban_sdk::{IntoVal, Symbol};
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &2_654_000_000_i128);
+    let raw_tx = build_tx(&s.env, &[(7_000, &fake_p2wsh_spk(0x11, &s.env)), (500_000, &s.spk)]);
+    let spv = MockSpvClient::new(&s.env, &s.spv);
+    let deposit = |byte: u8| {
+        let txid = BytesN::from_array(&s.env, &[byte; 32]);
+        spv.set_txid(&txid);
+        let sig = sign_with(&s.env, &user_signing_key(), &s.client.address, &s.depositor, &txid);
+        s.client.deposit(
+            &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &raw_tx, &s.spk,
+            &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sig,
+        )
+    };
+    let expect = |name: &str, outpoint: &Outpoint| {
+        let topics: Vec<soroban_sdk::Val> = (Symbol::new(&s.env, name), outpoint.txid.clone()).into_val(&s.env);
+        assert_eq!(topics_and_vout(&s, &last_pool_event(&s)), (topics, 1), "{name}");
+    };
+
+    let repaid = deposit(0xa1);
+    assert_eq!(repaid.vout, 1);
+    expect("deposit", &repaid);
+    s.client.borrow(&s.depositor, &repaid, &1_000_000_000_i128);
+    expect("borrow", &repaid);
+    s.client.repay(&s.depositor, &repaid, &400_000_000_i128);
+    expect("repay", &repaid);
+    let debt = s.client.get_position(&repaid).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &repaid, &debt);
+    expect("repay_full", &repaid);
+
+    let liquidated = deposit(0xa2);
+    s.client.borrow(&s.depositor, &liquidated, &1_990_000_000_i128);
+    s.env.ledger().set_sequence_number(1_000 + 25_000_000);
+    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
+    s.client.liquidate(&s.keeper, &liquidated);
+    expect("liquidate", &liquidated);
+
+    let written_off = deposit(0xa3);
+    s.client.borrow(&s.depositor, &written_off, &100_000_000_i128);
+    spv.set_tip(&(TEST_TIMELOCK - 287));
+    s.client.write_off(&written_off);
+    expect("written_off", &written_off);
+}
+
+#[test]
+fn release_is_stored_per_outpoint() {
+    let s = setup();
+    let (second, _, first, other) = two_positions_from_one_transaction(&s);
+    s.client.repay(&s.depositor, &first, &0_i128);
+    s.client.repay(&second, &other, &0_i128);
+
+    let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb]);
+    s.client.publish_release_psbt(&s.relayer, &first, &psbt);
+    assert_eq!(s.client.get_release_psbt(&first), Some(psbt));
+    assert_eq!(s.client.get_release_psbt(&other), None);
+    assert!(s.client.refresh_release_psbt_ttl(&first));
+    assert!(!s.client.refresh_release_psbt_ttl(&other));
 }
 
 /// Deposits an output with `spk` for `timelock` and returns the result.
@@ -559,7 +766,7 @@ fn try_deposit_with(
     spk: &Bytes,
     timelock: u32,
     user_pubkey: &BytesN<33>,
-) -> Result<BytesN<32>, WritzLendError> {
+) -> Result<Outpoint, WritzLendError> {
     let raw_tx = Bytes::from_slice(&s.env, &build_deposit_tx(500_000, spk));
     match s.client.try_deposit(
         &s.depositor,
@@ -572,7 +779,7 @@ fn try_deposit_with(
         user_pubkey,
         &sign_deposit(s),
     ) {
-        Ok(Ok(txid)) => Ok(txid),
+        Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected deposit result: {:?}", other),
     }
@@ -798,7 +1005,7 @@ fn deposit_too_small_panics() {
 }
 
 /// Deposits `sats` into a fresh setup with the given parameters.
-fn deposit_sats(s: &Setup, sats: u64) -> Result<BytesN<32>, Result<WritzLendError, soroban_sdk::InvokeError>> {
+fn deposit_sats(s: &Setup, sats: u64) -> Result<Outpoint, Result<WritzLendError, soroban_sdk::InvokeError>> {
     let raw_tx = Bytes::from_slice(&s.env, &build_deposit_tx(sats, &s.spk));
     s.client
         .try_deposit(
@@ -820,8 +1027,8 @@ fn deposit_minimum_comes_from_the_constructor() {
     let s = setup_with(1, 5_000);
     assert_eq!(deposit_sats(&s, 4_999), Err(Ok(WritzLendError::DepositTooSmall)));
     let s = setup_with(1, 5_000);
-    let txid = deposit_sats(&s, 5_000).unwrap();
-    assert_eq!(s.client.get_position(&txid).unwrap().btc_satoshis, 5_000);
+    let outpoint = deposit_sats(&s, 5_000).unwrap();
+    assert_eq!(s.client.get_position(&outpoint).unwrap().btc_satoshis, 5_000);
 }
 
 #[test]
@@ -843,8 +1050,8 @@ fn deposit_asks_spv_for_the_configured_confirmations() {
 fn deposit_stores_user_pubkey() {
     let s = setup();
     let expected = fake_user_pubkey(&s.env);
-    let txid = do_deposit(&s);
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let outpoint = do_deposit(&s);
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.user_pubkey, expected);
 }
 
@@ -853,135 +1060,135 @@ fn deposit_stores_user_pubkey() {
 #[test]
 fn get_release_psbt_returns_none_before_publish() {
     let s = setup();
-    let txid = do_deposit(&s);
-    assert_eq!(s.client.get_release_psbt(&txid), None);
+    let outpoint = do_deposit(&s);
+    assert_eq!(s.client.get_release_psbt(&outpoint), None);
 }
 
 /// Deposits and closes the position through the zero-debt close, so it can
 /// take a release.
-fn closed_position(s: &Setup) -> BytesN<32> {
-    let txid = do_deposit(s);
-    s.client.repay(&s.depositor, &txid, &0_i128);
-    txid
+fn closed_position(s: &Setup) -> Outpoint {
+    let outpoint = do_deposit(s);
+    s.client.repay(&s.depositor, &outpoint, &0_i128);
+    outpoint
 }
 
 #[test]
 fn publish_release_psbt_by_relayer_succeeds() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 }
 
 #[test]
 #[should_panic]
 fn publish_release_psbt_by_non_relayer_panics() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     let rando = Address::generate(&s.env);
     let psbt = Bytes::from_slice(&s.env, &[0xaa]);
-    s.client.publish_release_psbt(&rando, &txid, &psbt);
+    s.client.publish_release_psbt(&rando, &outpoint, &psbt);
 }
 
 #[test]
 #[should_panic]
 fn publish_release_psbt_for_unknown_txid_panics() {
     let s = setup();
-    let unknown_txid = BytesN::from_array(&s.env, &[0x99u8; 32]);
+    let unknown = Outpoint { txid: BytesN::from_array(&s.env, &[0x99u8; 32]), vout: 0 };
     let psbt = Bytes::from_slice(&s.env, &[0xaa]);
-    s.client.publish_release_psbt(&s.relayer, &unknown_txid, &psbt);
+    s.client.publish_release_psbt(&s.relayer, &unknown, &psbt);
 }
 
 #[test]
 fn publish_release_psbt_refused_for_an_active_position_with_debt() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
     let psbt = Bytes::from_slice(&s.env, &[0x01, 0x02]);
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        s.client.try_publish_release_psbt(&s.relayer, &outpoint, &psbt),
         Err(Ok(WritzLendError::PositionNotClosed))
     );
-    assert_eq!(s.client.get_release_psbt(&txid), None);
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+    assert_eq!(s.client.get_release_psbt(&outpoint), None);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Active);
 }
 
 #[test]
 fn publish_release_psbt_refused_for_an_active_position_without_debt() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     let psbt = Bytes::from_slice(&s.env, &[0x01]);
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        s.client.try_publish_release_psbt(&s.relayer, &outpoint, &psbt),
         Err(Ok(WritzLendError::PositionNotClosed))
     );
-    assert_eq!(s.client.get_release_psbt(&txid), None);
+    assert_eq!(s.client.get_release_psbt(&outpoint), None);
 }
 
 #[test]
 fn publish_release_psbt_refused_for_a_liquidated_position() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    s.client.liquidate(&s.keeper, &txid);
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Liquidated);
+    s.client.liquidate(&s.keeper, &outpoint);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 
     let psbt = Bytes::from_slice(&s.env, &[0x01]);
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        s.client.try_publish_release_psbt(&s.relayer, &outpoint, &psbt),
         Err(Ok(WritzLendError::PositionNotClosed))
     );
-    assert_eq!(s.client.get_release_psbt(&txid), None);
+    assert_eq!(s.client.get_release_psbt(&outpoint), None);
 }
 
 #[test]
 fn publish_release_psbt_accepted_after_a_full_repay() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
-    s.client.repay(&s.depositor, &txid, &debt);
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Closed);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &outpoint, &debt);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Closed);
 
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 }
 
 #[test]
 fn publish_release_psbt_again_with_the_same_bytes_succeeds() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 }
 
 #[test]
 fn publish_release_psbt_never_replaces_a_stored_release() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let first = Bytes::from_slice(&s.env, &[0x01, 0x02]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &first);
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &first);
     let second = Bytes::from_slice(&s.env, &[0xff, 0xee, 0xdd]);
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.relayer, &txid, &second),
+        s.client.try_publish_release_psbt(&s.relayer, &outpoint, &second),
         Err(Ok(WritzLendError::ReleaseAlreadyPublished))
     );
-    assert_eq!(s.client.get_release_psbt(&txid), Some(first));
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(first));
 }
 
 #[test]
 fn publish_release_psbt_by_the_admin_is_unauthorized() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa]);
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.admin, &txid, &psbt),
+        s.client.try_publish_release_psbt(&s.admin, &outpoint, &psbt),
         Err(Ok(WritzLendError::Unauthorized))
     );
 }
@@ -989,18 +1196,18 @@ fn publish_release_psbt_by_the_admin_is_unauthorized() {
 #[test]
 fn refresh_release_psbt_ttl_returns_true_after_publish() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert!(s.client.refresh_release_psbt_ttl(&txid));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert!(s.client.refresh_release_psbt_ttl(&outpoint));
 }
 
 #[test]
 fn refresh_release_psbt_ttl_returns_false_before_publish() {
     let s = setup();
-    let txid = do_deposit(&s);
-    // No release PSBT has been published for this txid yet.
-    assert!(!s.client.refresh_release_psbt_ttl(&txid));
+    let outpoint = do_deposit(&s);
+    // No release PSBT has been published for this outpoint yet.
+    assert!(!s.client.refresh_release_psbt_ttl(&outpoint));
 }
 
 // ── TTL refresh (permissionless) ────────────────────────────────────────────
@@ -1008,15 +1215,15 @@ fn refresh_release_psbt_ttl_returns_false_before_publish() {
 #[test]
 fn refresh_position_ttl_returns_true_for_existing_position() {
     let s = setup();
-    let txid = do_deposit(&s);
-    assert!(s.client.refresh_position_ttl(&txid));
+    let outpoint = do_deposit(&s);
+    assert!(s.client.refresh_position_ttl(&outpoint));
 }
 
 #[test]
 fn refresh_position_ttl_returns_false_for_unknown_txid() {
     let s = setup();
-    let unknown_txid = BytesN::from_array(&s.env, &[0x77u8; 32]);
-    assert!(!s.client.refresh_position_ttl(&unknown_txid));
+    let unknown = Outpoint { txid: BytesN::from_array(&s.env, &[0x77u8; 32]), vout: 0 };
+    assert!(!s.client.refresh_position_ttl(&unknown));
 }
 
 #[test]
@@ -1046,16 +1253,16 @@ fn refresh_protocol_ttl_does_not_panic() {
 #[test]
 fn set_relayer_by_admin_succeeds() {
     let s = setup();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     let new_relayer = Address::generate(&s.env);
     s.client.set_relayer(&s.admin, &new_relayer);
 
     let psbt = Bytes::from_slice(&s.env, &[0xaa]);
     // Old relayer is no longer authorized.
-    let old_result = s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt);
+    let old_result = s.client.try_publish_release_psbt(&s.relayer, &outpoint, &psbt);
     assert!(old_result.is_err());
 
-    s.client.publish_release_psbt(&new_relayer, &txid, &psbt);
+    s.client.publish_release_psbt(&new_relayer, &outpoint, &psbt);
 }
 
 #[test]
@@ -1129,9 +1336,9 @@ fn deposit_while_paused_panics() {
 fn borrow_while_paused_panics() {
     let s = setup();
     let supply = 10_000_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
     s.client.set_paused(&s.admin, &true);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
 }
 
 #[test]
@@ -1156,12 +1363,12 @@ fn withdraw_supply_works_while_paused() {
 fn repay_works_while_paused() {
     let s = setup();
     let supply = 10_000_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
     s.client.set_paused(&s.admin, &true);
-    s.client.repay(&s.depositor, &txid, &debt);
+    s.client.repay(&s.depositor, &outpoint, &debt);
 }
 
 // ── guardian ─────────────────────────────────────────────────────────────────
@@ -1368,14 +1575,14 @@ fn the_guardian_cannot_set_the_spv_contract() {
 #[test]
 fn new_exposure_is_refused_after_a_guardian_pause() {
     let (s, guardian) = setup_with_guardian();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.client.guardian_pause(&guardian);
     assert_eq!(
         try_deposit_with(&s, &s.spk, TEST_TIMELOCK, &fake_user_pubkey(&s.env)),
         Err(WritzLendError::Paused)
     );
     assert_eq!(
-        s.client.try_borrow(&s.depositor, &txid, &1_000_000_000_i128),
+        s.client.try_borrow(&s.depositor, &outpoint, &1_000_000_000_i128),
         Err(Ok(WritzLendError::Paused))
     );
     assert_eq!(
@@ -1388,39 +1595,39 @@ fn new_exposure_is_refused_after_a_guardian_pause() {
 fn repay_and_withdraw_work_after_a_guardian_pause() {
     let (s, guardian) = setup_with_guardian();
     let supply = 10_000_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
     s.client.guardian_pause(&guardian);
 
-    s.client.repay(&s.depositor, &txid, &debt);
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Closed);
+    s.client.repay(&s.depositor, &outpoint, &debt);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Closed);
     s.client.withdraw_supply(&s.supplier, &1_000_000_000_i128);
 }
 
 #[test]
 fn publish_release_psbt_works_after_a_guardian_pause() {
     let (s, guardian) = setup_with_guardian();
-    let txid = closed_position(&s);
+    let outpoint = closed_position(&s);
     s.client.guardian_pause(&guardian);
     let psbt = Bytes::from_slice(&s.env, &[0xaa, 0xbb, 0xcc]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 }
 
 #[test]
 fn liquidate_works_after_a_guardian_pause() {
     let (s, guardian) = setup_with_guardian();
     // Same position as `liquidation_of_undercollateralized_position`.
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
     s.client.guardian_pause(&guardian);
 
-    s.client.liquidate(&s.keeper, &txid);
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Liquidated);
+    s.client.liquidate(&s.keeper, &outpoint);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 }
 
 // ── supply_usdc / withdraw_supply ─────────────────────────────────────────────
@@ -1455,8 +1662,8 @@ fn withdraw_more_than_balance_panics() {
 
 // ── borrow ────────────────────────────────────────────────────────────────────
 
-/// Deposits and supplies, then returns the txid.
-fn setup_with_supply_and_deposit(s: &Setup, supply_usdc: i128) -> BytesN<32> {
+/// Deposits and supplies, then returns the outpoint.
+fn setup_with_supply_and_deposit(s: &Setup, supply_usdc: i128) -> Outpoint {
     s.client.supply_usdc(&s.supplier, &supply_usdc);
     do_deposit(s)
 }
@@ -1467,12 +1674,12 @@ fn borrow_within_ratio_succeeds() {
     // BTC = 500_000 sats, price = $60_000 → collateral = $300 = 3_000_000_000 stroops
     // Max borrow at 150%: 3_000_000_000 * 10_000 / 15_000 = 2_000_000_000 stroops ($200)
     let supply = 10_000_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
 
     let borrow_amount = 1_000_000_000_i128; // $100 USDC (well under $200 max)
-    s.client.borrow(&s.depositor, &txid, &borrow_amount);
+    s.client.borrow(&s.depositor, &outpoint, &borrow_amount);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, borrow_amount);
     assert_eq!(s.client.get_protocol_state().total_borrowed, borrow_amount);
 }
@@ -1480,14 +1687,14 @@ fn borrow_within_ratio_succeeds() {
 #[test]
 fn zero_or_negative_borrow_is_rejected() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let token = TokenClient::new(&s.env, &s.usdc);
     let balance = token.balance(&s.depositor);
     for amount in [0_i128, -1_i128, -1_000_000_i128, i128::MIN] {
-        let r = s.client.try_borrow(&s.depositor, &txid, &amount);
+        let r = s.client.try_borrow(&s.depositor, &outpoint, &amount);
         assert_eq!(r, Err(Ok(WritzLendError::InvalidBorrowAmount)));
     }
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, 0);
     assert_eq!(s.client.get_protocol_state().total_borrowed, 0);
     assert_eq!(token.balance(&s.depositor), balance);
@@ -1496,16 +1703,16 @@ fn zero_or_negative_borrow_is_rejected() {
 #[test]
 fn zero_or_negative_borrow_on_an_indebted_position_is_rejected() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     let token = TokenClient::new(&s.env, &s.usdc);
     let balance = token.balance(&s.depositor);
     for amount in [0_i128, -1_i128, -500_000_000_i128, i128::MIN] {
-        let r = s.client.try_borrow(&s.depositor, &txid, &amount);
+        let r = s.client.try_borrow(&s.depositor, &outpoint, &amount);
         assert_eq!(r, Err(Ok(WritzLendError::InvalidBorrowAmount)));
     }
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, debt);
     assert_eq!(s.client.get_protocol_state().total_borrowed, debt);
     assert_eq!(token.balance(&s.depositor), balance);
@@ -1514,11 +1721,11 @@ fn zero_or_negative_borrow_on_an_indebted_position_is_rejected() {
 #[test]
 fn borrow_transfers_usdc_to_borrower() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let borrow_amount = 500_000_000_i128;
     let token = TokenClient::new(&s.env, &s.usdc);
     let before = token.balance(&s.depositor);
-    s.client.borrow(&s.depositor, &txid, &borrow_amount);
+    s.client.borrow(&s.depositor, &outpoint, &borrow_amount);
     let after = token.balance(&s.depositor);
     assert_eq!(after - before, borrow_amount);
 }
@@ -1528,8 +1735,8 @@ fn borrow_transfers_usdc_to_borrower() {
 fn borrow_exceeding_collateral_ratio_panics() {
     let s = setup();
     // Max borrow for 500_000 sats at $60k = $200 USDC = 2_000_000_000 stroops.
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &2_000_000_001_i128); // $200 + 1 stroop over limit
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &2_000_000_001_i128); // $200 + 1 stroop over limit
 }
 
 #[test]
@@ -1537,19 +1744,19 @@ fn borrow_exceeding_collateral_ratio_panics() {
 fn borrow_by_non_depositor_panics() {
     let s = setup();
     let other = Address::generate(&s.env);
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&other, &txid, &100_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&other, &outpoint, &100_000_000_i128);
 }
 
 #[test]
 fn health_ratio_at_150_pct_after_max_borrow() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     // Borrow exactly at the limit.
     // collateral = 500_000 × 600_000_000_000 / 100_000_000 = 3_000_000_000
     // max_borrow = 3_000_000_000 × 10_000 / 15_000 = 2_000_000_000
-    s.client.borrow(&s.depositor, &txid, &2_000_000_000_i128);
-    let health = s.client.get_health_ratio_bp(&txid);
+    s.client.borrow(&s.depositor, &outpoint, &2_000_000_000_i128);
+    let health = s.client.get_health_ratio_bp(&outpoint);
     assert_eq!(health, 15_000);
 }
 
@@ -1558,7 +1765,7 @@ fn health_ratio_at_150_pct_after_max_borrow() {
 #[test]
 fn borrow_fails_when_oracle_has_no_price() {
     let s = setup();
-    let txid = s.client.deposit(
+    let outpoint = s.client.deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
         &fake_proof(&s.env),
@@ -1574,7 +1781,7 @@ fn borrow_fails_when_oracle_has_no_price() {
     let no_price_oracle = s.env.register(MockReflectorNoPrice, ());
     s.client.set_oracle(&s.admin, &no_price_oracle);
 
-    let result = s.client.try_borrow(&s.depositor, &txid, &100_000_000_i128);
+    let result = s.client.try_borrow(&s.depositor, &outpoint, &100_000_000_i128);
     assert_eq!(
         result,
         Err(Ok(WritzLendError::OraclePriceUnavailable))
@@ -1584,7 +1791,7 @@ fn borrow_fails_when_oracle_has_no_price() {
 #[test]
 fn borrow_fails_when_oracle_price_is_stale() {
     let s = setup();
-    let txid = s.client.deposit(
+    let outpoint = s.client.deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
         &fake_proof(&s.env),
@@ -1603,14 +1810,14 @@ fn borrow_fails_when_oracle_price_is_stale() {
         .ledger()
         .set_timestamp(crate::oracle::MAX_PRICE_STALENESS_SECS + 1);
 
-    let result = s.client.try_borrow(&s.depositor, &txid, &100_000_000_i128);
+    let result = s.client.try_borrow(&s.depositor, &outpoint, &100_000_000_i128);
     assert_eq!(result, Err(Ok(WritzLendError::OraclePriceStale)));
 }
 
 #[test]
 fn borrow_succeeds_with_a_seven_decimal_oracle() {
     let s = setup();
-    let txid = s.client.deposit(
+    let outpoint = s.client.deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
         &fake_proof(&s.env),
@@ -1631,15 +1838,15 @@ fn borrow_succeeds_with_a_seven_decimal_oracle() {
     // `health_ratio_at_150_pct_after_max_borrow` - borrowing the same
     // 2_000_000_000 should land at the same 150% health ratio, proving the
     // 7-decimal path produces an identical result to the 14-decimal path.
-    s.client.borrow(&s.depositor, &txid, &2_000_000_000_i128);
-    let health = s.client.get_health_ratio_bp(&txid);
+    s.client.borrow(&s.depositor, &outpoint, &2_000_000_000_i128);
+    let health = s.client.get_health_ratio_bp(&outpoint);
     assert_eq!(health, 15_000);
 }
 
 #[test]
 fn borrow_succeeds_with_a_two_decimal_oracle() {
     let s = setup();
-    let txid = s.client.deposit(
+    let outpoint = s.client.deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
         &fake_proof(&s.env),
@@ -1659,8 +1866,8 @@ fn borrow_succeeds_with_a_two_decimal_oracle() {
     // oracle-decimals test in this file, via the multiply branch this
     // time (decimals=2 < USDC_DECIMALS=7) - proves that branch is correct
     // too, not just the divide branch every other mock exercises.
-    s.client.borrow(&s.depositor, &txid, &2_000_000_000_i128);
-    let health = s.client.get_health_ratio_bp(&txid);
+    s.client.borrow(&s.depositor, &outpoint, &2_000_000_000_i128);
+    let health = s.client.get_health_ratio_bp(&outpoint);
     assert_eq!(health, 15_000);
 }
 
@@ -1669,14 +1876,14 @@ fn borrow_succeeds_with_a_two_decimal_oracle() {
 #[test]
 fn partial_repay_reduces_debt() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
 
     // Give depositor USDC to repay.
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &1_000_000_000_i128);
-    s.client.repay(&s.depositor, &txid, &400_000_000_i128);
+    s.client.repay(&s.depositor, &outpoint, &400_000_000_i128);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, 600_000_000);
     assert_eq!(pos.status, PositionStatus::Active);
 }
@@ -1684,13 +1891,13 @@ fn partial_repay_reduces_debt() {
 #[test]
 fn full_repay_closes_position() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
-    s.client.repay(&s.depositor, &txid, &debt);
+    s.client.repay(&s.depositor, &outpoint, &debt);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Closed);
     assert_eq!(pos.usdc_debt, 0);
 }
@@ -1699,34 +1906,34 @@ fn full_repay_closes_position() {
 #[should_panic]
 fn repay_more_than_debt_panics() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &(debt + 1));
-    s.client.repay(&s.depositor, &txid, &(debt + 1));
+    s.client.repay(&s.depositor, &outpoint, &(debt + 1));
 }
 
 #[test]
 fn zero_repay_by_another_account_does_not_close_an_undrawn_position() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     let other = Address::generate(&s.env);
-    let r = s.client.try_repay(&other, &txid, &0_i128);
+    let r = s.client.try_repay(&other, &outpoint, &0_i128);
     assert_eq!(r, Err(Ok(WritzLendError::NotPositionOwner)));
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Active);
     // The depositor can still borrow against it.
     s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_i128);
-    assert_eq!(s.client.get_position(&txid).unwrap().usdc_debt, 1_000_000);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_i128);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, 1_000_000);
 }
 
 #[test]
 fn zero_repay_by_the_depositor_closes_an_undrawn_position() {
     let s = setup();
-    let txid = do_deposit(&s);
-    s.client.repay(&s.depositor, &txid, &0_i128);
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let outpoint = do_deposit(&s);
+    s.client.repay(&s.depositor, &outpoint, &0_i128);
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Closed);
     assert_eq!(pos.usdc_debt, 0);
 }
@@ -1734,14 +1941,14 @@ fn zero_repay_by_the_depositor_closes_an_undrawn_position() {
 #[test]
 fn negative_repay_is_rejected() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
-    let before: Position = s.client.get_position(&txid).unwrap();
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
+    let before: Position = s.client.get_position(&outpoint).unwrap();
     for repayer in [s.depositor.clone(), Address::generate(&s.env)] {
-        let r = s.client.try_repay(&repayer, &txid, &-500_000_000_i128);
+        let r = s.client.try_repay(&repayer, &outpoint, &-500_000_000_i128);
         assert_eq!(r, Err(Ok(WritzLendError::InvalidRepayAmount)));
     }
-    let after: Position = s.client.get_position(&txid).unwrap();
+    let after: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(after.usdc_debt, before.usdc_debt);
     assert_eq!(after.status, PositionStatus::Active);
     assert_eq!(s.client.get_protocol_state().total_borrowed, 1_000_000_000);
@@ -1750,22 +1957,22 @@ fn negative_repay_is_rejected() {
 #[test]
 fn negative_repay_on_an_undrawn_position_is_rejected() {
     let s = setup();
-    let txid = do_deposit(&s);
-    let r = s.client.try_repay(&s.depositor, &txid, &-1_i128);
+    let outpoint = do_deposit(&s);
+    let r = s.client.try_repay(&s.depositor, &outpoint, &-1_i128);
     assert_eq!(r, Err(Ok(WritzLendError::InvalidRepayAmount)));
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Active);
 }
 
 #[test]
 fn zero_repay_on_an_indebted_position_is_rejected() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
     for repayer in [s.depositor.clone(), Address::generate(&s.env)] {
-        let r = s.client.try_repay(&repayer, &txid, &0_i128);
+        let r = s.client.try_repay(&repayer, &outpoint, &0_i128);
         assert_eq!(r, Err(Ok(WritzLendError::InvalidRepayAmount)));
     }
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Active);
     assert_eq!(pos.usdc_debt, 1_000_000_000);
 }
@@ -1773,19 +1980,19 @@ fn zero_repay_on_an_indebted_position_is_rejected() {
 #[test]
 fn another_account_can_repay_a_positions_debt() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
     let payer = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&payer, &debt);
 
-    s.client.repay(&payer, &txid, &400_000_000_i128);
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    s.client.repay(&payer, &outpoint, &400_000_000_i128);
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, 600_000_000);
     assert_eq!(pos.status, PositionStatus::Active);
 
-    s.client.repay(&payer, &txid, &600_000_000_i128);
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    s.client.repay(&payer, &outpoint, &600_000_000_i128);
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.usdc_debt, 0);
     assert_eq!(pos.status, PositionStatus::Closed);
     assert_eq!(TokenClient::new(&s.env, &s.usdc).balance(&payer), 0);
@@ -1801,9 +2008,9 @@ fn interest_accrues_over_time() {
     // Borrow $199 (1_990_000_000 stroops) - just under the limit.
     // Supply = borrow / 0.75 ≈ 2_654_000_000 to put utilization near optimal (75%).
     let supply = 2_654_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
 
     // Advance 1 year of ledgers - at ~75% utilization, rate = 800 bp (8% APR).
     // Expected interest ≈ 1_990_000_000 × 8% = 159_200_000 stroops.
@@ -1811,9 +2018,9 @@ fn interest_accrues_over_time() {
 
     // Trigger accrual via a minimal partial repay.
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &1_i128);
-    s.client.repay(&s.depositor, &txid, &1_i128);
+    s.client.repay(&s.depositor, &outpoint, &1_i128);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert!(pos.usdc_debt > borrow, "interest should have accrued after 1 year");
     // The protocol keeps PROTOCOL_FEE_BP (15%) of accrued interest as reserve.
     // pos.usdc_debt is after the 1-stroop repay, so add it back for the accrued interest.
@@ -1835,9 +2042,9 @@ fn liquidation_of_undercollateralized_position() {
     // At 800 bp (8% APR), interest > 510_000_000 needed → ~20.2M ledgers.
     // Use 25_000_000 for comfortable margin.
     let supply = 2_654_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
 
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
 
@@ -1845,10 +2052,10 @@ fn liquidation_of_undercollateralized_position() {
     let token = TokenClient::new(&s.env, &s.usdc);
     let reserve_before = s.client.get_protocol_state().reserve_usdc;
     let keeper_before = token.balance(&s.keeper);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
-    s.client.liquidate(&s.keeper, &txid);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
+    s.client.liquidate(&s.keeper, &outpoint);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
     assert_eq!(pos.usdc_debt, 0);
     assert_eq!(s.client.get_protocol_state().total_borrowed, 0);
@@ -1870,11 +2077,11 @@ fn liquidation_after_interest_accrual() {
     // borrow = 1_999_000_000 (~$199.9 USDC, just under $200 max)
     // supply = borrow / 0.75 = 2_665_333_333 ≈ 2_666_000_000
     let supply = 10_000_000_000_i128; // $1000 USDC (low utilization, OK for test)
-    let txid = setup_with_supply_and_deposit(&s, supply);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
 
     // Borrow just under max (2_000_000_000 stroops = $200).
     let borrow = 1_999_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
 
     // Advance many ledgers so debt grows above the liquidation threshold.
     // collateral = 3_000_000_000 stroops ($300)
@@ -1891,9 +2098,9 @@ fn liquidation_after_interest_accrual() {
     // Ensure keeper has enough USDC.
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
 
-    s.client.liquidate(&s.keeper, &txid);
+    s.client.liquidate(&s.keeper, &outpoint);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
     assert_eq!(pos.usdc_debt, 0);
     assert_eq!(s.client.get_protocol_state().total_borrowed, 0);
@@ -1903,19 +2110,19 @@ fn liquidation_after_interest_accrual() {
 #[should_panic]
 fn liquidation_of_healthy_position_panics() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &500_000_000_i128); // $50 on $300 collateral = 600% health
-    s.client.liquidate(&s.keeper, &txid);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &500_000_000_i128); // $50 on $300 collateral = 600% health
+    s.client.liquidate(&s.keeper, &outpoint);
 }
 
 #[test]
 #[should_panic]
 fn liquidation_by_non_keeper_panics() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &500_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &500_000_000_i128);
     let rando = Address::generate(&s.env);
-    s.client.liquidate(&rando, &txid);
+    s.client.liquidate(&rando, &outpoint);
 }
 
 // ── keeper stale-window fallback ─────────────────────────────────────────────────
@@ -1925,32 +2132,32 @@ fn liquidation_by_non_keeper_panics() {
 /// the caller control the ledger timestamp independently of the sequence
 /// number (interest accrual runs off sequence number; the stale-keeper
 /// check runs off timestamp - the two clocks are orthogonal).
-fn setup_undercollateralized_at(s: &Setup, timestamp: u64) -> BytesN<32> {
+fn setup_undercollateralized_at(s: &Setup, timestamp: u64) -> Outpoint {
     s.env.ledger().set_timestamp(timestamp);
     let supply = 2_654_000_000_i128;
-    let txid = setup_with_supply_and_deposit(s, supply);
+    let outpoint = setup_with_supply_and_deposit(s, supply);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
-    txid
+    outpoint
 }
 
 #[test]
 #[should_panic]
 fn liquidate_by_non_keeper_fails_before_stale_window() {
     let s = setup();
-    let txid = setup_undercollateralized_at(&s, 1_000_000);
+    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
     // Timestamp unchanged since the position's first protocol-state access
     // above - well within the default 24h (86_400s) stale window.
     let rando = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &txid);
+    s.client.liquidate(&rando, &outpoint);
 }
 
 #[test]
 fn liquidate_by_non_keeper_succeeds_after_stale_window() {
     let s = setup();
-    let txid = setup_undercollateralized_at(&s, 1_000_000);
+    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
 
     // Advance well past the 24h default stale window with no keeper
     // heartbeat - liquidation now opens to any caller.
@@ -1958,16 +2165,16 @@ fn liquidate_by_non_keeper_succeeds_after_stale_window() {
 
     let rando = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &txid);
+    s.client.liquidate(&rando, &outpoint);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
 }
 
 #[test]
 fn keeper_heartbeat_resets_stale_window() {
     let s = setup();
-    let txid = setup_undercollateralized_at(&s, 1_000_000);
+    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
 
     // Keeper checks in partway through the window...
     s.env.ledger().set_timestamp(1_000_000 + 80_000);
@@ -1978,19 +2185,19 @@ fn keeper_heartbeat_resets_stale_window() {
     s.env.ledger().set_timestamp(1_000_000 + 86_400 + 1);
     let rando = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    let result = s.client.try_liquidate(&rando, &txid);
+    let result = s.client.try_liquidate(&rando, &outpoint);
     assert!(result.is_err(), "non-keeper must still be unauthorized after a fresh heartbeat");
 }
 
 #[test]
 fn liquidate_by_designated_keeper_refreshes_heartbeat() {
     let s = setup();
-    let txid = setup_undercollateralized_at(&s, 1_000_000);
+    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
 
     // Some time later, still well within the stale window.
     s.env.ledger().set_timestamp(1_050_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    s.client.liquidate(&s.keeper, &txid);
+    s.client.liquidate(&s.keeper, &outpoint);
 
     let state = s.client.get_protocol_state();
     assert_eq!(
@@ -2039,14 +2246,14 @@ fn set_keeper_stale_window_by_admin_changes_fallback_timing() {
     let s = setup();
     s.client.set_keeper_stale_window(&s.admin, &3_600); // 1h instead of 24h
 
-    let txid = setup_undercollateralized_at(&s, 1_000_000);
+    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
     s.env.ledger().set_timestamp(1_000_000 + 3_600 + 1);
 
     let rando = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &txid);
+    s.client.liquidate(&rando, &outpoint);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
 }
 
@@ -2063,8 +2270,8 @@ fn borrow_rate_at_optimal_utilization_is_slope1() {
     let s = setup();
     // Supply 100_000, borrow 75_000 → U = 75% → rate = 800 bp
     s.client.supply_usdc(&s.supplier, &100_000_i128);
-    let txid = do_deposit(&s);
-    s.client.borrow(&s.depositor, &txid, &75_000_i128);
+    let outpoint = do_deposit(&s);
+    s.client.borrow(&s.depositor, &outpoint, &75_000_i128);
     assert_eq!(s.client.get_borrow_rate_bp(), 800);
 }
 
@@ -2081,8 +2288,8 @@ fn supply_rate_at_optimal_utilization_is_510bp() {
     // (borrow=800bp, U=75%, fee=15%): supply = 800 × 0.75 × 0.85 = 510 bp,
     // matching rates::supply_rate_at_optimal_approximately_510_bp.
     s.client.supply_usdc(&s.supplier, &100_000_i128);
-    let txid = do_deposit(&s);
-    s.client.borrow(&s.depositor, &txid, &75_000_i128);
+    let outpoint = do_deposit(&s);
+    s.client.borrow(&s.depositor, &outpoint, &75_000_i128);
     assert_eq!(s.client.get_supply_rate_bp(), 510);
 }
 
@@ -2091,20 +2298,20 @@ fn supply_rate_at_optimal_utilization_is_510bp() {
 #[test]
 fn full_deposit_borrow_repay_cycle() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
 
     let borrow_amount = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow_amount);
+    s.client.borrow(&s.depositor, &outpoint, &borrow_amount);
 
     // Advance a few ledgers to accrue a small amount of interest.
     s.env.ledger().set_sequence_number(2_000);
 
     // Repay the exact original debt (interest may round to zero at this scale).
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &borrow_amount);
-    s.client.repay(&s.depositor, &txid, &borrow_amount);
+    s.client.repay(&s.depositor, &outpoint, &borrow_amount);
 
     // Position closed (no interest accrued at low utilization / short time).
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     // Debt may be 0 (closed) or tiny interest was accrued (still active with small remaining debt).
     // Either way the debt should be < original borrow.
     assert!(pos.usdc_debt < borrow_amount);
@@ -2115,13 +2322,13 @@ fn full_deposit_borrow_repay_cycle() {
 #[test]
 fn borrow_past_exposure_cap_fails() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.client.set_max_total_borrowed(&s.admin, &400_000_000_i128);
     assert_eq!(
-        s.client.try_borrow(&s.depositor, &txid, &500_000_000_i128),
+        s.client.try_borrow(&s.depositor, &outpoint, &500_000_000_i128),
         Err(Ok(WritzLendError::ExposureCapExceeded)),
     );
-    s.client.borrow(&s.depositor, &txid, &400_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &400_000_000_i128);
 }
 
 #[test]
@@ -2170,12 +2377,12 @@ fn sign_deposit(s: &Setup) -> BytesN<65> {
     sign_with(&s.env, &user_signing_key(), &s.client.address, &s.depositor, &mock_txid(&s.env))
 }
 
-fn try_deposit_signed(s: &Setup, key_sig: &BytesN<65>) -> Result<BytesN<32>, WritzLendError> {
+fn try_deposit_signed(s: &Setup, key_sig: &BytesN<65>) -> Result<Outpoint, WritzLendError> {
     match s.client.try_deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32,
         &s.raw_tx, &s.spk, &TEST_TIMELOCK, &fake_user_pubkey(&s.env), key_sig,
     ) {
-        Ok(Ok(txid)) => Ok(txid),
+        Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected deposit result: {:?}", other),
     }
@@ -2236,9 +2443,9 @@ fn a_signature_with_an_uncompressed_key_header_is_rejected() {
 /// crashed rate. Returns the interest charged.
 fn interest_after_year(flash_supply: i128) -> i128 {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
     s.env.ledger().set_sequence_number(1_000 + 6_311_520);
 
     let usdc = StellarAssetClient::new(&s.env, &s.usdc);
@@ -2247,13 +2454,13 @@ fn interest_after_year(flash_supply: i128) -> i128 {
         s.client.supply_usdc(&s.depositor, &flash_supply);
     }
     usdc.mint(&s.depositor, &1_i128);
-    s.client.repay(&s.depositor, &txid, &1_i128);
+    s.client.repay(&s.depositor, &outpoint, &1_i128);
     if flash_supply > 0 {
         // Rounding favours the pool, so the supply is worth up to 1 stroop less.
         let value = s.client.get_supply_balance(&s.depositor);
         s.client.withdraw_supply(&s.depositor, &value);
     }
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     pos.usdc_debt + 1 - borrow
 }
 
@@ -2269,9 +2476,9 @@ fn a_flash_supply_before_repaying_does_not_erase_past_interest() {
 #[test]
 fn a_rate_change_only_reprices_the_time_after_it() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
     let rate_before = s.client.get_borrow_rate_bp();
 
     // Half a year at ~75% utilization (~8% APR)...
@@ -2283,9 +2490,9 @@ fn a_rate_change_only_reprices_the_time_after_it() {
     // ...then half a year at the lower rate.
     s.env.ledger().set_sequence_number(1_000 + 6_311_520);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &1_i128);
-    s.client.repay(&s.depositor, &txid, &1_i128);
+    s.client.repay(&s.depositor, &outpoint, &1_i128);
 
-    let pos: Position = s.client.get_position(&txid).unwrap();
+    let pos: Position = s.client.get_position(&outpoint).unwrap();
     let interest = pos.usdc_debt + 1 - borrow;
     let first_half = borrow * rate_before / 10_000 / 2;
     // Second half grows the already-accrued debt at the lower rate.
@@ -2299,20 +2506,20 @@ fn a_rate_change_only_reprices_the_time_after_it() {
 const YEAR: u32 = 6_311_520;
 
 /// Supplies 265.4 USDC, borrows 199 (75% utilization), lets a year pass, then
-/// repays everything. Returns the setup, the txid and the interest paid.
+/// repays everything. Returns the setup, the outpoint and the interest paid.
 fn lender_year_fully_repaid() -> (Setup, i128) {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
     s.env.ledger().set_sequence_number(1_000 + YEAR);
 
     let usdc = StellarAssetClient::new(&s.env, &s.usdc);
     usdc.mint(&s.depositor, &1_i128);
-    s.client.repay(&s.depositor, &txid, &1_i128);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &outpoint, &1_i128);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
     usdc.mint(&s.depositor, &debt);
-    s.client.repay(&s.depositor, &txid, &debt);
+    s.client.repay(&s.depositor, &outpoint, &debt);
     (s, debt + 1 - borrow)
 }
 
@@ -2349,8 +2556,8 @@ fn lender_withdraws_more_than_they_supplied() {
 #[test]
 fn a_supply_in_the_ledger_of_an_accrual_earns_nothing_from_the_past() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + YEAR);
 
     let late = s.depositor.clone();
@@ -2385,8 +2592,8 @@ fn withdrawing_more_than_the_value_is_rejected() {
 #[test]
 fn lenders_cannot_withdraw_what_is_lent_out() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 1_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &600_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 1_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &600_000_000_i128);
     assert_eq!(
         s.client.try_withdraw_supply(&s.supplier, &500_000_000_i128),
         Err(Ok(WritzLendError::InsufficientLiquidity)),
@@ -2399,11 +2606,11 @@ fn utilization_counts_accrued_supply_not_principal_only() {
     // After a year of interest the lenders' assets exceed the principal, so
     // utilization (and the rate) must be lower than on principal alone.
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + YEAR);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &1_i128);
-    s.client.repay(&s.depositor, &txid, &1_i128);
+    s.client.repay(&s.depositor, &outpoint, &1_i128);
 
     let p = s.client.get_protocol_state();
     let assets = crate::rates::total_supply_assets(&p, p.supply_index);
@@ -2426,8 +2633,8 @@ fn assert_solvent(s: &Setup) {
 #[test]
 fn two_lenders_share_interest_in_proportion_to_when_they_joined() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_000_000_000_i128); // lender A, from the start
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_000_000_000_i128); // lender A, from the start
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + YEAR / 2);
 
     let b = s.depositor.clone(); // lender B joins half a year in with the same amount
@@ -2437,7 +2644,7 @@ fn two_lenders_share_interest_in_proportion_to_when_they_joined() {
 
     // Touch the pool so the index is current, then compare.
     StellarAssetClient::new(&s.env, &s.usdc).mint(&b, &1_i128);
-    s.client.repay(&b, &txid, &1_i128);
+    s.client.repay(&b, &outpoint, &1_i128);
 
     let a_gain = s.client.get_supply_balance(&s.supplier) - 2_000_000_000;
     let b_gain = s.client.get_supply_balance(&b) - 2_000_000_000;
@@ -2465,11 +2672,11 @@ fn partial_withdrawals_round_in_the_pools_favour_and_stay_solvent() {
 #[test]
 fn solvency_holds_across_a_mixed_sequence() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 5_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 5_000_000_000_i128);
     let usdc = StellarAssetClient::new(&s.env, &s.usdc);
     let b = s.depositor.clone();
     usdc.mint(&b, &10_000_000_000_i128);
-    s.client.borrow(&b, &txid, &1_000_000_000_i128);
+    s.client.borrow(&b, &outpoint, &1_000_000_000_i128);
     assert_solvent(&s);
 
     let mut seq = 1_000_u32;
@@ -2478,12 +2685,12 @@ fn solvency_holds_across_a_mixed_sequence() {
         s.env.ledger().set_sequence_number(seq);
         match step % 4 {
             0 => s.client.supply_usdc(&b, &(123_456_789 + step as i128)),
-            1 => s.client.repay(&b, &txid, &(10_000_001 + step as i128)),
+            1 => s.client.repay(&b, &outpoint, &(10_000_001 + step as i128)),
             2 => {
                 let v = s.client.get_supply_balance(&s.supplier);
                 s.client.withdraw_supply(&s.supplier, &(v / 5));
             }
-            _ => s.client.borrow(&b, &txid, &(5_000_000 + step as i128)),
+            _ => s.client.borrow(&b, &outpoint, &(5_000_000 + step as i128)),
         }
         assert_solvent(&s);
     }
@@ -2493,12 +2700,12 @@ fn solvency_holds_across_a_mixed_sequence() {
 fn liquidation_keeps_the_pool_solvent_and_the_lender_gains() {
     let s = setup();
     let supply = 10_000_000_000_i128;
-    let txid = setup_with_supply_and_deposit(&s, supply);
-    s.client.borrow(&s.depositor, &txid, &1_999_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, supply);
+    s.client.borrow(&s.depositor, &outpoint, &1_999_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 80_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
 
-    s.client.liquidate(&s.keeper, &txid);
+    s.client.liquidate(&s.keeper, &outpoint);
 
     assert_solvent(&s);
     assert!(s.client.get_supply_balance(&s.supplier) > supply);
@@ -2535,8 +2742,8 @@ fn ttl_of(s: &Setup, key: &crate::storage::DataKey) -> u32 {
     s.env.as_contract(&s.client.address, || s.env.storage().persistent().get_ttl(key))
 }
 
-fn position_ttl(s: &Setup, txid: &BytesN<32>) -> u32 {
-    ttl_of(s, &crate::storage::DataKey::Position(txid.clone()))
+fn position_ttl(s: &Setup, outpoint: &Outpoint) -> u32 {
+    ttl_of(s, &crate::storage::DataKey::Position(outpoint.clone()))
 }
 
 /// Advances past the end of `key`'s TTL, so the entry is archived.
@@ -2571,56 +2778,56 @@ fn constructor_accepts_the_entry_ttl_bounds() {
 #[test]
 fn mainnet_window_keeps_a_new_position_for_180_days() {
     let s = setup();
-    let txid = do_deposit(&s);
-    assert_eq!(position_ttl(&s, &txid), crate::MAX_ENTRY_TTL_LEDGERS);
+    let outpoint = do_deposit(&s);
+    assert_eq!(position_ttl(&s, &outpoint), crate::MAX_ENTRY_TTL_LEDGERS);
 }
 
 #[test]
 fn testnet_window_creates_a_position_at_the_network_minimum() {
     let s = setup_testnet_ttl();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     // A new entry lives for the network minimum; the 7-day window adds
     // nothing on top, so the deposit pays no rent beyond it.
-    assert!(position_ttl(&s, &txid) <= TESTNET_ENTRY_TTL);
-    assert!(position_ttl(&s, &txid) >= TESTNET_MIN_PERSISTENT_TTL - 1);
+    assert!(position_ttl(&s, &outpoint) <= TESTNET_ENTRY_TTL);
+    assert!(position_ttl(&s, &outpoint) >= TESTNET_MIN_PERSISTENT_TTL - 1);
 }
 
 #[test]
 fn refresh_position_ttl_extends_to_the_full_window() {
     let s = setup_testnet_ttl();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     advance(&s, 50_000);
-    assert!(position_ttl(&s, &txid) < TESTNET_ENTRY_TTL);
+    assert!(position_ttl(&s, &outpoint) < TESTNET_ENTRY_TTL);
     // A threshold of 0 never extends: this would stay where it is.
-    assert!(s.client.refresh_position_ttl(&txid));
-    assert_eq!(position_ttl(&s, &txid), TESTNET_ENTRY_TTL);
+    assert!(s.client.refresh_position_ttl(&outpoint));
+    assert_eq!(position_ttl(&s, &outpoint), TESTNET_ENTRY_TTL);
 }
 
 #[test]
 fn refresh_position_ttl_extends_on_mainnet_too() {
     let s = setup();
-    let txid = do_deposit(&s);
+    let outpoint = do_deposit(&s);
     advance(&s, 1_000_000);
-    assert_eq!(position_ttl(&s, &txid), crate::MAX_ENTRY_TTL_LEDGERS - 1_000_000);
-    assert!(s.client.refresh_position_ttl(&txid));
-    assert_eq!(position_ttl(&s, &txid), crate::MAX_ENTRY_TTL_LEDGERS);
+    assert_eq!(position_ttl(&s, &outpoint), crate::MAX_ENTRY_TTL_LEDGERS - 1_000_000);
+    assert!(s.client.refresh_position_ttl(&outpoint));
+    assert_eq!(position_ttl(&s, &outpoint), crate::MAX_ENTRY_TTL_LEDGERS);
 }
 
 #[test]
 fn refresh_supply_balance_and_release_psbt_ttl_extend_to_the_full_window() {
     let s = setup_testnet_ttl();
     s.client.supply_usdc(&s.supplier, &1_000_i128);
-    let txid = closed_position(&s);
-    s.client.publish_release_psbt(&s.relayer, &txid, &Bytes::from_slice(&s.env, &[0xaa; 260]));
+    let outpoint = closed_position(&s);
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &Bytes::from_slice(&s.env, &[0xaa; 260]));
     advance(&s, 50_000);
 
     let bal_key = crate::storage::DataKey::SupplyBalance(s.supplier.clone());
-    let psbt_key = crate::storage::DataKey::ReleasePsbt(txid.clone());
+    let psbt_key = crate::storage::DataKey::ReleasePsbt(outpoint.clone());
     assert!(ttl_of(&s, &bal_key) < TESTNET_ENTRY_TTL);
     assert!(ttl_of(&s, &psbt_key) < TESTNET_ENTRY_TTL);
 
     assert!(s.client.refresh_supply_balance_ttl(&s.supplier));
-    assert!(s.client.refresh_release_psbt_ttl(&txid));
+    assert!(s.client.refresh_release_psbt_ttl(&outpoint));
     assert_eq!(ttl_of(&s, &bal_key), TESTNET_ENTRY_TTL);
     assert_eq!(ttl_of(&s, &psbt_key), TESTNET_ENTRY_TTL);
 }
@@ -2641,32 +2848,32 @@ fn refresh_protocol_ttl_extends_config_and_protocol() {
 #[test]
 fn borrowing_tops_up_a_position_near_the_end_of_its_window() {
     let s = setup_testnet_ttl();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
 
     // Early in the window a borrow pays no rent: the TTL is left alone.
     advance(&s, 10_000);
-    let before = position_ttl(&s, &txid);
-    s.client.borrow(&s.depositor, &txid, &100_000_000_i128);
-    assert_eq!(position_ttl(&s, &txid), before);
+    let before = position_ttl(&s, &outpoint);
+    s.client.borrow(&s.depositor, &outpoint, &100_000_000_i128);
+    assert_eq!(position_ttl(&s, &outpoint), before);
 
     // Inside the last third, the next touch extends it back to the window.
     advance(&s, TESTNET_MIN_PERSISTENT_TTL - 10_000 - TESTNET_ENTRY_TTL / 3 + 100);
-    assert!(position_ttl(&s, &txid) < TESTNET_ENTRY_TTL / 3);
-    s.client.borrow(&s.depositor, &txid, &100_000_000_i128);
-    assert_eq!(position_ttl(&s, &txid), TESTNET_ENTRY_TTL);
+    assert!(position_ttl(&s, &outpoint) < TESTNET_ENTRY_TTL / 3);
+    s.client.borrow(&s.depositor, &outpoint, &100_000_000_i128);
+    assert_eq!(position_ttl(&s, &outpoint), TESTNET_ENTRY_TTL);
 }
 
 #[test]
 fn an_archived_position_is_restored_never_read_as_absent() {
     let s = setup_testnet_ttl();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     let debt = 1_000_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &debt);
+    s.client.borrow(&s.depositor, &outpoint, &debt);
 
     // Past the window: the position is archived.
-    archive(&s, &crate::storage::DataKey::Position(txid.clone()));
+    archive(&s, &crate::storage::DataKey::Position(outpoint.clone()));
 
-    // The duplicate guard holds: the same txid cannot open a second position.
+    // The duplicate guard holds: the same output cannot open a second position.
     let again = s.client.try_deposit(
         &s.depositor,
         &fake_block_hash(&s.env),
@@ -2681,26 +2888,26 @@ fn an_archived_position_is_restored_never_read_as_absent() {
     assert_eq!(again, Err(Ok(WritzLendError::PositionAlreadyExists)));
 
     // The loan comes back as it was, debt included, and can be repaid.
-    let pos = s.client.get_position(&txid).unwrap();
+    let pos = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Active);
     assert!(pos.usdc_debt >= debt);
-    archive(&s, &crate::storage::DataKey::Position(txid.clone()));
+    archive(&s, &crate::storage::DataKey::Position(outpoint.clone()));
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &debt);
-    s.client.repay(&s.depositor, &txid, &(debt / 2));
-    assert!(s.client.get_position(&txid).unwrap().usdc_debt > 0);
+    s.client.repay(&s.depositor, &outpoint, &(debt / 2));
+    assert!(s.client.get_position(&outpoint).unwrap().usdc_debt > 0);
 }
 
 #[test]
 fn an_archived_release_psbt_stays_readable_until_the_release() {
     let s = setup_testnet_ttl();
-    let txid = closed_position(&s);
-    archive(&s, &crate::storage::DataKey::Position(txid.clone()));
+    let outpoint = closed_position(&s);
+    archive(&s, &crate::storage::DataKey::Position(outpoint.clone()));
     // The position was archived; the relayer can still publish against it.
     let psbt = Bytes::from_slice(&s.env, &[0x70; 260]);
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
     // Past the PSBT's own window it is archived, and comes back unchanged.
-    archive(&s, &crate::storage::DataKey::ReleasePsbt(txid.clone()));
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    archive(&s, &crate::storage::DataKey::ReleasePsbt(outpoint.clone()));
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 }
 
 #[test]
@@ -2725,13 +2932,13 @@ fn testnet_40_day_window_extends_a_new_position_to_40_days() {
         li.min_persistent_entry_ttl = TESTNET_MIN_PERSISTENT_TTL;
         li.max_entry_ttl = TESTNET_MAX_ENTRY_TTL;
     });
-    let txid = do_deposit(&s);
-    assert_eq!(position_ttl(&s, &txid), 691_200);
+    let outpoint = do_deposit(&s);
+    assert_eq!(position_ttl(&s, &outpoint), 691_200);
     // A touch in the first two thirds pays nothing; refresh tops it up.
     advance(&s, 100_000);
-    assert_eq!(position_ttl(&s, &txid), 591_200);
-    assert!(s.client.refresh_position_ttl(&txid));
-    assert_eq!(position_ttl(&s, &txid), 691_200);
+    assert_eq!(position_ttl(&s, &outpoint), 591_200);
+    assert!(s.client.refresh_position_ttl(&outpoint));
+    assert_eq!(position_ttl(&s, &outpoint), 691_200);
 }
 
 #[test]
@@ -2769,8 +2976,8 @@ fn set_entry_ttl_applies_to_the_next_entry_written() {
     let bal_key = crate::storage::DataKey::SupplyBalance(s.supplier.clone());
     assert_eq!(ttl_of(&s, &bal_key), MAINNET_ENTRY_TTL);
     // The next one created gets the new window.
-    let txid = do_deposit(&s);
-    assert_eq!(position_ttl(&s, &txid), window);
+    let outpoint = do_deposit(&s);
+    assert_eq!(position_ttl(&s, &outpoint), window);
 }
 
 // ── Time ordering against the Bitcoin timelock ───────────────────────────────
@@ -2779,16 +2986,16 @@ fn spv_mock(s: &Setup) -> MockSpvClient<'_> {
     MockSpvClient::new(&s.env, &s.spv)
 }
 
-fn try_borrow(s: &Setup, txid: &BytesN<32>, amount: i128) -> Result<(), WritzLendError> {
-    match s.client.try_borrow(&s.depositor, txid, &amount) {
+fn try_borrow(s: &Setup, outpoint: &Outpoint, amount: i128) -> Result<(), WritzLendError> {
+    match s.client.try_borrow(&s.depositor, outpoint, &amount) {
         Ok(Ok(())) => Ok(()),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected borrow result: {:?}", other),
     }
 }
 
-fn try_liquidate(s: &Setup, txid: &BytesN<32>) -> Result<(), WritzLendError> {
-    match s.client.try_liquidate(&s.keeper, txid) {
+fn try_liquidate(s: &Setup, outpoint: &Outpoint) -> Result<(), WritzLendError> {
+    match s.client.try_liquidate(&s.keeper, outpoint) {
         Ok(Ok(())) => Ok(()),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected liquidate result: {:?}", other),
@@ -2798,12 +3005,12 @@ fn try_liquidate(s: &Setup, txid: &BytesN<32>) -> Result<(), WritzLendError> {
 /// A position borrowed near the limit and left to accrue until it is below
 /// the 120% liquidation threshold (same numbers as
 /// `liquidation_of_undercollateralized_position`).
-fn undercollateralized_position(s: &Setup) -> BytesN<32> {
-    let txid = setup_with_supply_and_deposit(s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+fn undercollateralized_position(s: &Setup) -> Outpoint {
+    let outpoint = setup_with_supply_and_deposit(s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    txid
+    outpoint
 }
 
 #[test]
@@ -2818,32 +3025,32 @@ fn timelock_rule_defaults() {
 #[test]
 fn borrow_with_exactly_the_margin_succeeds() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_320));
-    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
 }
 
 /// H 4,319 blocks above the tip is one block short.
 #[test]
 fn borrow_one_block_inside_the_margin_fails() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_319));
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
-    assert_eq!(s.client.get_position(&txid).unwrap().usdc_debt, 0);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, 0);
 }
 
 /// A tip at or past H is refused, without underflow.
 #[test]
 fn borrow_with_the_tip_past_the_timelock_fails() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK + 10));
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
 }
@@ -2853,23 +3060,23 @@ fn borrow_with_the_tip_past_the_timelock_fails() {
 #[test]
 fn borrow_top_up_inside_the_margin_fails() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    assert_eq!(try_borrow(&s, &txid, 500_000_000), Ok(()));
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    assert_eq!(try_borrow(&s, &outpoint, 500_000_000), Ok(()));
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_319));
     assert_eq!(
-        try_borrow(&s, &txid, 500_000_000),
+        try_borrow(&s, &outpoint, 500_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
-    assert_eq!(s.client.get_position(&txid).unwrap().usdc_debt, 500_000_000);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, 500_000_000);
 }
 
 #[test]
 fn borrow_fails_closed_without_a_bitcoin_tip() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).clear_tip();
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::StaleBitcoinTip)
     );
 }
@@ -2879,15 +3086,15 @@ fn borrow_fails_closed_without_a_bitcoin_tip() {
 #[test]
 fn borrow_fails_closed_on_a_stale_bitcoin_tip() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.env.ledger().set_timestamp(1_800_000_000);
     spv_mock(&s).set_hdr_age(&(6 * 60 * 60 + 1));
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::StaleBitcoinTip)
     );
     spv_mock(&s).set_hdr_age(&(6 * 60 * 60));
-    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
 }
 
 /// A tip that last changed exactly `max_tip_age` of ledger time ago is
@@ -2896,31 +3103,31 @@ fn borrow_fails_closed_on_a_stale_bitcoin_tip() {
 #[test]
 fn borrow_fails_closed_when_the_tip_stops_changing() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.env.ledger().set_timestamp(1_800_000_000);
     spv_mock(&s).set_upd_age(&(6 * 60 * 60 + 1));
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::BitcoinTipNotUpdated)
     );
     spv_mock(&s).set_upd_age(&(6 * 60 * 60));
-    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
 }
 
 /// The ledger-time rule follows `set_max_tip_age`.
 #[test]
 fn tip_update_age_follows_max_tip_age() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.env.ledger().set_timestamp(1_800_000_000);
     s.client.set_max_tip_age(&s.admin, &3_600);
     spv_mock(&s).set_upd_age(&3_601);
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::BitcoinTipNotUpdated)
     );
     spv_mock(&s).set_upd_age(&3_600);
-    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
 }
 
 /// A tip stale by both clocks, or missing, never stops a borrower from
@@ -2928,25 +3135,25 @@ fn tip_update_age_follows_max_tip_age() {
 #[test]
 fn exits_succeed_on_a_stale_tip() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
     s.env.ledger().set_timestamp(1_800_000_000);
     spv_mock(&s).set_hdr_age(&(48 * 60 * 60));
     spv_mock(&s).set_upd_age(&(48 * 60 * 60));
     assert_eq!(
-        try_borrow(&s, &txid, 1),
+        try_borrow(&s, &outpoint, 1),
         Err(WritzLendError::StaleBitcoinTip)
     );
 
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
-    s.client.repay(&s.depositor, &txid, &debt);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &outpoint, &debt);
     assert_eq!(
-        s.client.get_position(&txid).unwrap().status,
+        s.client.get_position(&outpoint).unwrap().status,
         PositionStatus::Closed
     );
     let psbt = Bytes::from_slice(&s.env, b"release");
-    s.client.publish_release_psbt(&s.relayer, &txid, &psbt);
-    assert_eq!(s.client.get_release_psbt(&txid), Some(psbt));
+    s.client.publish_release_psbt(&s.relayer, &outpoint, &psbt);
+    assert_eq!(s.client.get_release_psbt(&outpoint), Some(psbt));
 
     spv_mock(&s).clear_tip();
     s.client.withdraw_supply(&s.supplier, &1_000_000_000_i128);
@@ -2957,20 +3164,20 @@ fn exits_succeed_on_a_stale_tip() {
 #[test]
 fn liquidation_ignores_the_tip_update_time() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     spv_mock(&s).set_upd_age(&(48 * 60 * 60));
-    assert_eq!(try_liquidate(&s, &txid), Ok(()));
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
 }
 
 /// Liquidation is accepted with exactly 288 blocks left before H.
 #[test]
 fn liquidation_at_the_cutoff_succeeds() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 288));
-    assert_eq!(try_liquidate(&s, &txid), Ok(()));
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
     assert_eq!(
-        s.client.get_position(&txid).unwrap().status,
+        s.client.get_position(&outpoint).unwrap().status,
         PositionStatus::Liquidated
     );
 }
@@ -2980,15 +3187,15 @@ fn liquidation_at_the_cutoff_succeeds() {
 #[test]
 fn liquidation_past_the_cutoff_fails() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     let keeper_before = TokenClient::new(&s.env, &s.usdc).balance(&s.keeper);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
     assert_eq!(
-        try_liquidate(&s, &txid),
+        try_liquidate(&s, &outpoint),
         Err(WritzLendError::LiquidationWindowClosed)
     );
     assert_eq!(
-        s.client.get_position(&txid).unwrap().status,
+        s.client.get_position(&outpoint).unwrap().status,
         PositionStatus::Active
     );
     assert_eq!(
@@ -3000,16 +3207,16 @@ fn liquidation_past_the_cutoff_fails() {
 #[test]
 fn liquidation_fails_closed_on_a_stale_or_missing_tip() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     s.env.ledger().set_timestamp(1_800_000_000);
     spv_mock(&s).set_hdr_age(&(6 * 60 * 60 + 1));
     assert_eq!(
-        try_liquidate(&s, &txid),
+        try_liquidate(&s, &outpoint),
         Err(WritzLendError::StaleBitcoinTip)
     );
     spv_mock(&s).clear_tip();
     assert_eq!(
-        try_liquidate(&s, &txid),
+        try_liquidate(&s, &outpoint),
         Err(WritzLendError::StaleBitcoinTip)
     );
 }
@@ -3018,13 +3225,13 @@ fn liquidation_fails_closed_on_a_stale_or_missing_tip() {
 #[test]
 fn repay_is_allowed_past_the_cutoff() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
     spv_mock(&s).set_tip(&TEST_TIMELOCK);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
-    s.client.repay(&s.depositor, &txid, &debt);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &outpoint, &debt);
     assert_eq!(
-        s.client.get_position(&txid).unwrap().status,
+        s.client.get_position(&outpoint).unwrap().status,
         PositionStatus::Closed
     );
 }
@@ -3049,14 +3256,14 @@ fn borrow_timelock_margin_can_be_raised_but_not_lowered() {
     assert_eq!(s.client.get_borrow_timelock_margin(), 5_000);
 
     // TEST_TIMELOCK is 5,323 blocks above the default tip.
-    let txid = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_999));
     assert_eq!(
-        try_borrow(&s, &txid, 1_000_000_000),
+        try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 5_000));
-    assert_eq!(try_borrow(&s, &txid, 1_000_000_000), Ok(()));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
 }
 
 #[test]
@@ -3276,9 +3483,9 @@ fn summing_scaled_amounts_from_events_rebuilds_every_stored_balance() {
     let s = setup();
     let other = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&other, &10_000_000_000_i128);
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
     let mut from_events = [s.client.get_supply_balance(&s.supplier), 0_i128];
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
 
     // Supplies and withdrawals at different indexes, each scaled differently.
     let steps: [(usize, bool, i128); 6] = [
@@ -3313,11 +3520,11 @@ fn summing_scaled_amounts_from_events_rebuilds_every_stored_balance() {
 // ── Views projected to the current ledger (#256) ──────────────────────────────
 
 /// 265.4 USDC supplied, 199 borrowed (75% utilization), at ledger 1,000.
-fn pool_with_debt() -> (Setup, BytesN<32>) {
+fn pool_with_debt() -> (Setup, Outpoint) {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
-    (s, txid)
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
+    (s, outpoint)
 }
 
 #[test]
@@ -3550,7 +3757,7 @@ fn projection(s: &Setup) -> Projection {
 struct Pool<'a> {
     s: &'a Setup,
     lenders: std::vec::Vec<LenderBook>,
-    positions: std::vec::Vec<BytesN<32>>,
+    positions: std::vec::Vec<Outpoint>,
     /// Indexes at the last look, for monotonicity and lender interest.
     supply_index: i128,
     borrow_index: i128,
@@ -3652,9 +3859,9 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
         // written off in the same ledger.
         pool.tip += rng.range(0, 3_000) as u32;
         spv_mock(s).set_tip(&pool.tip);
-        for txid in pool.positions.clone() {
+        for outpoint in pool.positions.clone() {
             let before = s.client.get_supply_index();
-            if s.client.try_write_off(&txid).is_ok() {
+            if s.client.try_write_off(&outpoint).is_ok() {
                 let event = last_pool_event(s);
                 assert_eq!(event_i128(&event, "supply_index_before"), before);
                 let from = pool.written_off.map_or(before, |(from, _)| from);
@@ -3695,19 +3902,19 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
             ok
         }
         3 => {
-            let txid = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
+            let outpoint = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
             let amount = rng.range(1, 250 * STROOPS_PER_USDC) as i128;
-            s.client.try_borrow(&s.depositor, &txid, &amount).is_ok()
+            s.client.try_borrow(&s.depositor, &outpoint, &amount).is_ok()
         }
         k @ (4 | 5) => {
-            let txid = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
-            let pos = s.client.get_position(&txid).unwrap();
+            let outpoint = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
+            let pos = s.client.get_position(&outpoint).unwrap();
             if pos.usdc_debt == 0 || pos.debt_index == 0 {
                 return false;
             }
             let debt = pos.usdc_debt * p.borrow_index / pos.debt_index;
             let amount = if k == 5 { debt } else { (debt * rng.range(1, 99) as i128 / 100).max(1) };
-            s.client.try_repay(&s.depositor, &txid, &amount).is_ok()
+            s.client.try_repay(&s.depositor, &outpoint, &amount).is_ok()
         }
         _ => {
             let seq = s.env.ledger().sequence();
@@ -3791,8 +3998,8 @@ fn lender_yield_invariants_hold_over_random_sequences() {
 // reaches H - 287 can no longer be collected: `write_off` takes it off the
 // books, the reserve absorbs the loss first and the lenders the rest.
 
-fn try_write_off(s: &Setup, txid: &BytesN<32>) -> Result<(), WritzLendError> {
-    match s.client.try_write_off(txid) {
+fn try_write_off(s: &Setup, outpoint: &Outpoint) -> Result<(), WritzLendError> {
+    match s.client.try_write_off(outpoint) {
         Ok(Ok(())) => Ok(()),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected write_off result: {:?}", other),
@@ -3807,7 +4014,7 @@ fn pool_cash(s: &Setup) -> i128 {
 /// or can still collect: cash plus every debt except that of `Active`
 /// positions the tip has put past the liquidation cutoff. Positive means the
 /// pool owes more than it can ever pay back.
-fn solvency_gap(s: &Setup, positions: &[BytesN<32>]) -> i128 {
+fn solvency_gap(s: &Setup, positions: &[Outpoint]) -> i128 {
     let totals = s.client.get_pool_totals();
     let tip = spv_mock(s).get_tip_status().unwrap().height;
     let uncollectable: i128 = positions
@@ -3822,12 +4029,12 @@ fn solvency_gap(s: &Setup, positions: &[BytesN<32>]) -> i128 {
 
 /// One lender, one loan of 199 USDC against 300 USDC of collateral, left
 /// unpaid for about four months, then the tip at H - 287.
-fn defaulted_position(s: &Setup, supply: i128) -> BytesN<32> {
-    let txid = setup_with_supply_and_deposit(s, supply);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+fn defaulted_position(s: &Setup, supply: i128) -> Outpoint {
+    let outpoint = setup_with_supply_and_deposit(s, supply);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 2_000_000);
     spv_mock(s).set_tip(&(TEST_TIMELOCK - 287));
-    txid
+    outpoint
 }
 
 /// The defect this closes: a loan left unpaid past the liquidation cutoff
@@ -3838,8 +4045,8 @@ fn defaulted_position(s: &Setup, supply: i128) -> BytesN<32> {
 #[test]
 fn a_defaulted_loan_stops_accruing_once_written_off() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    let positions = [txid.clone()];
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    let positions = [outpoint.clone()];
 
     // Before the write-off: the claims exceed the pool, and the gap grows.
     let gap = solvency_gap(&s, &positions);
@@ -3848,8 +4055,8 @@ fn a_defaulted_loan_stops_accruing_once_written_off() {
     let later = solvency_gap(&s, &positions);
     assert!(later > gap, "the gap does not grow: {gap} -> {later}");
 
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
-    let pos = s.client.get_position(&txid).unwrap();
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
+    let pos = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Defaulted);
     assert_eq!(pos.usdc_debt, 0);
     let after = s.client.get_pool_totals();
@@ -3873,13 +4080,13 @@ fn a_defaulted_loan_stops_accruing_once_written_off() {
 #[test]
 fn write_off_is_refused_while_a_liquidation_is_still_accepted() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 288));
     let before = s.client.get_protocol_state();
-    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::NotDefaulted));
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::NotDefaulted));
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Active);
     assert_eq!(s.client.get_protocol_state().total_borrowed, before.total_borrowed);
-    assert_eq!(try_liquidate(&s, &txid), Ok(()));
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
 }
 
 /// At H - 287 a liquidation is refused, and the write-off is accepted: no
@@ -3887,19 +4094,19 @@ fn write_off_is_refused_while_a_liquidation_is_still_accepted() {
 #[test]
 fn write_off_is_accepted_where_a_liquidation_is_refused() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
-    assert_eq!(try_liquidate(&s, &txid), Err(WritzLendError::LiquidationWindowClosed));
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Defaulted);
+    assert_eq!(try_liquidate(&s, &outpoint), Err(WritzLendError::LiquidationWindowClosed));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Defaulted);
 }
 
 #[test]
 fn write_off_is_accepted_after_the_timelock() {
     let s = setup();
-    let txid = undercollateralized_position(&s);
+    let outpoint = undercollateralized_position(&s);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK + 1_000));
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
 }
 
 /// A reserve that covers the loss absorbs all of it: lender balances do not move.
@@ -3944,16 +4151,16 @@ fn the_lenders_absorb_what_the_reserve_cannot() {
     let second = Address::generate(&s.env);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&second, &1_000_000_000_i128);
     s.client.supply_usdc(&second, &1_000_000_000_i128);
-    let txid = defaulted_position(&s, 1_654_000_000);
+    let outpoint = defaulted_position(&s, 1_654_000_000);
 
-    let loss = s.client.get_position(&txid).unwrap().usdc_debt;
+    let loss = s.client.get_position(&outpoint).unwrap().usdc_debt;
     let before = s.client.get_pool_totals();
     let a = s.client.get_supply_balance(&s.supplier);
     let b = s.client.get_supply_balance(&second);
     let index = s.client.get_supply_index();
     assert!(loss > before.reserve_usdc);
 
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     let event = last_pool_event(&s);
     let to_lenders = loss - before.reserve_usdc;
     assert_eq!(event_i128(&event, "debt"), loss);
@@ -3980,9 +4187,9 @@ fn the_lenders_absorb_what_the_reserve_cannot() {
 #[test]
 fn a_heavy_loss_impairs_the_pool() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_000_000_000);
+    let outpoint = defaulted_position(&s, 2_000_000_000);
     let before = s.client.get_supply_index();
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     // The index before the loss becomes the target of any cover.
     assert_eq!(event_i128(&last_pool_event(&s), "recovery_index"), before);
     let index = s.client.get_supply_index();
@@ -4052,67 +4259,67 @@ fn an_unabsorbed_loss_impairs_the_pool_until_it_is_covered() {
 #[test]
 fn write_off_works_while_paused() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
     s.client.set_paused(&s.admin, &true);
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
 }
 
 /// Nobody's signature is asked for: anyone may write off a defaulted loan.
 #[test]
 fn write_off_needs_no_signature() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    s.client.write_off(&txid);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&outpoint);
     assert!(s.env.auths().is_empty());
 }
 
 #[test]
 fn write_off_needs_a_known_tip() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
     spv_mock(&s).clear_tip();
-    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::StaleBitcoinTip));
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Active);
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::StaleBitcoinTip));
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Active);
 }
 
 /// While a chain switch is pending the height is not settled: refused.
 #[test]
 fn write_off_is_refused_during_a_chain_switch() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
     spv_mock(&s).set_pending_reorg(&Some(TEST_TIMELOCK - 300));
-    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::StaleBitcoinTip));
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::StaleBitcoinTip));
     spv_mock(&s).set_pending_reorg(&None);
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
 }
 
 /// An old tip can only under-report the height, so its age does not block.
 #[test]
 fn write_off_ignores_the_tip_age() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
     s.env.ledger().set_timestamp(1_800_000_000);
     spv_mock(&s).set_hdr_age(&(48 * 60 * 60));
     spv_mock(&s).set_upd_age(&(48 * 60 * 60));
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
 }
 
 #[test]
 fn write_off_refuses_a_position_that_owes_nothing() {
     let s = setup();
-    let txid = setup_with_supply_and_deposit(&s, 2_654_000_000);
+    let outpoint = setup_with_supply_and_deposit(&s, 2_654_000_000);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
-    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::NotDefaulted));
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::NotDefaulted));
 }
 
 #[test]
 fn write_off_refuses_an_unknown_or_finished_position() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    let unknown = BytesN::from_array(&s.env, &[0x77; 32]);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    let unknown = Outpoint { txid: BytesN::from_array(&s.env, &[0x77; 32]), vout: 0 };
     assert_eq!(try_write_off(&s, &unknown), Err(WritzLendError::PositionNotFound));
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
-    assert_eq!(try_write_off(&s, &txid), Err(WritzLendError::PositionNotActive));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::PositionNotActive));
 
     let closed = deposit_as(&s, &BytesN::from_array(&s.env, &[0x36; 32]));
     s.client.repay(&s.depositor, &closed, &0_i128);
@@ -4123,32 +4330,32 @@ fn write_off_refuses_an_unknown_or_finished_position() {
 #[test]
 fn a_defaulted_position_is_final() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    s.client.write_off(&txid);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&outpoint);
 
-    assert_eq!(s.client.try_repay(&s.depositor, &txid, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
-    assert_eq!(s.client.try_repay(&s.depositor, &txid, &0_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    assert_eq!(s.client.try_repay(&s.depositor, &outpoint, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    assert_eq!(s.client.try_repay(&s.depositor, &outpoint, &0_i128), Err(Ok(WritzLendError::PositionNotActive)));
     spv_mock(&s).set_tip(&MOCK_TIP_HEIGHT);
-    assert_eq!(s.client.try_borrow(&s.depositor, &txid, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
-    assert_eq!(try_liquidate(&s, &txid), Err(WritzLendError::PositionNotActive));
+    assert_eq!(s.client.try_borrow(&s.depositor, &outpoint, &1_i128), Err(Ok(WritzLendError::PositionNotActive)));
+    assert_eq!(try_liquidate(&s, &outpoint), Err(WritzLendError::PositionNotActive));
     let psbt = Bytes::from_slice(&s.env, b"release");
     assert_eq!(
-        s.client.try_publish_release_psbt(&s.relayer, &txid, &psbt),
+        s.client.try_publish_release_psbt(&s.relayer, &outpoint, &psbt),
         Err(Ok(WritzLendError::PositionNotClosed))
     );
-    assert_eq!(s.client.get_release_psbt(&txid), None);
+    assert_eq!(s.client.get_release_psbt(&outpoint), None);
 }
 
 #[test]
 fn a_defaulted_position_is_returned_as_stored() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    s.client.write_off(&txid);
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    s.client.write_off(&outpoint);
     s.env.ledger().set_sequence_number(1_000 + 9_000_000);
-    let pos = s.client.get_position(&txid).unwrap();
+    let pos = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Defaulted);
     assert_eq!(pos.usdc_debt, 0);
-    assert_eq!(s.client.get_health_ratio_bp(&txid), i128::MAX);
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), i128::MAX);
 }
 
 #[test]
@@ -4157,11 +4364,11 @@ fn the_written_off_event_carries_every_field() {
     use soroban_sdk::Event as _;
 
     let s = setup();
-    let txid = defaulted_position(&s, 2_654_000_000);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
+    let outpoint = defaulted_position(&s, 2_654_000_000);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
     let reserve = s.client.get_pool_totals().reserve_usdc;
     let index = s.client.get_supply_index();
-    s.client.write_off(&txid);
+    s.client.write_off(&outpoint);
     let event = last_pool_event(&s);
     let after = s.client.get_protocol_state();
     // The lenders keep more than a tenth: the pool stays open, no target.
@@ -4169,7 +4376,7 @@ fn the_written_off_event_carries_every_field() {
     assert_eq!(after.recovery_index, 0);
 
     let expected = WrittenOffEvent {
-        txid: txid.clone(),
+        txid: outpoint.txid.clone(),
         debt,
         from_reserve: reserve,
         from_lenders: debt - reserve,
@@ -4177,6 +4384,7 @@ fn the_written_off_event_carries_every_field() {
         supply_index_before: index,
         supply_index_after: after.supply_index,
         tip_height: TEST_TIMELOCK - 287,
+        vout: outpoint.vout,
         impaired_after: false,
         recovery_index: 0,
     };
@@ -4214,10 +4422,10 @@ fn usdc_balance(s: &Setup, who: &Address) -> i128 {
 fn two_lenders_after_a_heavy_write_off(s: &Setup) -> (Address, i128, i128) {
     let second = funded(s, 100_000_000);
     s.client.supply_usdc(&second, &100_000_000_i128);
-    let txid = defaulted_position(s, 1_900_000_000);
+    let outpoint = defaulted_position(s, 1_900_000_000);
     let a = s.client.get_supply_balance(&s.supplier);
     let b = s.client.get_supply_balance(&second);
-    assert_eq!(try_write_off(s, &txid), Ok(()));
+    assert_eq!(try_write_off(s, &outpoint), Ok(()));
     let index = s.client.get_supply_index();
     assert!(index > 0 && index < crate::rates::INDEX_ONE / 10, "index {index}");
     (second, a, b)
@@ -4266,13 +4474,13 @@ fn cover_at_index_zero_is_paid_pro_rata_to_the_lenders_who_were_there() {
     let second = funded(&s, 995_000_000);
     s.client.supply_usdc(&second, &995_000_000_i128);
     // A single loan that takes the whole pool, left unpaid into default.
-    let txid = setup_with_supply_and_deposit(&s, 995_000_000);
-    s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+    let outpoint = setup_with_supply_and_deposit(&s, 995_000_000);
+    s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 2_000_000);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
     let a = s.client.get_supply_balance(&s.supplier);
     let b = s.client.get_supply_balance(&second);
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     assert_eq!(s.client.get_supply_index(), 0);
     assert_eq!(s.client.get_supply_balance(&s.supplier), 0);
 
@@ -4336,10 +4544,10 @@ fn a_remnant_lender_cannot_inflate_the_index() {
     let s = setup();
     let remnant = funded(&s, 10);
     s.client.supply_usdc(&remnant, &10_i128);
-    let txid = defaulted_position(&s, 2_000_000_000);
+    let outpoint = defaulted_position(&s, 2_000_000_000);
     let before = s.client.get_supply_balance(&remnant);
     let index = s.client.get_supply_index();
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     s.client.withdraw_supply(&s.supplier, &s.client.get_supply_balance(&s.supplier));
 
     let funder = funded(&s, 100_000_000_000);
@@ -4380,8 +4588,8 @@ fn cover_refuses_a_non_positive_amount() {
 #[test]
 fn cover_with_nothing_to_cover_is_refused() {
     let s = setup();
-    let txid = defaulted_position(&s, 2_000_000_000);
-    assert_eq!(try_write_off(&s, &txid), Ok(()));
+    let outpoint = defaulted_position(&s, 2_000_000_000);
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     s.client.withdraw_supply(&s.supplier, &s.client.get_supply_balance(&s.supplier));
     assert_eq!(s.client.get_protocol_state().total_scaled_supply, 0);
     assert_eq!(s.client.get_recovery_need(), 0);
@@ -4468,7 +4676,7 @@ fn a_cover_below_the_need_is_refused_and_moves_nothing() {
 /// Two lenders, 200 and 10 USDC, one loan of 199 USDC unpaid into default
 /// and written off, and a second loan of 10 USDC still open: the index falls
 /// below a tenth and interest on the second loan keeps raising it.
-fn impaired_with_an_open_loan(s: &Setup) -> BytesN<32> {
+fn impaired_with_an_open_loan(s: &Setup) -> Outpoint {
     let second = funded(s, 100_000_000);
     s.client.supply_usdc(&second, &100_000_000_i128);
     s.client.supply_usdc(&s.supplier, &2_000_000_000_i128);
@@ -4627,12 +4835,12 @@ fn covers_keep_lenders_bounded_over_random_sequences() {
             let open = deposit_as(&s, &BytesN::from_array(&s.env, &[0x61; 32]));
             s.client.borrow(&s.depositor, &open, &open_loan);
         }
-        let txid = deposit_as(&s, &BytesN::from_array(&s.env, &[0x62; 32]));
-        s.client.borrow(&s.depositor, &txid, &1_990_000_000_i128);
+        let outpoint = deposit_as(&s, &BytesN::from_array(&s.env, &[0x62; 32]));
+        s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
         s.env.ledger().set_sequence_number(1_000 + rng.range(0, 3_000_000) as u32);
         spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
         let before: std::vec::Vec<i128> = lenders.iter().map(|l| s.client.get_supply_balance(l)).collect();
-        assert_eq!(try_write_off(&s, &txid), Ok(()));
+        assert_eq!(try_write_off(&s, &outpoint), Ok(()));
         let target = s.client.get_protocol_state().recovery_index;
         if target == 0 {
             continue;
@@ -4829,17 +5037,17 @@ fn the_guardian_stays_live_as_long_as_the_config() {
 const TEST_COLLATERAL_STROOPS: i128 = 3_000_000_000;
 
 /// The position as stored, without any projection.
-fn stored_position(s: &Setup, txid: &BytesN<32>) -> Position {
+fn stored_position(s: &Setup, outpoint: &Outpoint) -> Position {
     s.env.as_contract(&s.client.address, || {
-        crate::storage::get_position(&s.env, txid, crate::storage::entry_ttl(&s.env)).unwrap()
+        crate::storage::get_position(&s.env, outpoint, crate::storage::entry_ttl(&s.env)).unwrap()
     })
 }
 
 /// The position as the next write would see it: stored entry plus
 /// `accrue_position_interest`, computed without saving anything.
-fn position_at_next_write(s: &Setup, txid: &BytesN<32>) -> Position {
+fn position_at_next_write(s: &Setup, outpoint: &Outpoint) -> Position {
     s.env.as_contract(&s.client.address, || {
-        let mut pos = crate::storage::get_position(&s.env, txid, crate::storage::entry_ttl(&s.env)).unwrap();
+        let mut pos = crate::storage::get_position(&s.env, outpoint, crate::storage::entry_ttl(&s.env)).unwrap();
         let mut proto = crate::storage::get_protocol(&s.env);
         crate::accrue_position_interest(&s.env, &mut pos, &mut proto);
         pos
@@ -4861,28 +5069,28 @@ fn assert_same_position(a: &Position, b: &Position) {
 }
 
 /// A borrowed position at the default 75% pool utilization.
-fn borrowed_position(s: &Setup) -> (BytesN<32>, i128) {
-    let txid = setup_with_supply_and_deposit(s, 2_654_000_000_i128);
+fn borrowed_position(s: &Setup) -> (Outpoint, i128) {
+    let outpoint = setup_with_supply_and_deposit(s, 2_654_000_000_i128);
     let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &txid, &borrow);
-    (txid, borrow)
+    s.client.borrow(&s.depositor, &outpoint, &borrow);
+    (outpoint, borrow)
 }
 
 #[test]
 fn get_position_returns_the_debt_the_next_write_sees() {
     let s = setup();
-    let (txid, borrow) = borrowed_position(&s);
+    let (outpoint, borrow) = borrowed_position(&s);
     advance(&s, 6_311_520); // one year, no write
 
-    let view = s.client.get_position(&txid).unwrap();
-    let next = position_at_next_write(&s, &txid);
+    let view = s.client.get_position(&outpoint).unwrap();
+    let next = position_at_next_write(&s, &outpoint);
     assert!(view.usdc_debt > borrow, "interest accrued in the view");
     assert_same_position(&view, &next);
     assert_eq!(view.debt_index, s.client.get_borrow_index());
     assert_eq!(view.last_update_ledger, s.env.ledger().sequence());
 
     // The view wrote nothing.
-    let stored = stored_position(&s, &txid);
+    let stored = stored_position(&s, &outpoint);
     assert_eq!(stored.usdc_debt, borrow);
     assert!(stored.debt_index < view.debt_index);
 }
@@ -4890,11 +5098,11 @@ fn get_position_returns_the_debt_the_next_write_sees() {
 #[test]
 fn get_health_ratio_bp_uses_the_debt_the_next_write_sees() {
     let s = setup();
-    let (txid, borrow) = borrowed_position(&s);
+    let (outpoint, borrow) = borrowed_position(&s);
     advance(&s, 6_311_520);
 
-    let next = position_at_next_write(&s, &txid);
-    let health = s.client.get_health_ratio_bp(&txid);
+    let next = position_at_next_write(&s, &outpoint);
+    let health = s.client.get_health_ratio_bp(&outpoint);
     assert_eq!(health, crate::oracle::health_ratio_bp(TEST_COLLATERAL_STROOPS, next.usdc_debt));
     assert!(health < crate::oracle::health_ratio_bp(TEST_COLLATERAL_STROOPS, borrow));
 }
@@ -4902,15 +5110,15 @@ fn get_health_ratio_bp_uses_the_debt_the_next_write_sees() {
 #[test]
 fn repaying_the_viewed_debt_closes_the_position() {
     let s = setup();
-    let (txid, borrow) = borrowed_position(&s);
+    let (outpoint, borrow) = borrowed_position(&s);
     advance(&s, 6_311_520);
 
-    let shown = s.client.get_position(&txid).unwrap().usdc_debt;
+    let shown = s.client.get_position(&outpoint).unwrap().usdc_debt;
     assert!(shown > borrow);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.depositor, &shown);
-    s.client.repay(&s.depositor, &txid, &shown);
+    s.client.repay(&s.depositor, &outpoint, &shown);
 
-    let pos = s.client.get_position(&txid).unwrap();
+    let pos = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Closed);
     assert_eq!(pos.usdc_debt, 0);
 }
@@ -4918,14 +5126,14 @@ fn repaying_the_viewed_debt_closes_the_position() {
 #[test]
 fn health_view_is_below_the_threshold_exactly_when_liquidate_succeeds() {
     let s = setup();
-    let (txid, _) = borrowed_position(&s);
+    let (outpoint, _) = borrowed_position(&s);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
     let start = s.env.ledger().sequence();
 
     // First ledger at which the view reports the position as liquidatable.
     let health_at = |ledger: u32| {
         s.env.ledger().set_sequence_number(ledger);
-        s.client.get_health_ratio_bp(&txid)
+        s.client.get_health_ratio_bp(&outpoint)
     };
     let (mut lo, mut hi) = (start, start + 60_000_000);
     assert!(health_at(lo) >= 12_000 && health_at(hi) < 12_000);
@@ -4936,36 +5144,36 @@ fn health_view_is_below_the_threshold_exactly_when_liquidate_succeeds() {
 
     // One ledger before: the view says healthy and liquidate refuses.
     assert!(health_at(lo) >= 12_000);
-    assert_eq!(s.client.try_liquidate(&s.keeper, &txid), Err(Ok(WritzLendError::PositionHealthy)));
+    assert_eq!(s.client.try_liquidate(&s.keeper, &outpoint), Err(Ok(WritzLendError::PositionHealthy)));
     // From the crossing ledger on: the view says liquidatable and liquidate succeeds.
     assert!(health_at(hi) < 12_000);
-    assert_eq!(s.client.try_liquidate(&s.keeper, &txid), Ok(Ok(())));
-    assert_eq!(s.client.get_position(&txid).unwrap().status, PositionStatus::Liquidated);
+    assert_eq!(s.client.try_liquidate(&s.keeper, &outpoint), Ok(Ok(())));
+    assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 }
 
 #[test]
 fn closed_and_liquidated_positions_are_returned_as_stored() {
     // Closed.
     let s = setup();
-    let (txid, _) = borrowed_position(&s);
-    let debt = s.client.get_position(&txid).unwrap().usdc_debt;
-    s.client.repay(&s.depositor, &txid, &debt);
+    let (outpoint, _) = borrowed_position(&s);
+    let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
+    s.client.repay(&s.depositor, &outpoint, &debt);
     advance(&s, 6_311_520);
-    let view = s.client.get_position(&txid).unwrap();
+    let view = s.client.get_position(&outpoint).unwrap();
     assert_eq!(view.status, PositionStatus::Closed);
-    assert_same_position(&view, &stored_position(&s, &txid));
-    assert_eq!(s.client.get_health_ratio_bp(&txid), i128::MAX);
+    assert_same_position(&view, &stored_position(&s, &outpoint));
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), i128::MAX);
 
     // Liquidated.
     let s = setup();
-    let (txid, _) = borrowed_position(&s);
+    let (outpoint, _) = borrowed_position(&s);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
     advance(&s, 25_000_000);
-    s.client.liquidate(&s.keeper, &txid);
+    s.client.liquidate(&s.keeper, &outpoint);
     advance(&s, 6_311_520);
-    let view = s.client.get_position(&txid).unwrap();
+    let view = s.client.get_position(&outpoint).unwrap();
     assert_eq!(view.status, PositionStatus::Liquidated);
-    assert_same_position(&view, &stored_position(&s, &txid));
+    assert_same_position(&view, &stored_position(&s, &outpoint));
 }
 
 // ── Admin setter events ──────────────────────────────────────────────────────

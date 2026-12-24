@@ -37,9 +37,11 @@ const position: Position = {
   index: 0,
   status: "active",
   createdAt: 0,
+  vout: 2,
 };
 const chain = (over: Partial<ChainPosition>): ChainPosition => ({
   txid: TXID,
+  vout: 2,
   status: "active",
   depositor: "GOWNER",
   collateralSats: 5_000_000n,
