@@ -53,6 +53,9 @@ jobs:
               - '.github/workflows/ci.yml'
             contracts:
               - 'contracts/**'
+              - 'scripts/check-rule-tests.mjs'
+              - 'scripts/check-wasm-size.mjs'
+              - 'scripts/fixtures/rule-tests/**'
               - '.github/workflows/ci.yml'
             e2e:
               - 'contracts/**'
@@ -405,7 +408,52 @@ jobs:
       # Every other lint is denied, so a genuinely new violation still
       # fails CI. Drop an entry here once its backlog is cleaned up.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::bool-assert-comparison -A clippy::doc-overindented-list-items -A clippy::empty-line-after-doc-comments -A clippy::manual-is-multiple-of -A clippy::manual-repeat-n -A clippy::needless-borrows-for-generic-args -A clippy::too-many-arguments -A clippy::unnecessary-cast
-      - run: cargo test --workspace --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Self-test the rule checker
+        run: node ../scripts/check-rule-tests.mjs --self-test
+      # bash, for pipefail: a failing test must still fail the step.
+      - name: Test
+        shell: bash
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+      - name: Every rule in rule-tests.json has a passing test
+        run: node ../scripts/check-rule-tests.mjs "$RUNNER_TEMP/cargo-test.log"
+
+  # A separate job so that a size failure is visible by name. soroban-sdk 30
+  # builds contract Wasm only through stellar-cli, which optimizes by default:
+  # these are the files a deploy uploads.
+  contracts-wasm-size:
+    name: contracts wasm size
+    needs: changes
+    if: needs.changes.outputs.contracts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: contracts
+      - name: Install stellar-cli 30.1.0
+        run: |
+          curl -fL -o /tmp/stellar-cli.tar.gz \
+            https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin"
+          "$HOME/.local/bin/stellar" --version 2>/dev/null
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build the contracts
+        working-directory: contracts
+        run: |
+          stellar contract build --locked --package bitcoin-spv
+          stellar contract build --locked --package writz-lend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/check-wasm-size.mjs
 
   # packages/writz-lend/src/index.ts (the relayer's) and the app's
   # writzLendGenerated.ts are generated from the contract (#259). Rebuild the
@@ -506,6 +554,7 @@ jobs:
       - relayer-docker-build
       - bitcoin-script
       - contracts
+      - contracts-wasm-size
       - e2e-local
       - sdk
       - examples
