@@ -105,22 +105,12 @@ describe("runPollCycle", () => {
     expect(store.summary(CONTRACT).pending).toBe(1);
   });
 
-  test("a second output of a transaction whose release is pending is reported, never dropped in silence", async () => {
+  test("two outputs of one transaction repaid in one batch are both recorded", async () => {
     const store = fresh();
-    const errors = mock((_line: string) => {});
-    const original = console.error;
-    console.error = errors;
-    try {
-      await poll(store, serverWith([fakeEvent("repay_full", AA, 0), fakeEvent("repay_full", AA, 1)], cursorN(13)));
-    } finally {
-      console.error = original;
-    }
-    expect(store.due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[AA, 0]]);
-    expect(errors.mock.calls.map(([line]) => line)).toEqual([
-      `[repay-watcher] release for ${AA}:1 was not queued: another output of the same transaction ` +
-        "is still pending. Run rebuild-lend-state once that one is published",
-    ]);
-    expect(store.readCursor()).toBe(cursorN(13));
+    await poll(store, serverWith([fakeEvent("repay_full", AA, 0), fakeEvent("repay_full", AA, 1)], cursorN(13)));
+    expect(store.due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[AA, 0], [AA, 1]]);
+    await poll(store, serverWith([fakeEvent("repay_full", AA, 1)], cursorN(14)));
+    expect(store.summary(CONTRACT).pending).toBe(2);
   });
 
   test("pending rows and the cursor survive a restart", async () => {
@@ -177,6 +167,69 @@ describe("runReleaseSweep", () => {
     ]);
     const [row] = store.due(CONTRACT, NOW + releaseRetryDelayMs(1));
     expect(row).toMatchObject({ txid: AA, vout: null, attempts: 1, lastError: NO_OUTPUT_INDEX });
+  });
+
+  test("two outputs of one transaction are published and leave the table independently", async () => {
+    const store = fresh();
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }, { txid: AA, vout: 1 }], cursorN(25), NOW);
+    const published: number[] = [];
+    const publish = async ({ vout }: ReleaseOutpoint) => {
+      if (vout === 0 && published.length === 0) throw new Error("esplora unavailable");
+      published.push(vout);
+    };
+    const original = console.error;
+    console.error = () => {};
+    try {
+      await sweep(store, publish);
+    } finally {
+      console.error = original;
+    }
+    expect(published).toEqual([1]);
+    const later = NOW + releaseRetryDelayMs(1);
+    expect(store.due(CONTRACT, later).map((r) => [r.txid, r.vout, r.attempts])).toEqual([[AA, 0, 1]]);
+    await sweep(store, publish, undefined, later);
+    expect(published).toEqual([1, 0]);
+    expect(store.summary(CONTRACT).pending).toBe(0);
+  });
+
+  test("an output that used up its attempts does not hold back another output of its transaction", async () => {
+    const store = fresh();
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }], cursorN(26), NOW);
+    const original = console.error;
+    console.error = () => {};
+    let now = NOW;
+    try {
+      for (let i = 1; i <= MAX_RELEASE_ATTEMPTS; i++) {
+        await sweep(store, async () => { throw new Error("refusing to co-sign"); }, undefined, now);
+        now += releaseRetryDelayMs(i);
+      }
+    } finally {
+      console.error = original;
+    }
+    expect(store.summary(CONTRACT)).toMatchObject({ pending: 1, stuck: 1 });
+
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 1 }], cursorN(27), now);
+    const published: ReleaseOutpoint[] = [];
+    await sweep(store, async (position) => void published.push(position), undefined, now);
+    expect(published).toEqual([{ txid: Buffer.from(AA, "hex"), vout: 1 }]);
+    expect(store.summary(CONTRACT)).toMatchObject({ pending: 1, stuck: 1 });
+  });
+
+  test("a failed attempt counts against its own output and delays that output alone", () => {
+    const store = fresh();
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }, { txid: AA, vout: 1 }], cursorN(28), NOW);
+    store.markFailed(CONTRACT, { txid: AA, vout: 0 }, "first", NOW);
+    store.markFailed(CONTRACT, { txid: AA, vout: 0 }, "second", NOW);
+    expect(store.due(CONTRACT, NOW)).toEqual([{ txid: AA, vout: 1, firstSeenAt: NOW, attempts: 0, lastError: null }]);
+
+    store.markFailed(CONTRACT, { txid: AA, vout: 1 }, "other", NOW);
+    expect(store.due(CONTRACT, NOW + releaseRetryDelayMs(1))).toEqual([
+      { txid: AA, vout: 1, firstSeenAt: NOW, attempts: 1, lastError: "other" },
+    ]);
+    expect(store.due(CONTRACT, NOW + releaseRetryDelayMs(2)).map((r) => [r.vout, r.attempts, r.lastError])).toEqual([
+      [0, 2, "second"],
+      [1, 1, "other"],
+    ]);
   });
 
   test("a row stays until get_release_psbt returns a value", async () => {
@@ -295,20 +348,64 @@ describe("decodeRepayFullEvent", () => {
   });
 });
 
-describe("a release table written before positions were keyed by outpoint", () => {
-  test("gains the output index column, and its rows carry none", () => {
-    const file = dbFile();
+describe("a release table keyed by txid", () => {
+  const legacy = (file: string, withVout: boolean) => {
     const old = new Database(file);
     old.exec(`CREATE TABLE pending_releases (
       contract_id TEXT NOT NULL, txid TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL, last_error TEXT,
-      PRIMARY KEY (contract_id, txid))`);
-    old.run("INSERT INTO pending_releases (contract_id, txid, first_seen_at, next_attempt) VALUES (?, ?, 1, 1)", [CONTRACT, AA]);
+      ${withVout ? "vout INTEGER," : ""} PRIMARY KEY (contract_id, txid))`);
+    old.exec("CREATE TABLE watcher_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), cursor TEXT NOT NULL)");
+    old.run("INSERT INTO watcher_cursor (id, cursor) VALUES (1, ?)", [cursorN(29)]);
+    old.run(
+      "INSERT INTO pending_releases (contract_id, txid, first_seen_at, attempts, next_attempt, last_error) VALUES (?, ?, 7, 3, 9, 'esplora unavailable')",
+      [CONTRACT, AA],
+    );
     old.close();
+  };
 
+  test("is rebuilt under the outpoint key, keeping its rows, their history and the cursor", () => {
+    const file = dbFile();
+    legacy(file, false);
     const store = openReleaseStore(file);
-    store.recordBatch(CONTRACT, [{ txid: BB, vout: VOUT }], cursorN(30), 2);
-    expect(store.due(CONTRACT, 10).map((r) => [r.txid, r.vout])).toEqual([[AA, null], [BB, VOUT]]);
-    expect(openReleaseStore(file).due(CONTRACT, 10)).toHaveLength(2);
+    expect(store.readCursor()).toBe(cursorN(29));
+    expect(store.due(CONTRACT, 10)).toEqual([
+      { txid: AA, vout: null, firstSeenAt: 7, attempts: 3, lastError: "esplora unavailable" },
+    ]);
+
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }, { txid: AA, vout: 1 }], cursorN(30), 8);
+    expect(store.due(CONTRACT, 10).map((r) => [r.txid, r.vout])).toEqual([[AA, null], [AA, 0], [AA, 1]]);
+    expect(openReleaseStore(file).due(CONTRACT, 10)).toHaveLength(3);
+  });
+
+  test("a row it held is never published, and neither blocks nor is confused with the outputs of its transaction", async () => {
+    const file = dbFile();
+    legacy(file, false);
+    const store = openReleaseStore(file);
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }], cursorN(31), 8);
+    const published: ReleaseOutpoint[] = [];
+    const original = console.error;
+    console.error = () => {};
+    try {
+      await runReleaseSweep({
+        store, contractId: CONTRACT, now: () => 10,
+        publish: async (position) => void published.push(position),
+        isPublished: async () => true,
+      });
+    } finally {
+      console.error = original;
+    }
+    expect(published).toEqual([{ txid: Buffer.from(AA, "hex"), vout: 0 }]);
+    const [row] = store.due(CONTRACT, 10 + releaseRetryDelayMs(4));
+    expect(row).toMatchObject({ txid: AA, vout: null, attempts: 4, lastError: NO_OUTPUT_INDEX });
+    expect(store.summary(CONTRACT).pending).toBe(1);
+  });
+
+  test("a table that gained a nullable output column outside its key is rebuilt the same way", () => {
+    const file = dbFile();
+    legacy(file, true);
+    const store = openReleaseStore(file);
+    store.recordBatch(CONTRACT, [{ txid: AA, vout: 2 }], cursorN(32), 8);
+    expect(store.due(CONTRACT, 10).map((r) => [r.txid, r.vout])).toEqual([[AA, null], [AA, 2]]);
   });
 });

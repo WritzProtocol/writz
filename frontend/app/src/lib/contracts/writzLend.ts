@@ -196,21 +196,40 @@ export async function findPositionVout(
   return vouts.length > 0 ? Math.min(...vouts) : null;
 }
 
+/** The reads `readPosition` makes; a test passes its own. */
+export interface PositionReads {
+  client: Pick<ReturnType<typeof writzLendClient>, "get_position" | "get_protocol_state">;
+  latestLedger(): Promise<number>;
+}
+
 /**
- * `get_position(outpoint)` for a display-order txid, with its debt up to
- * date; null when there is none. A caller that knows the position's output
- * passes it; without one the position is looked up by txid, for display.
+ * `get_position(outpoint)` for output `vout` of a display-order txid, with
+ * its debt up to date; null when there is none. An answer that records
+ * another outpoint than the one asked for is refused with `PositionMismatch`.
  */
-export async function readPosition(txidDisplay: string, vout?: number): Promise<ChainPosition | null> {
-  const at = vout ?? (await findPositionVout(txidDisplay));
-  if (at === null) return null;
-  const client = writzLendClient();
+export async function readPosition(
+  txidDisplay: string,
+  vout: number,
+  reads: PositionReads = { client: writzLendClient(), latestLedger },
+): Promise<ChainPosition | null> {
   const [pos, proto, ledger] = await Promise.all([
-    client.get_position({ outpoint: positionOutpoint({ txid: txidDisplay, vout: at }) }),
-    client.get_protocol_state(),
-    latestLedger(),
+    reads.client.get_position({ outpoint: positionOutpoint({ txid: txidDisplay, vout }) }),
+    reads.client.get_protocol_state(),
+    reads.latestLedger(),
   ]);
-  return pos.result ? toChainPosition(pos.result, proto.result, ledger) : null;
+  if (!pos.result) return null;
+  const chain = toChainPosition(pos.result, proto.result, ledger);
+  if (chain.txid !== txidDisplay.toLowerCase() || chain.vout !== vout) throw new Error("PositionMismatch");
+  return chain;
+}
+
+/**
+ * The position found for a display-order txid whose output is not known,
+ * or null. Only for showing a position: see `findPositionVout`.
+ */
+export async function findPosition(txidDisplay: string): Promise<ChainPosition | null> {
+  const vout = await findPositionVout(txidDisplay);
+  return vout === null ? null : readPosition(txidDisplay, vout);
 }
 
 export interface PoolState {

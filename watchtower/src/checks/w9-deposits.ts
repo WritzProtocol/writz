@@ -17,7 +17,9 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  * 1. `get_position(outpoint)`: script, amount, status, debt.
  * 2. On the quorum of sources, the transaction exists and is confirmed, and
  *    its block is bitcoin-spv's `get_canonical_hash` at that height.
- * 3. It has an output with exactly the position's scriptPubKey and amount.
+ * 3. Its output at the position's index has exactly the position's
+ *    scriptPubKey and amount. The same script and amount at another index
+ *    is another output, and does not count.
  * 4. When the deposit's ledger closed, the sources' chain already gave it
  *    the confirmations writz-lend requires, with a tolerance of one block.
  *    Confirmations count as bitcoin-spv counts them (`tip - height + 1`), and
@@ -26,7 +28,7 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  *    close time. With `min_confirmations` 1 there is nothing to check, since
  *    step 2 already places the transaction in a block the contract holds.
  *
- * A clean deposit's block and the outputs paying the position are recorded
+ * A clean deposit's block and the output paying the position are recorded
  * for the checks that watch it afterwards (W6).
  *
  * Deposits are recorded durably before any verification, so the event
@@ -55,8 +57,8 @@ const DESCRIPTIONS: Record<DepositFailure, string> = {
   "transaction-missing": "the sources agree the transaction does not exist",
   "transaction-unconfirmed": "the sources agree the transaction is not in a block",
   "block-not-canonical": "its block is not bitcoin-spv's canonical block at that height",
-  "wrong-script": "no output pays the position's script",
-  "wrong-amount": "no output pays the position's script the position's amount",
+  "wrong-script": "the output at the position's index does not pay the position's script",
+  "wrong-amount": "the output at the position's index does not pay the position's amount",
   "too-few-confirmations": "it had fewer confirmations than writz-lend requires when it was credited",
 };
 
@@ -167,18 +169,23 @@ export class DepositVerifier {
     }
     if (canonical !== blockHash) return fail("block-not-canonical", { height, blockHash, contractHash: canonical }, txq.agreeing);
 
-    const paying = tx.outputs.filter((o) => o.scriptPubKey === position.scriptPubKey);
-    if (paying.length === 0) return fail("wrong-script", { height, blockHash, scriptPubKey: position.scriptPubKey }, txq.agreeing);
-    const matching = paying.filter((o) => o.valueSats === position.btcSatoshis);
-    if (matching.length === 0) {
+    const output = tx.outputs.find((o) => o.index === d.vout);
+    if (output?.scriptPubKey !== position.scriptPubKey) {
+      return fail(
+        "wrong-script",
+        { height, blockHash, vout: d.vout, scriptPubKey: position.scriptPubKey, outputScriptPubKey: output?.scriptPubKey ?? null },
+        txq.agreeing,
+      );
+    }
+    if (output.valueSats !== position.btcSatoshis) {
       return fail(
         "wrong-amount",
-        { height, blockHash, positionSats: position.btcSatoshis.toString(), outputSats: paying.map((o) => o.valueSats.toString()) },
+        { height, blockHash, vout: d.vout, positionSats: position.btcSatoshis.toString(), outputSats: output.valueSats.toString() },
         txq.agreeing,
       );
     }
 
-    const clean: Verification = { kind: "clean", block: { hash: blockHash, height, vouts: matching.map((o) => o.index) } };
+    const clean: Verification = { kind: "clean", block: { hash: blockHash, height, vouts: [d.vout] } };
     const { minConfirmations } = await reads.lendConfig();
     const required = minConfirmations - 1;
     if (required < 1) return clean;

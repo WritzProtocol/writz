@@ -1,7 +1,7 @@
 import { rpc, xdr } from "@stellar/stellar-sdk";
 import { config } from "@/config";
 import { getBtcPriceStroops } from "@/lib/contracts/oracle";
-import { getReleasePsbt, internalTxid, readPosition, writzLendId } from "@/lib/contracts/writzLend";
+import { findPosition, getReleasePsbt, internalTxid, readPosition, writzLendId } from "@/lib/contracts/writzLend";
 import type { RelayerSource, StatusSource } from "./source";
 import type { BtcTxView, LiquidationLookup, Outspend } from "./types";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
@@ -111,7 +111,8 @@ export function clientRelayerSource(deps: {
 /** Today's reads: `writz-lend`, the oracle, Esplora, and the client relayer fallbacks. */
 export function createClientStatusSource(get: Fetch = timedFetch()): StatusSource {
   return {
-    getPosition: readPosition,
+    // Display-only: a status with no recorded output shows the position found for its txid; nothing is signed from it.
+    getPosition: (txid, vout) => (vout === undefined ? findPosition(txid) : readPosition(txid, vout)),
     hasReleasePsbt: async (txid, vout) => (await getReleasePsbt(txid, vout)) !== null,
     getOraclePrice: getBtcPriceStroops,
     ...esploraReads(config.bitcoin.apiUrl, esploraFetch),

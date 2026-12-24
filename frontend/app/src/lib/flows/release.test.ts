@@ -273,6 +273,30 @@ describe("releaseBtc", () => {
     expect(asked).toEqual([["read", DEPOSIT_TXID, 1], ["release", DEPOSIT_TXID, 1]]);
   });
 
+  test("closes, fetches and checks the release at the output this device recorded, whatever the read answers", async () => {
+    (config.bitcoin as { protocolPubkey: string }).protocolPubkey = expected.protocolPubkey;
+    const asked: unknown[] = [];
+    await releaseBtc({
+      position,
+      signPsbt,
+      stellarAddress: "GOWNER",
+      signTransaction: (async () => ({ signedTxXdr: "", signerAddress: "GOWNER" })) as never,
+      emit: () => {},
+      deps: {
+        read: async () => ({ ...chainPosition("active"), txid: "cd".repeat(32), vout: 9 }),
+        feeEstimate: async () => 300,
+        getReleasePsbt: async (...at) => {
+          asked.push(["release", ...at]);
+          return relayerPsbt().toBuffer();
+        },
+        close: async ({ txid, vout }) => void asked.push(["close", txid, vout]),
+        broadcast: async () => "bb".repeat(32),
+        sleep: async () => {},
+      },
+    });
+    expect(asked).toEqual([["close", DEPOSIT_TXID, 1], ["release", DEPOSIT_TXID, 1]]);
+  });
+
   test("refuses a loan with no recorded output instead of searching the transaction for one", async () => {
     let reads = 0;
     const release = releaseBtc({

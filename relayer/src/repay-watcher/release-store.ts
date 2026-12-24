@@ -10,7 +10,9 @@
  * own row and never the cursor. Otherwise one bad position would stop every
  * later repayment, and past RPC retention those would be gone.
  *
- * A row leaves the table only when the contract shows the release.
+ * A row leaves the table only when the contract shows the release. Rows are
+ * keyed by the position's collateral outpoint, so two outputs of one Bitcoin
+ * transaction are owed, retried and removed independently.
  */
 import { Database } from "bun:sqlite";
 import path from "path";
@@ -36,6 +38,11 @@ export interface RepaidPosition {
   vout: number | null;
 }
 
+// How a row with no output index is stored: the column is part of the primary
+// key, where SQLite treats every NULL as distinct. Never an output to sign for.
+const NO_VOUT = -1;
+const stored = (vout: number | null): number => vout ?? NO_VOUT;
+
 export interface PendingRelease extends RepaidPosition {
   firstSeenAt: number;
   attempts: number;
@@ -53,16 +60,12 @@ export interface ReleaseSummary {
 export interface ReleaseStore {
   readCursor(): string | null;
   writeCursor(cursor: string): void;
-  /**
-   * Records `repaid` and advances the cursor, atomically. Returns the
-   * positions it could not queue: a row is one per transaction, and another
-   * output of theirs is still pending.
-   */
-  recordBatch(contractId: string, repaid: RepaidPosition[], cursor: string, now: number): RepaidPosition[];
+  /** Records `repaid` and advances the cursor, atomically. */
+  recordBatch(contractId: string, repaid: RepaidPosition[], cursor: string, now: number): void;
   /** Rows ready to retry, oldest first. */
   due(contractId: string, now: number, limit?: number): PendingRelease[];
-  markFailed(contractId: string, txid: string, error: string, now: number): void;
-  remove(contractId: string, txid: string): void;
+  markFailed(contractId: string, position: RepaidPosition, error: string, now: number): void;
+  remove(contractId: string, position: RepaidPosition): void;
   summary(contractId: string): ReleaseSummary;
 }
 
@@ -78,19 +81,37 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
       cursor TEXT NOT NULL
     )
   `);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS pending_releases (
-      contract_id   TEXT    NOT NULL,
-      txid          TEXT    NOT NULL,
-      first_seen_at INTEGER NOT NULL,
-      attempts      INTEGER NOT NULL DEFAULT 0,
-      next_attempt  INTEGER NOT NULL,
-      last_error    TEXT,
-      PRIMARY KEY (contract_id, txid)
-    )
-  `);
-  const columns = db.query<{ name: string }, []>("PRAGMA table_info(pending_releases)").all();
-  if (!columns.some((c) => c.name === "vout")) db.exec("ALTER TABLE pending_releases ADD COLUMN vout INTEGER");
+  const createReleases = (table: string) =>
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ${table} (
+        contract_id   TEXT    NOT NULL,
+        txid          TEXT    NOT NULL,
+        vout          INTEGER NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        attempts      INTEGER NOT NULL DEFAULT 0,
+        next_attempt  INTEGER NOT NULL,
+        last_error    TEXT,
+        PRIMARY KEY (contract_id, txid, vout)
+      )
+    `);
+  createReleases("pending_releases");
+  // A table keyed by (contract_id, txid) is rebuilt under the outpoint key.
+  // Its rows name no output, or none the key enforced, and keep none: they
+  // stay visible and are never co-signed.
+  const columns = db.query<{ name: string; pk: number }, []>("PRAGMA table_info(pending_releases)").all();
+  if (!columns.some((c) => c.name === "vout" && c.pk > 0)) {
+    const vout = columns.some((c) => c.name === "vout") ? `COALESCE(vout, ${NO_VOUT})` : `${NO_VOUT}`;
+    db.transaction(() => {
+      createReleases("pending_releases_by_outpoint");
+      db.exec(`
+        INSERT INTO pending_releases_by_outpoint
+          (contract_id, txid, vout, first_seen_at, attempts, next_attempt, last_error)
+        SELECT contract_id, txid, ${vout}, first_seen_at, attempts, next_attempt, last_error FROM pending_releases
+      `);
+      db.exec("DROP TABLE pending_releases");
+      db.exec("ALTER TABLE pending_releases_by_outpoint RENAME TO pending_releases");
+    })();
+  }
 
   const readCursorQuery = db.query<{ cursor: string }, []>(
     "SELECT cursor FROM watcher_cursor WHERE id = 1",
@@ -99,28 +120,25 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
     "INSERT INTO watcher_cursor (id, cursor) VALUES (1, ?) " +
       "ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor",
   );
-  const insertStmt = db.prepare<void, [string, string, number | null, number, number]>(
+  const insertStmt = db.prepare<void, [string, string, number, number, number]>(
     `INSERT OR IGNORE INTO pending_releases (contract_id, txid, vout, first_seen_at, next_attempt)
      VALUES (?, ?, ?, ?, ?)`,
   );
-  const dueQuery = db.query<PendingRelease, [string, number, number, number]>(
+  const dueQuery = db.query<PendingRelease & { vout: number }, [string, number, number, number]>(
     `SELECT txid, vout, first_seen_at AS firstSeenAt, attempts, last_error AS lastError
      FROM pending_releases
      WHERE contract_id = ? AND next_attempt <= ? AND attempts < ?
-     ORDER BY first_seen_at, txid LIMIT ?`,
+     ORDER BY first_seen_at, txid, vout LIMIT ?`,
   );
-  const failStmt = db.prepare<void, [string, number, string, string]>(
+  const failStmt = db.prepare<void, [string, number, string, string, number]>(
     `UPDATE pending_releases SET attempts = attempts + 1, last_error = ?, next_attempt = ?
-     WHERE contract_id = ? AND txid = ?`,
+     WHERE contract_id = ? AND txid = ? AND vout = ?`,
   );
-  const pendingVoutQuery = db.query<{ vout: number | null }, [string, string]>(
-    "SELECT vout FROM pending_releases WHERE contract_id = ? AND txid = ?",
+  const attemptsQuery = db.query<{ attempts: number }, [string, string, number]>(
+    "SELECT attempts FROM pending_releases WHERE contract_id = ? AND txid = ? AND vout = ?",
   );
-  const attemptsQuery = db.query<{ attempts: number }, [string, string]>(
-    "SELECT attempts FROM pending_releases WHERE contract_id = ? AND txid = ?",
-  );
-  const removeStmt = db.prepare<void, [string, string]>(
-    "DELETE FROM pending_releases WHERE contract_id = ? AND txid = ?",
+  const removeStmt = db.prepare<void, [string, string, number]>(
+    "DELETE FROM pending_releases WHERE contract_id = ? AND txid = ? AND vout = ?",
   );
   const summaryQuery = db.query<
     { pending: number; oldestPendingAt: number | null; stuck: number | null },
@@ -140,28 +158,27 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
   };
   const recordBatch = db.transaction(
     (contractId: string, repaid: RepaidPosition[], cursor: string, now: number) => {
-      const notQueued: RepaidPosition[] = [];
-      for (const position of repaid) {
-        const pending = pendingVoutQuery.get(contractId, position.txid);
-        if (pending && pending.vout !== position.vout) notQueued.push(position);
-        else insertStmt.run(contractId, position.txid, position.vout, now, now);
-      }
+      for (const { txid, vout } of repaid) insertStmt.run(contractId, txid, stored(vout), now, now);
       writeCursor(cursor);
-      return notQueued;
     },
   );
 
   return {
     readCursor: () => readCursorQuery.get()?.cursor ?? null,
     writeCursor,
-    recordBatch: (contractId, repaid, cursor, now) => recordBatch(contractId, repaid, cursor, now),
-    due: (contractId, now, limit = 10) => dueQuery.all(contractId, now, MAX_RELEASE_ATTEMPTS, limit),
-    markFailed: (contractId, txid, error, now) => {
-      const attempts = (attemptsQuery.get(contractId, txid)?.attempts ?? 0) + 1;
-      failStmt.run(error, now + releaseRetryDelayMs(attempts), contractId, txid);
+    recordBatch: (contractId, repaid, cursor, now) => {
+      recordBatch(contractId, repaid, cursor, now);
     },
-    remove: (contractId, txid) => {
-      removeStmt.run(contractId, txid);
+    due: (contractId, now, limit = 10) =>
+      dueQuery
+        .all(contractId, now, MAX_RELEASE_ATTEMPTS, limit)
+        .map((row) => ({ ...row, vout: row.vout === NO_VOUT ? null : row.vout })),
+    markFailed: (contractId, { txid, vout }, error, now) => {
+      const attempts = (attemptsQuery.get(contractId, txid, stored(vout))?.attempts ?? 0) + 1;
+      failStmt.run(error, now + releaseRetryDelayMs(attempts), contractId, txid, stored(vout));
+    },
+    remove: (contractId, { txid, vout }) => {
+      removeStmt.run(contractId, txid, stored(vout));
     },
     summary: (contractId) => {
       const row = summaryQuery.get(MAX_RELEASE_ATTEMPTS, contractId);

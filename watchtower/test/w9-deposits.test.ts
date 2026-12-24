@@ -120,12 +120,12 @@ describe("W9 deposit re-verification", () => {
     expect(store.deposit(TXID)).toMatchObject({ verdict: "clean", depositor: RELAYER, closedAtMs: Date.parse(CREDIT_ISO) });
   });
 
-  test("a clean deposit records its block and the outputs paying the position, for the checks that watch it", async () => {
+  test("a clean deposit records its block and the position's output alone, though another pays the same script and amount", async () => {
     const { check, store } = setup();
     const tx = goodTx();
     tx.outputs.push({ index: 2, scriptPubKey: SPK, valueSats: SATS + 1n }, { index: 3, scriptPubKey: SPK, valueSats: SATS });
     await run(check, stellarWith(), three(tx));
-    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, vout: VOUT, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [1, 3] }]);
+    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, vout: VOUT, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [VOUT] }]);
     expect(store.depositsInBlocks([hashAt(HEIGHT, "b")])).toEqual([]);
   });
 
@@ -186,9 +186,20 @@ describe("W9 deposit re-verification", () => {
   });
 
   test("an output paying the script another amount is critical", async () => {
-    const tx = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS - 1n }] };
+    const tx = { ...goodTx(), outputs: [goodTx().outputs[0]!, { index: 1, scriptPubKey: SPK, valueSats: SATS - 1n }] };
     const f = await failureOf(stellarWith(), three(tx));
-    expect(f?.values).toMatchObject({ failure: "wrong-amount", positionSats: "20000", outputSats: ["19999"] });
+    expect(f?.values).toMatchObject({ failure: "wrong-amount", vout: VOUT, positionSats: "20000", outputSats: "19999" });
+  });
+
+  test("the position's script and amount at another output than the position's is critical", async () => {
+    const other = { scriptPubKey: "0014" + "aa".repeat(20), valueSats: 5_000n };
+    const swapped = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS }, { index: 1, ...other }] };
+    const f = await failureOf(stellarWith(), three(swapped));
+    expect(f?.severity).toBe("critical");
+    expect(f?.values).toMatchObject({ failure: "wrong-script", vout: VOUT, scriptPubKey: SPK, outputScriptPubKey: other.scriptPubKey });
+
+    const short = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS }] };
+    expect((await failureOf(stellarWith(), three(short)))?.values).toMatchObject({ failure: "wrong-script", outputScriptPubKey: null });
   });
 
   test("fewer confirmations than required when credited is critical, with a tolerance of one block", async () => {

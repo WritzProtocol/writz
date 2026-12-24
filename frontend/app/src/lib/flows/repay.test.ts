@@ -9,13 +9,20 @@ const realWritzLend = { ...(await import("@/lib/contracts/writzLend")) };
 const realPositionTx = { ...(await import("./positionTx")) };
 
 const repayCalls: bigint[] = [];
+const calls: { fn: string; outpoint: unknown }[] = [];
+const intents: unknown[] = [];
 mock.module("@/lib/contracts/writzLend", () => ({
   ...realWritzLend,
   internalTxid: (hex: string) => Buffer.from(hex, "hex").reverse(),
-  readPosition: async () => null,
+  readPosition: async () => chain({ txid: "cd".repeat(32), vout: 9 }),
   writzLendClient: () => ({
-    repay: async ({ usdc_amount }: { usdc_amount: bigint }) => {
+    repay: async ({ usdc_amount, outpoint }: { usdc_amount: bigint; outpoint: unknown }) => {
       repayCalls.push(usdc_amount);
+      calls.push({ fn: "repay", outpoint });
+      return { amount: usdc_amount };
+    },
+    borrow: async ({ usdc_amount, outpoint }: { usdc_amount: bigint; outpoint: unknown }) => {
+      calls.push({ fn: "borrow", outpoint });
       return { amount: usdc_amount };
     },
   }),
@@ -23,9 +30,13 @@ mock.module("@/lib/contracts/writzLend", () => ({
 let ledger = 100;
 mock.module("./positionTx", () => ({
   ...realPositionTx,
-  submitPositionTx: async () => ({ hash: `h${++ledger}`, ledger }),
+  submitPositionTx: async ({ intent }: { intent: unknown }) => {
+    intents.push(intent);
+    return { hash: `h${++ledger}`, ledger };
+  },
 }));
 const { repay, repayPlan } = await import("./repay");
+const { borrow } = await import("./borrow");
 
 const TXID = "ab".repeat(32);
 const position: Position = {
@@ -119,5 +130,49 @@ describe("repay", () => {
       repay({ position, amountStroops: 1n, repayer: "GOWNER", signTransaction, deps: deps(c) });
     await expect(run(chain({ status: "closed" }))).rejects.toThrow("PositionNotActive");
     await expect(run(chain({ depositor: "GOTHER" }))).rejects.toThrow("Unauthorized");
+  });
+});
+
+describe("the outpoint a transaction is built from", () => {
+  const OTHER_TXID = "cd".repeat(32);
+  const recorded = realWritzLend.positionOutpoint({ txid: TXID, vout: 2 });
+  /** A read that answers with a position stored under another outpoint than the one asked for. */
+  const elsewhere = async () => chain({ txid: OTHER_TXID, vout: 9 });
+
+  it("a repay calls and names the output this device recorded, whatever the read answers", async () => {
+    calls.length = 0;
+    intents.length = 0;
+    await repay({ position, amountStroops: 400_000_000n, repayer: "GOWNER", signTransaction, deps: { read: elsewhere, sleep: async () => {} } });
+    expect(calls).toEqual([{ fn: "repay", outpoint: recorded }]);
+    expect(intents).toEqual([{ kind: "writz-lend.repay", txid: TXID, vout: 2, amount: 400_000_000n }]);
+  });
+
+  it("a full repay reads the loan back at the output this device recorded", async () => {
+    const asked: unknown[] = [];
+    const reads = [chain({ txid: OTHER_TXID, vout: 9 }), chain({ status: "closed", debtStroops: 0n, storedDebtStroops: 0n, ledger: 1_000 })];
+    const read = async (...at: unknown[]) => {
+      asked.push(at);
+      return reads.shift() ?? null;
+    };
+    await repay({ position, amountStroops: 1_000_000_000n, repayer: "GOWNER", signTransaction, deps: { read, sleep: async () => {} } });
+    expect(asked).toEqual([[TXID, 2], [TXID, 2]]);
+  });
+
+  it("a borrow calls and names the output this device recorded", async () => {
+    calls.length = 0;
+    intents.length = 0;
+    await borrow({ position: { ...position, debtStroops: "0" }, amountStroops: 5n, borrower: "GOWNER", signTransaction });
+    expect(calls).toEqual([{ fn: "borrow", outpoint: recorded }]);
+    expect(intents).toEqual([{ kind: "writz-lend.borrow", txid: TXID, vout: 2, amount: 5n }]);
+  });
+
+  it("builds nothing when the read refuses the answer", async () => {
+    calls.length = 0;
+    const read = async () => {
+      throw new Error("PositionMismatch");
+    };
+    const run = repay({ position, amountStroops: 1n, repayer: "GOWNER", signTransaction, deps: { read, sleep: async () => {} } });
+    await expect(run).rejects.toThrow("PositionMismatch");
+    expect(calls).toEqual([]);
   });
 });

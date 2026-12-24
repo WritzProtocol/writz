@@ -138,6 +138,23 @@ describe("rebuildLendState", () => {
     expect(asked).toEqual([at(T2)]);
   });
 
+  test("every repaid output of one transaction is queued in one run", async () => {
+    const s = setup();
+    const events = [
+      row("deposit", T1, { vout: 0 }), row("deposit", T1, { vout: 1 }), row("deposit", T1, { vout: 2 }),
+      row("repay_full", T1, { vout: 0 }), row("repay_full", T1, { vout: 2 }),
+    ];
+    const chain = honestChain({
+      positionStatus: async ({ vout }) => (vout === 1 ? "Active" : "Closed"),
+      scaledSupply: async () => 0n,
+      totalScaledSupply: async () => 0n,
+      hasRelease: async () => false,
+    });
+    const report = await run(serverWith(events), chain, s);
+    expect(report.missingReleases).toEqual([at(T1, 0), at(T1, 2)]);
+    expect(openReleaseStore(s.watcherPath).due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[T1, 0], [T1, 2]]);
+  });
+
   test("--dry-run reports and changes nothing", async () => {
     const s = setup();
     const report = await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s, true);

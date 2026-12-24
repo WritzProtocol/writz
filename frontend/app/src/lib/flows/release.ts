@@ -18,6 +18,7 @@ import {
 import type { Emit } from "@/lib/flow/engine";
 import { savePosition, type Position } from "@/lib/position";
 import type { SignTransaction } from "@/lib/wallet/WalletProvider";
+import { recordedOutpoint } from "./borrow";
 import { simulateWritzLend } from "./submit";
 import { submitTrackedTx } from "./positionTx";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
@@ -208,21 +209,20 @@ export async function releaseBtc(params: {
   if (!protocolPubkey) throw new Error("NEXT_PUBLIC_PROTOCOL_BTC_PUBKEY not configured");
 
   emit({ type: "preparing", step: "reading" });
-  // The output this device recorded for the position, never one found by searching the transaction.
-  if (position.vout === undefined) throw new Error("PositionNotFound");
-  const chain = await deps.read(position.txid, position.vout);
+  const at = recordedOutpoint(position);
+  const chain = await deps.read(at.txid, at.vout);
   if (!chain) throw new Error("PositionNotFound");
   if (chain.depositor !== stellarAddress) throw new Error("Unauthorized");
   if (chain.status === "liquidated" || chain.status === "defaulted") throw new Error("PositionNotActive");
   if (chain.status === "active") {
     if (chain.debtStroops > 0n) throw new Error("LoanNotRepaid");
-    await deps.close({ txid: chain.txid, vout: chain.vout, owner: stellarAddress, signTransaction, emit });
+    await deps.close({ ...at, owner: stellarAddress, signTransaction, emit });
   }
 
   emit({ type: "preparing", step: "cosign" });
   let raw: Buffer | null = null;
   for (let i = 0; !raw; i++) {
-    raw = await deps.getReleasePsbt(chain.txid, chain.vout);
+    raw = await deps.getReleasePsbt(at.txid, at.vout);
     if (raw) break;
     if (i >= COSIGN_POLLS) throw new Error("ReleaseNotCosigned");
     await deps.sleep(COSIGN_POLL_MS);
@@ -231,8 +231,7 @@ export async function releaseBtc(params: {
   const network = getBitcoinNetwork();
   const psbt = bitcoin.Psbt.fromBuffer(raw, { network });
   const quote = checkReleasePsbt(psbt, {
-    txid: chain.txid,
-    vout: chain.vout,
+    ...at,
     protocolPubkey,
     userPubkey: chain.userPubkey,
     timelockHeight: chain.timelockHeight,

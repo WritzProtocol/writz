@@ -56,7 +56,7 @@ The light client's checkpoint differs from Bitcoin (W1), or a header on its best
 
 ### Credited deposit mismatch (W9)
 
-`writz-lend` holds a position for a deposit that Bitcoin does not show as recorded: the transaction is missing or unconfirmed, its block is not the light client's canonical block at that height, no output has exactly the position's script and amount, or it had too few confirmations when it was credited.
+`writz-lend` holds a position for a deposit that Bitcoin does not show as recorded: the transaction is missing or unconfirmed, its block is not the light client's canonical block at that height, the output at the position's index does not have exactly the position's script and amount, or it had too few confirmations when it was credited.
 
 - **Confirm.** Check the deposit's txid, block and outputs on two sources the watchtower did not use, against `get_position` at the deposit's outpoint (the `txid` topic and `vout` field of its `deposit` event).
 - **Second position on one transaction (`page`).** A `deposit` event opened a position at another output of a transaction the watchtower already follows. It follows one position per transaction, so the new one is not verified, not watched for a spend and not written off by the watchtower: do those checks by hand for that outpoint until it is closed.

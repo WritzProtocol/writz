@@ -4,7 +4,7 @@ import type { SignTransaction } from "@/lib/wallet/WalletProvider";
 import type { Emit } from "@/lib/flow/engine";
 import { simulateWritzLend } from "./submit";
 import { submitPositionTx } from "./positionTx";
-import { requireOpenPosition } from "./borrow";
+import { recordedOutpoint, requireOpenPosition } from "./borrow";
 
 export interface RepayResult {
   txHash?: string;
@@ -45,13 +45,13 @@ export function repayPlan(
 
 /** Reads the position until the chain reflects a transaction that landed in `ledger`. */
 async function readAfter(
-  position: Pick<ChainPosition, "txid" | "vout">,
+  at: { txid: string; vout: number },
   ledger: number | undefined,
   before: bigint,
   deps: RepayDeps,
 ): Promise<ChainPosition | null> {
   for (let attempt = 0; ; attempt++) {
-    const chain = await deps.read(position.txid, position.vout);
+    const chain = await deps.read(at.txid, at.vout);
     const caughtUp =
       !chain || chain.status !== "active" || (ledger !== undefined ? chain.ledger >= ledger : chain.storedDebtStroops < before);
     if (caughtUp || attempt >= READ_ATTEMPTS) return chain;
@@ -76,18 +76,19 @@ export async function repay(params: {
   const deps = params.deps ?? defaultDeps;
 
   emit?.({ type: "preparing", step: "reading" });
-  let chain = await requireOpenPosition(position, repayer, deps.read);
+  const at = recordedOutpoint(position);
+  let chain = await requireOpenPosition(at, repayer, deps.read);
   const plan = repayPlan(amountStroops, BigInt(position.debtStroops), chain.debtStroops);
 
   const client = writzLendClient(repayer);
   const send = async (amount: bigint, current: Position, keepOpen: boolean) => {
     emit?.({ type: "preparing", step: "building" });
     const tx = await simulateWritzLend(() =>
-      client.repay({ repayer, outpoint: positionOutpoint(chain), usdc_amount: amount }),
+      client.repay({ repayer, outpoint: positionOutpoint(at), usdc_amount: amount }),
     );
     const left = chain.debtStroops > amount ? chain.debtStroops - amount : 0n;
     const updated: Position = { ...current, debtStroops: left.toString(), status: left === 0n ? "closed" : "active" };
-    const intent = { kind: "writz-lend.repay", txid: chain.txid, vout: chain.vout, amount } as const;
+    const intent = { kind: "writz-lend.repay", txid: at.txid, vout: at.vout, amount } as const;
     const sent = await submitPositionTx({ kind: "repay", tx, position: current, updated, intent, signTransaction, emit, keepOpen });
     return { ...sent, updated };
   };
@@ -96,7 +97,7 @@ export async function repay(params: {
   if (!plan.full) return { txHash: result.hash, updated: result.updated };
 
   for (let i = 0; ; i++) {
-    const after = await readAfter(chain, result.ledger, chain.storedDebtStroops, deps);
+    const after = await readAfter(at, result.ledger, chain.storedDebtStroops, deps);
     if (!after || after.status !== "active" || after.debtStroops === 0n || i >= MAX_REMAINDER_REPAYS) {
       const updated: Position =
         after && after.status === "active"

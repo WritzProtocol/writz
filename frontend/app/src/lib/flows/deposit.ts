@@ -173,6 +173,7 @@ async function realRegister(input: RegisterInput): Promise<{ hash: string }> {
 /** Saves the registered position, with the chain's figures, and closes the pending deposit. */
 async function realFinalize(pd: PendingDeposit): Promise<Position> {
   const position = await syncPosition(pd.stellarAddress, pd.btcTxid, {
+    vout: pd.vout,
     stellarTxHash: pd.stellarTxHash,
     createdAt: pd.createdAt,
     index: pd.positionIndex,

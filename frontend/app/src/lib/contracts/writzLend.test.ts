@@ -17,7 +17,9 @@ import {
   positionLedgerKey,
   positionOutpoint,
   projectRates,
+  readPosition,
   toChainPosition,
+  type PositionReads,
   writzLendClient,
   type RateState,
 } from "./writzLend";
@@ -189,6 +191,47 @@ describe("accrueBalance", () => {
     expect(accrueBalance(10n, 0, 60_000)).toBe(10n);
     expect(accrueBalance(10n, 0.05, 0)).toBe(10n);
     expect(accrueBalance(0n, 0.05, 60_000)).toBe(0n);
+  });
+});
+
+describe("readPosition", () => {
+  const TXID = "ab".repeat(31) + "cd";
+  const raw = (txid: string, vout: number): RawPosition => ({
+    btc_txid: internalTxid(txid),
+    btc_satoshis: 5_000_000n,
+    usdc_debt: 0n,
+    p2wsh_script_pubkey: Buffer.from("0020" + "11".repeat(32), "hex"),
+    timelock_height: 300_000,
+    last_update_ledger: 1_000,
+    debt_index: INDEX_ONE,
+    depositor: "GOWNER",
+    status: { tag: "Active", values: undefined },
+    user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
+    collateral_vout: vout,
+  });
+  /** Chain reads whose `get_position` answers `answer` whatever it is asked. */
+  const reads = (answer: RawPosition | undefined) => {
+    const asked: unknown[] = [];
+    const client = {
+      get_position: async (args: unknown) => {
+        asked.push(args);
+        return { result: answer };
+      },
+      get_protocol_state: async () => ({ result: state(0n) }),
+    } as unknown as PositionReads["client"];
+    return { asked, reads: { client, latestLedger: async () => 1_000 } };
+  };
+
+  it("returns the position stored at the outpoint asked for, and null when there is none", async () => {
+    const { asked, reads: r } = reads(raw(TXID, 3));
+    expect(await readPosition(TXID, 3, r)).toMatchObject({ txid: TXID, vout: 3, depositor: "GOWNER" });
+    expect(asked).toEqual([{ outpoint: positionOutpoint({ txid: TXID, vout: 3 }) }]);
+    expect(await readPosition(TXID, 3, reads(undefined).reads)).toBeNull();
+  });
+
+  it("refuses an answer that records another output or another transaction", async () => {
+    await expect(readPosition(TXID, 3, reads(raw(TXID, 0)).reads)).rejects.toThrow("PositionMismatch");
+    await expect(readPosition(TXID, 3, reads(raw("ef".repeat(32), 3)).reads)).rejects.toThrow("PositionMismatch");
   });
 });
 

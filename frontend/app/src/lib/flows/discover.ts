@@ -1,6 +1,7 @@
 import { Buffer } from "buffer";
 import { scValToNative, xdr } from "@stellar/stellar-sdk";
 import { sha256 } from "@noble/hashes/sha2.js";
+import * as bitcoin from "bitcoinjs-lib";
 import { config } from "@/config";
 import { readPosition, writzLendId, type ChainPosition } from "@/lib/contracts/writzLend";
 import { pendingDeposits } from "@/lib/flow/pendingDeposit";
@@ -12,14 +13,17 @@ import { listPositions, savePosition, type Position } from "@/lib/position";
  * not name the depositor, so the list comes from the wallet's own history:
  * Horizon keeps every `deposit` call the account made to `writz-lend`, with
  * its arguments. Each call's raw Bitcoin transaction hashes to the deposit
- * txid, and `get_position` confirms the position and that this wallet owns
- * it. Loans already on this device are refreshed the same way.
+ * txid and holds the output paying the call's script, and `get_position` at
+ * that outpoint confirms the position and that this wallet owns it. Loans
+ * already on this device are refreshed at the output they recorded.
  */
 
 /** One `deposit` call this wallet made to `writz-lend`. */
 export interface DepositCall {
   /** Bitcoin deposit txid, display order. */
   txid: string;
+  /** Index of the output of `txid` that pays the script the call deposited. */
+  vout: number;
   /** Stellar transaction that made the call. */
   stellarTxHash: string;
   /** When the call landed, Unix ms. */
@@ -38,10 +42,17 @@ export interface HorizonInvokeOp {
 /** `writz-lend.deposit` arguments, in order, after the contract address and function name. */
 const DEPOSITOR_ARG = 0;
 const RAW_TX_ARG = 4;
+const SCRIPT_ARG = 5;
 
 /** Display-order txid of a raw Bitcoin transaction (non-witness serialization). */
 export function txidOfRawTx(raw: Uint8Array): string {
   return Buffer.from(sha256(sha256(raw))).reverse().toString("hex");
+}
+
+/** Pure: the first output of a raw Bitcoin transaction paying `script`, the one `deposit` takes; -1 when none does. */
+export function voutPaying(raw: Uint8Array, script: Uint8Array): number {
+  const wanted = Buffer.from(script);
+  return bitcoin.Transaction.fromBuffer(Buffer.from(raw)).outs.findIndex((o) => wanted.equals(o.script));
 }
 
 const native = (b64: string): unknown => scValToNative(xdr.ScVal.fromXDR(b64, "base64"));
@@ -50,14 +61,17 @@ const native = (b64: string): unknown => scValToNative(xdr.ScVal.fromXDR(b64, "b
 export function depositCallOf(op: HorizonInvokeOp, contractId: string, owner: string): DepositCall | null {
   if (op.type !== "invoke_host_function" || op.transaction_successful === false) return null;
   const params = op.parameters ?? [];
-  if (params.length < 2 + RAW_TX_ARG + 1) return null;
+  if (params.length < 2 + SCRIPT_ARG + 1) return null;
   try {
     if (native(params[0].value) !== contractId || native(params[1].value) !== "deposit") return null;
     const args = params.slice(2);
     if (native(args[DEPOSITOR_ARG].value) !== owner) return null;
     const raw = native(args[RAW_TX_ARG].value);
-    if (!(raw instanceof Uint8Array)) return null;
-    return { txid: txidOfRawTx(raw), stellarTxHash: op.transaction_hash, at: Date.parse(op.created_at) };
+    const script = native(args[SCRIPT_ARG].value);
+    if (!(raw instanceof Uint8Array) || !(script instanceof Uint8Array)) return null;
+    const vout = voutPaying(raw, script);
+    if (vout === -1) return null;
+    return { txid: txidOfRawTx(raw), vout, stellarTxHash: op.transaction_hash, at: Date.parse(op.created_at) };
   } catch {
     return null;
   }
@@ -105,7 +119,7 @@ function localStatus(chain: ChainPosition, prior?: Position): Position["status"]
 export function mergeChainPosition(
   chain: ChainPosition,
   prior: Position | undefined,
-  fresh: { owner: string; index: number; createdAt: number; stellarTxHash?: string },
+  fresh: { owner: string; vout: number; index: number; createdAt: number; stellarTxHash?: string },
 ): Position {
   return {
     ...prior,
@@ -119,7 +133,7 @@ export function mergeChainPosition(
     status: localStatus(chain, prior),
     btcPubkey: chain.userPubkey,
     timelockHeight: chain.timelockHeight,
-    vout: chain.vout,
+    vout: fresh.vout,
     stellarTxHash: prior?.stellarTxHash ?? fresh.stellarTxHash,
   };
 }
@@ -134,8 +148,7 @@ export function nextIndex(used: Iterable<number>): number {
 
 export interface DiscoverDeps {
   depositCalls(owner: string): Promise<DepositCall[]>;
-  /** The position at `vout` when the caller knows it; otherwise the one found for the txid. */
-  readPosition(txid: string, vout?: number): Promise<ChainPosition | null>;
+  readPosition(txid: string, vout: number): Promise<ChainPosition | null>;
   list(owner: string): Position[];
   save(position: Position): void;
   /** The deposit in progress and the loan index it reserved, if any. */
@@ -154,17 +167,24 @@ export const discoverDeps: DiscoverDeps = {
   },
 };
 
-/** Reads one loan from the chain and saves it locally. Returns null when the chain has no position for this wallet. */
+/**
+ * Reads one loan from the chain and saves it locally. The output read is the
+ * one this device recorded, else the one given, else the one of the deposit
+ * in progress; a loan with none of them is not read. Returns null when the
+ * chain has no position for this wallet there.
+ */
 export async function syncPosition(
   owner: string,
   txid: string,
-  extra: { stellarTxHash?: string; createdAt?: number; index?: number } = {},
+  extra: { vout?: number; stellarTxHash?: string; createdAt?: number; index?: number } = {},
   deps: DiscoverDeps = discoverDeps,
 ): Promise<Position | null> {
   const local = deps.list(owner);
   const prior = local.find((p) => p.id === txid);
   const pending = deps.pending(owner);
-  const chain = await deps.readPosition(txid, prior?.vout ?? (pending?.txid === txid ? pending.vout : undefined));
+  const vout = prior?.vout ?? extra.vout ?? (pending?.txid === txid ? pending.vout : undefined);
+  if (vout === undefined) return null;
+  const chain = await deps.readPosition(txid, vout);
   if (!chain || chain.depositor !== owner) return null;
   const index =
     prior?.index ??
@@ -172,6 +192,7 @@ export async function syncPosition(
     (pending?.txid === txid ? pending.index : nextIndex([...local.map((p) => p.index), ...(pending ? [pending.index] : [])]));
   const position = mergeChainPosition(chain, prior, {
     owner,
+    vout,
     index,
     createdAt: extra.createdAt ?? Date.now(),
     stellarTxHash: extra.stellarTxHash,
@@ -199,7 +220,8 @@ export async function discoverPositions(owner: string, deps: DiscoverDeps = disc
   let found = 0;
   for (const txid of txids) {
     const call = calls.find((c) => c.txid === txid);
-    const position = await syncPosition(owner, txid, { stellarTxHash: call?.stellarTxHash, createdAt: call?.at }, deps);
+    const extra = { vout: call?.vout, stellarTxHash: call?.stellarTxHash, createdAt: call?.at };
+    const position = await syncPosition(owner, txid, extra, deps);
     if (position) found++;
     // A loan this device knows but the chain does not answer for stays as it is: a lagging read is not a missing loan.
     else if (known.has(txid)) found++;

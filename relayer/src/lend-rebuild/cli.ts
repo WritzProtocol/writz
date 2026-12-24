@@ -119,9 +119,6 @@ async function main(): Promise<void> {
   console.log(`Repaid in full:       ${report.repaidInFull}`);
   console.log(`Missing releases:     ${report.missingReleases.length}`);
   for (const position of report.missingReleases) console.log(`  ${outpointKey(position)}`);
-  for (const { txid, vout } of report.notQueued) {
-    console.log(`Not queued, run again once the other output of its transaction is released: ${txid}:${vout}`);
-  }
   console.log(report.swapped ? "Verified against the chain and swapped in." : "Verified against the chain. Dry run: nothing changed.");
 }
 

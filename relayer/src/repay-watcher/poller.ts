@@ -95,8 +95,7 @@ export interface PollCycleDeps {
 /**
  * Runs a single poll cycle: fetch events since the persisted cursor, and
  * record every `repay_full` together with the new cursor. A failed read or
- * write leaves the cursor in place, so nothing is skipped. A repayment the
- * store cannot queue is logged as an error.
+ * write leaves the cursor in place, so nothing is skipped.
  *
  * Exported (separately from `startRepayWatcher`) so it can be unit tested
  * against a mocked `EventsServer`, without needing a real Soroban RPC
@@ -121,12 +120,7 @@ export async function runPollCycle(deps: PollCycleDeps): Promise<void> {
     const { topic0, txid, vout } = decodeEvent(event);
     if (topic0 === REPAY_FULL_TOPIC && txid) repaid.push({ txid: txid.toString("hex"), vout });
   }
-  for (const { txid, vout } of store.recordBatch(contractId, repaid, response.cursor, now())) {
-    console.error(
-      `[repay-watcher] release for ${txid}:${vout} was not queued: another output of the same transaction ` +
-        "is still pending. Run rebuild-lend-state once that one is published",
-    );
-  }
+  store.recordBatch(contractId, repaid, response.cursor, now());
 }
 
 export interface ReleaseSweepDeps {
@@ -148,19 +142,20 @@ export async function runReleaseSweep(deps: ReleaseSweepDeps): Promise<void> {
   const { store, contractId, publish, isPublished } = deps;
   const now = deps.now ?? Date.now;
   for (const row of store.due(contractId, now())) {
+    const label = row.vout === null ? row.txid : `${row.txid}:${row.vout}`;
     try {
       if (row.vout === null) throw new Error(NO_OUTPUT_INDEX);
       const position = { txid: Buffer.from(row.txid, "hex"), vout: row.vout };
       await publish(position);
       if (!(await isPublished(position))) throw new Error("published, but the release is not visible on chain yet");
-      store.remove(contractId, row.txid);
-      console.log(`[repay-watcher] published release PSBT for ${row.txid}`);
+      store.remove(contractId, row);
+      console.log(`[repay-watcher] published release PSBT for ${label}`);
     } catch (e) {
       const message = e instanceof Error ? e.message.split("\n")[0]! : String(e);
-      store.markFailed(contractId, row.txid, message, now());
+      store.markFailed(contractId, row, message, now());
       const stuck = row.attempts + 1 >= MAX_RELEASE_ATTEMPTS;
       console.error(
-        `[repay-watcher] ${stuck ? "giving up on" : "failed to publish"} release for ${row.txid}: ${message}`,
+        `[repay-watcher] ${stuck ? "giving up on" : "failed to publish"} release for ${label}: ${message}`,
       );
     }
   }

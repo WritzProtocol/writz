@@ -139,7 +139,7 @@ openReleaseStore(watcherDbPath()).recordBatch(process.env.WRITZ_LEND_ID, repaid,
 
 3. Start the relayer and confirm `get_release_psbt` returns a value for each one.
 
-Never write ad-hoc PSBT signing for this. `handleRepayFull` also checks the position's script against the protocol key and against the output named, and refuses to co-sign on a mismatch. A row with no `vout` (recorded before positions were keyed by the collateral outpoint) is never co-signed: its `last_error` says so. The table holds one row per transaction, so a second output of a transaction whose release is still pending is logged as not queued; `rebuild-lend-state` queues it once the first is published.
+Never write ad-hoc PSBT signing for this. `handleRepayFull` also checks the position's script against the protocol key and against the output named, and refuses to co-sign on a mismatch. A row whose `vout` is `-1` names no output (it was recorded before positions were keyed by the collateral outpoint) and is never co-signed: its `last_error` says so. The table holds one row per collateral outpoint, so two outputs of one transaction are released independently.
 
 ## Stuck releases
 

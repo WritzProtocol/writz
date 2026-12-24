@@ -26,8 +26,9 @@ Backup: `exportPositions` / `importPositions` (versioned envelope).
 `writz-lend` has no owner index. `lib/flows/discover.ts` rebuilds the list
 from the chain: it reads the wallet's own `deposit` calls to `writz-lend`
 from Horizon's operation history, hashes each call's raw Bitcoin
-transaction into the deposit txid, and confirms each one with `get_position`
-(the depositor must be this wallet). A deposit whose output index this device
-does not hold yet is looked up by txid, at the lowest output that has a
-position, and the index the chain records is saved with it. Positions already on this device are
-refreshed the same way.
+transaction into the deposit txid, finds in that transaction the output
+paying the script the call deposited, and confirms the position at that
+outpoint with `get_position` (the depositor must be this wallet). The output
+index saved with a loan always comes from that match or from the deposit
+this device made, never from a search of the contract's storage. Positions
+already on this device are refreshed at the output they recorded.
