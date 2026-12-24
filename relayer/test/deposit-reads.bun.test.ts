@@ -1,6 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
-import { decodeDepositTxid, positionExists, readMinConfirmations } from "../src/lend/deposit-reads";
+import {
+  decodeDepositTxid,
+  POSITION_EVENT_KINDS,
+  PositionEventIndex,
+  positionEventsFilters,
+  positionExists,
+  positionFactsOf,
+  readMinConfirmations,
+  type DepositEventFilter,
+} from "../src/lend/deposit-reads";
+import { cursorForLedger } from "../src/rpc-cursor";
 
 // The writz-lend testnet deployment; only its address encoding matters here.
 const LEND = "CCMSOCBVX2S645MQFFXJRHVHRWH2NY62KLOJXNDYFOJRYHIC47EO6ZZK";
@@ -49,6 +59,66 @@ describe("decodeDepositTxid", () => {
     expect(decodeDepositTxid([sym("borrow"), bytes(TXID_INTERNAL)])).toBeUndefined();
     expect(decodeDepositTxid([sym("deposit")])).toBeUndefined();
     expect(decodeDepositTxid([sym("deposit"), bytes("abcd")])).toBeUndefined();
+  });
+});
+
+describe("position event index", () => {
+  const KEEPER = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+  const RUNG = "0f".repeat(32);
+  const keeper = Address.fromString(KEEPER).toScVal();
+  const map = (fields: Record<string, xdr.ScVal>) =>
+    xdr.ScVal.scvMap(Object.entries(fields).map(([k, val]) => new xdr.ScMapEntry({ key: sym(k), val })));
+  const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
+  const event = (kind: string, ledger: number, extra: xdr.ScVal[], data: Record<string, xdr.ScVal>) => ({
+    topic: [sym(kind), bytes(TXID_INTERNAL), ...extra], value: map(data), txHash: `h${ledger}`, ledger, ledgerClosedAt: `t${ledger}`,
+  });
+  /** RPC's rule: a pattern matches events with the same number of topics. */
+  const matches = (filters: DepositEventFilter[], topic: xdr.ScVal[]) =>
+    filters.some((f) => f.topics.some((p) => p.length === topic.length && p.every((t, i) => t === "*" || t === topic[i]!.toXDR("base64"))));
+
+  it("covers every kind within RPC's five patterns per filter", () => {
+    const filters = positionEventsFilters(LEND);
+    expect(filters).toHaveLength(2);
+    for (const f of filters) expect(f.topics.length).toBeLessThanOrEqual(5);
+    expect(filters.flatMap((f) => f.topics.map((t) => t[0]))).toEqual(POSITION_EVENT_KINDS.map((k) => sym(k).toXDR("base64")));
+  });
+
+  it("sends two filters and returns the liquidation events in ledger order", async () => {
+    const events = [
+      event("deposit", 10, [], {}),
+      event("liquidation_opened", 11, [keeper], { deadline_height: u32(900), rung: u32(2), rung_txid: bytes(RUNG) }),
+      event("rung_cosigned", 12, [], { rung: u32(2), rung_txid: bytes(RUNG) }),
+      event("liquidation_settled", 13, [], { rung_txid: bytes(RUNG) }),
+      event("liquidation_refunded", 14, [keeper], {}),
+    ];
+    const requests: { filters: DepositEventFilter[] }[] = [];
+    const index = new PositionEventIndex({
+      contractId: LEND,
+      freshForMs: 1_000,
+      server: {
+        getHealth: async () => ({ oldestLedger: 1, latestLedger: 20 }),
+        getEvents: async (request) => {
+          requests.push(request);
+          return { events: events.filter((e) => matches(request.filters, e.topic)), cursor: cursorForLedger(20), latestLedger: 20 };
+        },
+      },
+    });
+    const history = await index.history(TXID_INTERNAL);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.filters).toHaveLength(2);
+    expect(history.map(({ kind, account, rung, rungTxid, deadlineHeight }) => ({ kind, account, rung, rungTxid, deadlineHeight }))).toEqual([
+      { kind: "deposit", account: undefined, rung: undefined, rungTxid: undefined, deadlineHeight: undefined },
+      { kind: "liquidation_opened", account: KEEPER, rung: 2, rungTxid: RUNG, deadlineHeight: 900 },
+      { kind: "rung_cosigned", account: undefined, rung: 2, rungTxid: RUNG, deadlineHeight: undefined },
+      { kind: "liquidation_settled", account: undefined, rung: undefined, rungTxid: RUNG, deadlineHeight: undefined },
+      { kind: "liquidation_refunded", account: KEEPER, rung: undefined, rungTxid: undefined, deadlineHeight: undefined },
+    ]);
+  });
+});
+
+describe("positionFactsOf", () => {
+  it("reads a position in liquidation", () => {
+    expect(positionFactsOf({ depositor: "G", status: ["Liquidating"], usdc_debt: 5n })).toEqual({ depositor: "G", status: "liquidating", debtStroops: 5n });
   });
 });
 

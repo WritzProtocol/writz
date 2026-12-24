@@ -59,6 +59,8 @@ const chain = (over: Partial<LendChainReader> = {}): LendChainReader => ({
   scaledSupply: async () => 700n,
   totalScaledSupply: async () => 700n,
   hasRelease: async () => false,
+  escrowStatus: async () => null,
+  rungCosigned: async () => false,
   ...over,
 });
 

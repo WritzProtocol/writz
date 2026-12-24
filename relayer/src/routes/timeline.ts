@@ -43,7 +43,23 @@ const OWNER_OPERATION_PAGES = 5;
  * The app's types (frontend/app/src/lib/receive/timeline.ts), field for
  * field, plus `url`: the explorer page of `hash`.
  */
-export type TimelineKind = "btc_lock" | "verified" | "borrowed" | "received" | "repaid" | "released";
+export type TimelineKind =
+  | "btc_lock"
+  | "verified"
+  | "borrowed"
+  | "received"
+  | "repaid"
+  /** The keeper's payment entered escrow. */
+  | "liquidated"
+  /** The protocol published its signature of the selected liquidation transaction. */
+  | "cosigned"
+  /** The escrow went back to the keeper and the loan is active again. */
+  | "refunded"
+  | "released"
+  /** The selected liquidation transaction, on Bitcoin. */
+  | "liquidation_tx"
+  /** That transaction was proved and the escrow went to the lenders. */
+  | "settled";
 export type TimelineChain = "bitcoin" | "stellar" | "base-sepolia";
 
 export interface TimelineEvent {
@@ -52,7 +68,7 @@ export interface TimelineEvent {
   hash: string;
   /** Unix ms, when known. */
   at: number | null;
-  /** For `received`: "as XLM", "as EURC", "sent to Base Sepolia", "on Base Sepolia". For a liquidation: "by liquidation". */
+  /** For `received`: "as XLM", "as EURC", "sent to Base Sepolia", "on Base Sepolia". */
   detail?: string;
   url: string;
 }
@@ -64,7 +80,7 @@ export interface Timeline {
   positionId: string;
   /** The depositor's Stellar address; null only if neither the position nor a borrow names it. */
   owner: string | null;
-  /** writz-lend's `PositionStatus` ("Active", "Closed", "Liquidated", "Defaulted"); null when the entry is not readable. */
+  /** writz-lend's `PositionStatus` ("Active", "Closed", "Liquidating", "Liquidated", "Defaulted"); null when the entry is not readable. */
   status: string | null;
   /** False when a source could not be read in full; `gaps` says which. */
   complete: boolean;
@@ -117,12 +133,37 @@ export function mintFromRelayView(view: CctpRelayView | undefined): MintRecord |
   return { mintHash: view.mintHash, at: Date.parse(view.updatedAt) };
 }
 
-const RANK: Record<TimelineKind, number> = { btc_lock: 0, verified: 1, borrowed: 2, received: 3, repaid: 4, released: 5 };
-const PHASE: Record<TimelineKind, number> = { btc_lock: 0, verified: 1, borrowed: 2, received: 2, repaid: 2, released: 3 };
+const RANK: Record<TimelineKind, number> = {
+  btc_lock: 0,
+  verified: 1,
+  borrowed: 2,
+  received: 3,
+  repaid: 4,
+  liquidated: 5,
+  cosigned: 6,
+  refunded: 7,
+  released: 8,
+  liquidation_tx: 9,
+  settled: 10,
+};
+const PHASE: Record<TimelineKind, number> = {
+  btc_lock: 0,
+  verified: 1,
+  borrowed: 2,
+  received: 2,
+  repaid: 2,
+  liquidated: 2,
+  cosigned: 2,
+  refunded: 2,
+  released: 3,
+  liquidation_tx: 3,
+  settled: 3,
+};
 
 /**
  * Chain order, the same as the app's `orderTimeline`: the lock and its
- * verification first, the release last, and between them time decides, an
+ * verification first, the release or the liquidation transaction and its
+ * settlement last, and between them time decides, an
  * unknown time after known ones, then cycle order.
  */
 export function orderTimeline<E extends Omit<TimelineEvent, "url">>(events: readonly E[]): E[] {
@@ -261,6 +302,15 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     gaps.push("stellar: this position is older than the Stellar RPC event window; its earlier steps are not shown");
   }
 
+  // The rung of the latest liquidation. The contract keeps txids in internal
+  // byte order, and reversing the bytes is its own inverse.
+  const rungTxid = history.filter((e) => e.rungTxid).at(-1)?.rungTxid;
+  const selectedRung = rungTxid && toInternalTxid(rungTxid);
+  // Without its events, a spend of a liquidated position could be either one.
+  const rungUnknown =
+    (position?.status === "Liquidating" || position?.status === "Liquidated") &&
+    !history.some((e) => e.kind === "liquidate" || e.kind === "liquidation_opened" || e.rungTxid);
+
   // Bitcoin: the lock, then the transaction that spent the locked output.
   try {
     const tx = await deps.bitcoinTx(btcTxid);
@@ -268,8 +318,11 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     const vout = tx && position ? tx.vout.findIndex((o) => o.scriptpubkey === position.p2wshScriptPubkey) : -1;
     if (tx && vout >= 0) {
       const spend = (await deps.outspends(btcTxid))[vout];
-      if (spend?.spent && spend.txid) {
-        events.push({ kind: "released", chain: "bitcoin", hash: spend.txid, at: blockTimeMs(spend.status) });
+      if (spend?.spent && spend.txid && rungUnknown) {
+        gaps.push(`bitcoin: ${spend.txid} spent the deposit, but the liquidation's events are no longer available to tell whether it is the liquidation transaction`);
+      } else if (spend?.spent && spend.txid) {
+        const kind = spend.txid === selectedRung ? "liquidation_tx" : "released";
+        events.push({ kind, chain: "bitcoin", hash: spend.txid, at: blockTimeMs(spend.status) });
       }
     } else if (tx && position) {
       gaps.push("bitcoin: no output of this transaction carries the position's script, so its release cannot be looked up");
@@ -287,8 +340,14 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     else if (e.kind === "borrow") events.push({ kind: "borrowed", chain: "stellar", hash: e.stellarTxHash, at });
     else if (e.kind === "repay" || e.kind === "repay_full") {
       events.push({ kind: "repaid", chain: "stellar", hash: e.stellarTxHash, at });
-    } else if (e.kind === "liquidate") {
-      events.push({ kind: "repaid", chain: "stellar", hash: e.stellarTxHash, at, detail: "by liquidation" });
+    } else if (e.kind === "liquidate" || e.kind === "liquidation_opened") {
+      events.push({ kind: "liquidated", chain: "stellar", hash: e.stellarTxHash, at });
+    } else if (e.kind === "rung_cosigned") {
+      events.push({ kind: "cosigned", chain: "stellar", hash: e.stellarTxHash, at });
+    } else if (e.kind === "liquidation_settled") {
+      events.push({ kind: "settled", chain: "stellar", hash: e.stellarTxHash, at });
+    } else if (e.kind === "liquidation_refunded") {
+      events.push({ kind: "refunded", chain: "stellar", hash: e.stellarTxHash, at });
     }
   }
 
@@ -340,7 +399,8 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
  * with its explorer link: the Bitcoin lock (mempool.space), its verification
  * and every borrow and repay on Stellar (stellar.expert), how each borrow was
  * received (a swap to XLM, or a CCTP burn on Stellar and its mint on Base
- * Sepolia, Basescan), and the Bitcoin transaction that spent the lock.
+ * Sepolia, Basescan), a liquidation from its opening to its settlement or
+ * refund, and the Bitcoin transaction that spent the lock.
  * `btcTxid` is in display byte order.
  *
  * Success 200:

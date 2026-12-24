@@ -2,7 +2,8 @@
  * Decodes a `writz-lend` RPC event into an archive row.
  *
  * Every archived event has its subject in the second topic: the position
- * txid (including `written_off`, a defaulted position's write-off), the
+ * txid (including `written_off`, a defaulted position's write-off, and the
+ * liquidation, ladder and co-signature events), the
  * supplier's address, the account that paid a `loss_covered`, or for the
  * guardian events the admin who set the guardian and the guardian who
  * paused. Other administrative events are
@@ -18,7 +19,13 @@ const ARCHIVED = new Set([
   "borrow",
   "repay",
   "repay_full",
+  // Emitted only by contracts deployed before liquidations settled by proof.
   "liquidate",
+  "ladder_stored",
+  "liquidation_opened",
+  "rung_cosigned",
+  "liquidation_settled",
+  "liquidation_refunded",
   "written_off",
   "loss_covered",
   "supply",

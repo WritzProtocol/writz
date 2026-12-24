@@ -9,9 +9,8 @@
  *     storage. The contract has no getter for its config, and the constructor
  *     is the only writer of that field, so one read per process is enough.
  *
- *   - Which Stellar transactions acted on this position? `deposit`, `borrow`,
- *     `repay`, `repay_full` and `liquidate` events are published only by a
- *     successful call, each with the Bitcoin txid (internal byte order) as its
+ *   - Which Stellar transactions acted on this position? The events in
+ *     `POSITION_EVENT_KINDS` are published only by a successful call, each with the Bitcoin txid (internal byte order) as its
  *     second topic. Stellar RPC keeps events for a rolling window (about 7
  *     days on testnet), so a position older than that has no events left; its
  *     `Position` entry still proves it was registered, and that is reported
@@ -35,7 +34,18 @@ export interface DepositRecord {
 }
 
 /** The writz-lend events that name a position, by their first topic. */
-export const POSITION_EVENT_KINDS = ["deposit", "borrow", "repay", "repay_full", "liquidate"] as const;
+export const POSITION_EVENT_KINDS = [
+  "deposit",
+  "borrow",
+  "repay",
+  "repay_full",
+  // Emitted only by contracts deployed before liquidations settled by proof.
+  "liquidate",
+  "liquidation_opened",
+  "rung_cosigned",
+  "liquidation_settled",
+  "liquidation_refunded",
+] as const;
 export type PositionEventKind = (typeof POSITION_EVENT_KINDS)[number];
 
 /** What a position event says, decoded from its topics and data. */
@@ -47,6 +57,15 @@ export interface DecodedPositionEvent {
   account?: string;
   /** USDC stroops of a borrow or a partial repay. */
   amount?: string;
+  /** Index of the selected pre-signed transaction, of an opened or co-signed liquidation. */
+  rung?: number;
+  /**
+   * Bitcoin txid of that transaction, internal byte order. For a settled
+   * liquidation, the txid that was proved.
+   */
+  rungTxid?: string;
+  /** Bitcoin height an opened liquidation must be co-signed by. */
+  deadlineHeight?: number;
 }
 
 /** One position event and the Stellar transaction that emitted it. */
@@ -105,21 +124,36 @@ export function decodePositionEvent(event: { topic: unknown[]; value?: unknown }
   if (event.value === undefined) return out;
   const data = scValToNative(event.value as never) as Record<string, unknown> | null;
   if (!data || typeof data !== "object") return out;
-  const account = data.borrower ?? data.repayer ?? data.keeper;
+  // The keeper is a third topic in the events that settle by proof.
+  const keeper = topic.length > 2 ? (scValToNative(topic[2] as never) as unknown) : data.keeper;
+  const account = data.borrower ?? data.repayer ?? keeper;
   if (typeof account === "string") out.account = account;
   if (typeof data.usdc_amount === "bigint") out.amount = data.usdc_amount.toString();
+  if (typeof data.rung === "number") out.rung = data.rung;
+  if (data.rung_txid instanceof Uint8Array) out.rungTxid = Buffer.from(data.rung_txid).toString("hex");
+  if (typeof data.deadline_height === "number") out.deadlineHeight = data.deadline_height;
   return out;
 }
 
-function positionEventsFilter(contractId: string): DepositEventFilter {
+/** Topic patterns one RPC event filter may hold. */
+const MAX_TOPICS_PER_FILTER = 5;
+/** Events with a third topic, the keeper. A pattern matches only events with its number of topics. */
+const KEEPER_TOPIC_KINDS: readonly PositionEventKind[] = ["liquidation_opened", "liquidation_refunded"];
+
+/** One topic pattern per kind, split over as many filters as they need, for one `getEvents` request. */
+export function positionEventsFilters(contractId: string): DepositEventFilter[] {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { xdr } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
-  return {
-    type: "contract",
-    contractIds: [contractId],
-    // One topic filter per kind, five in all, the most one filter may hold.
-    topics: POSITION_EVENT_KINDS.map((kind) => [xdr.ScVal.scvSymbol(kind).toXDR("base64"), "*"]),
-  };
+  const patterns = POSITION_EVENT_KINDS.map((kind) => [
+    xdr.ScVal.scvSymbol(kind).toXDR("base64"),
+    "*",
+    ...(KEEPER_TOPIC_KINDS.includes(kind) ? ["*"] : []),
+  ]);
+  const filters: DepositEventFilter[] = [];
+  for (let i = 0; i < patterns.length; i += MAX_TOPICS_PER_FILTER) {
+    filters.push({ type: "contract", contractIds: [contractId], topics: patterns.slice(i, i + MAX_TOPICS_PER_FILTER) });
+  }
+  return filters;
 }
 
 export interface PositionEventIndexOptions {
@@ -128,8 +162,8 @@ export interface PositionEventIndexOptions {
   /** A refresh younger than this is reused instead of asking the RPC again. */
   freshForMs: number;
   now?: () => number;
-  /** Defaults to the real position-event topic filter and XDR decoding. */
-  filter?: DepositEventFilter;
+  /** Default to the real position-event topic filters and XDR decoding. */
+  filters?: DepositEventFilter[];
   decode?: (event: { topic: unknown[]; value?: unknown }) => DecodedPositionEvent | undefined;
 }
 
@@ -147,12 +181,12 @@ export class PositionEventIndex {
   private inflight: Promise<void> | null = null;
   private readonly now: () => number;
   private readonly decode: (event: { topic: unknown[]; value?: unknown }) => DecodedPositionEvent | undefined;
-  private filterValue: DepositEventFilter | undefined;
+  private filterValues: DepositEventFilter[] | undefined;
 
   constructor(private readonly options: PositionEventIndexOptions) {
     this.now = options.now ?? Date.now;
     this.decode = options.decode ?? decodePositionEvent;
-    this.filterValue = options.filter;
+    this.filterValues = options.filters;
   }
 
   /** The `deposit` record for `txidInternal`, after bringing the index up to the tip. */
@@ -191,13 +225,13 @@ export class PositionEventIndex {
     return this.inflight;
   }
 
-  private filter(): DepositEventFilter {
-    this.filterValue ??= positionEventsFilter(this.options.contractId);
-    return this.filterValue;
+  private filters(): DepositEventFilter[] {
+    this.filterValues ??= positionEventsFilters(this.options.contractId);
+    return this.filterValues;
   }
 
   private async walk(): Promise<void> {
-    const filters = [this.filter()];
+    const filters = this.filters();
     for (let page = 0; page < MAX_PAGES_PER_REFRESH; page++) {
       let res: Awaited<ReturnType<DepositEventsServer["getEvents"]>>;
       if (this.cursor) {
@@ -291,7 +325,7 @@ export async function positionExists(
 export interface PositionSummary {
   /** The depositor's Stellar address; the only account that can borrow against it. */
   depositor: string;
-  /** "Active", "Closed", "Liquidated" or "Defaulted". */
+  /** "Active", "Closed", "Liquidating", "Liquidated" or "Defaulted". */
   status: string;
   /** The deposit's 34-byte P2WSH scriptPubKey, hex: the output a release spends. */
   p2wshScriptPubkey: string;
@@ -338,7 +372,7 @@ export async function readUsdcToken(server: LedgerEntriesServer, contractId: str
 /** The fields of a `writz-lend` `Position` the onboarding funnel checks. */
 export interface PositionFacts {
   depositor: string;
-  status: "active" | "closed" | "liquidated";
+  status: "active" | "closed" | "liquidating" | "liquidated";
   debtStroops: bigint;
 }
 
@@ -365,7 +399,7 @@ export async function readPositionFacts(
 export function positionFactsOf(raw: Record<string, unknown>): PositionFacts {
   const statusRaw = Array.isArray(raw.status) ? raw.status[0] : raw.status;
   const status = String(statusRaw).toLowerCase();
-  if (status !== "active" && status !== "closed" && status !== "liquidated") {
+  if (status !== "active" && status !== "closed" && status !== "liquidating" && status !== "liquidated") {
     throw new Error(`writz-lend returned an unknown position status: ${String(statusRaw)}`);
   }
   const debt = raw.usdc_debt;

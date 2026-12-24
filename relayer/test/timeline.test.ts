@@ -127,9 +127,57 @@ describe('GET /timeline/:btcTxid - the full cycle', () => {
     expect(res.body.events.some((e: { hash: string }) => e.hash === h('4'))).toBe(true);
   });
 
-  test('a liquidation is the step that repaid the debt', async () => {
+  // The rung as the contract stores it (internal order) and as Bitcoin shows it.
+  const RUNG_INTERNAL = POSITION_ID.replace(/^20/, 'aa');
+  const RUNG = TXID.replace(/20$/, 'aa');
+  const spentBy = (txid: string) =>
+    jest.fn().mockResolvedValue([{ spent: false }, { spent: true, txid, vin: 0, status: { confirmed: true, block_height: 12, block_hash: 'd', block_time: (T0 + 70_000) / 1000 } }]);
+  const LIQUIDATION = [
+    record('deposit', h('1'), 0),
+    record('borrow', h('2'), 10, { account: OWNER }),
+    record('liquidation_opened', h('6'), 50, { account: 'GKEEPER', rung: 2, rungTxid: RUNG_INTERNAL }),
+    record('rung_cosigned', h('7'), 60, { rung: 2, rungTxid: RUNG_INTERNAL }),
+    record('liquidation_settled', h('8'), 80, { rungTxid: RUNG_INTERNAL }),
+  ];
+  const inLiquidation = (status: string, history: PositionEventRecord[], spender: string) =>
+    deps({
+      history: jest.fn().mockResolvedValue(history),
+      position: jest.fn().mockResolvedValue({ depositor: OWNER, status, p2wshScriptPubkey: SCRIPT }),
+      outspends: spentBy(spender),
+      ownerOperations: jest.fn().mockResolvedValue({ operations: [], truncated: false }),
+    });
+  const kinds = (res: { body: { events: { kind: string }[] } }) => res.body.events.map((e) => e.kind);
+
+  test('a liquidation: every step from the escrow to its settlement, in order', async () => {
+    const res = await get(inLiquidation('Liquidated', LIQUIDATION, RUNG));
+    expect(kinds(res)).toEqual(['btc_lock', 'verified', 'borrowed', 'liquidated', 'cosigned', 'liquidation_tx', 'settled']);
+    expect(res.body.events[5]).toEqual({ kind: 'liquidation_tx', chain: 'bitcoin', hash: RUNG, at: T0 + 70_000, url: `btc/${RUNG}` });
+    expect(res.body.events[6]).toEqual({ kind: 'settled', chain: 'stellar', hash: h('8'), at: T0 + 80_000, url: `xlm/${h('8')}` });
+    expect(res.body).toMatchObject({ status: 'Liquidated', complete: true });
+  });
+
+  test('a spend that is not the selected rung is still a release', async () => {
+    const res = await get(inLiquidation('Liquidating', LIQUIDATION.slice(0, 4), RELEASE));
+    expect(res.body.events.at(-1)).toMatchObject({ kind: 'released', hash: RELEASE });
+    expect(kinds(res)).not.toContain('liquidation_tx');
+  });
+
+  test('a refunded liquidation, then a repayment and its release', async () => {
+    const history = [...LIQUIDATION.slice(0, 3), record('liquidation_refunded', h('8'), 60, { account: 'GKEEPER' }), record('repay_full', h('5'), 65)];
+    const res = await get(inLiquidation('Closed', history, RELEASE));
+    expect(kinds(res)).toEqual(['btc_lock', 'verified', 'borrowed', 'liquidated', 'refunded', 'repaid', 'released']);
+  });
+
+  test('a spend of a liquidated position whose events have expired is not guessed', async () => {
+    const res = await get(inLiquidation('Liquidated', [], RUNG));
+    expect(kinds(res)).toEqual(['btc_lock']);
+    expect(res.body.complete).toBe(false);
+    expect(res.body.gaps.some((g: string) => g.includes(RUNG))).toBe(true);
+  });
+
+  test('a liquidation on the superseded contract', async () => {
     const res = await get(deps({ history: jest.fn().mockResolvedValue([record('deposit', h('1'), 0), record('liquidate', h('9'), 50)]) }));
-    expect(res.body.events).toContainEqual({ kind: 'repaid', chain: 'stellar', hash: h('9'), at: T0 + 50_000, detail: 'by liquidation', url: `xlm/${h('9')}` });
+    expect(res.body.events).toContainEqual({ kind: 'liquidated', chain: 'stellar', hash: h('9'), at: T0 + 50_000, url: `xlm/${h('9')}` });
   });
 
   test('an unconfirmed lock and release have no time', async () => {
