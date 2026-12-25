@@ -62,6 +62,18 @@ describe("depositCallOf", () => {
     });
   });
 
+  it("finds a deposit built with eleven arguments, the depositor at 0 and raw_tx at 4", () => {
+    const base = op();
+    const appended = [
+      param(xdr.ScVal.scvBytes(Buffer.alloc(22, 6)), "Bytes"),
+      param(xdr.ScVal.scvVec([xdr.ScVal.scvBytes(Buffer.alloc(65, 7)), xdr.ScVal.scvBytes(Buffer.alloc(65, 8))]), "Vec"),
+    ];
+    const eleven = { ...base, parameters: [...(base.parameters ?? []), ...appended] };
+    expect(eleven.parameters).toHaveLength(2 + 11);
+    expect(depositCallOf(eleven, CONTRACT, OWNER)?.txid).toBe(TXID);
+    expect(depositCallOf(eleven, CONTRACT, OTHER)).toBeNull();
+  });
+
   it("ignores failed calls, other functions, other contracts and other depositors", () => {
     expect(depositCallOf(op({ ok: false }), CONTRACT, OWNER)).toBeNull();
     expect(depositCallOf(op({ fn: "borrow" }), CONTRACT, OWNER)).toBeNull();
