@@ -200,8 +200,10 @@ pub fn verify_transaction(block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>,
 Runs exactly once, atomically, as part of deployment (`__constructor`): no separate initialize transaction exists for anyone to front-run (GHSA-422m-f73x-fh58).
 
 ```rust
-pub fn __constructor(admin: Address, spv_contract: Address, usdc_token: Address, oracle: Address, keeper: Address, relayer: Address, protocol_pubkey: BytesN<33>, min_confirmations: u32, min_deposit_satoshis: u64, entry_ttl_ledgers: u32)
+pub fn __constructor(admin: Address, spv_contract: Address, usdc_token: Address, oracle: Address, keeper: Address, keeper_script_pubkey: Bytes, relayer: Address, protocol_pubkey: BytesN<33>, min_confirmations: u32, min_deposit_satoshis: u64, entry_ttl_ledgers: u32)
 ```
+
+`keeper` and `keeper_script_pubkey`, the Bitcoin output script pre-signed liquidation transactions will pay the keeper to, are fixed for the contract's lifetime: changing either is a redeploy. The script must be P2WPKH, P2WSH or P2TR, else `InvalidKeeperScript`. The testnet instance deployed on 2026-11-19 predates `keeper_script_pubkey` and `get_keeper`, and still has the removed `set_keeper`.
 
 ### `deposit`
 
@@ -303,14 +305,6 @@ Sets the pool's exposure cap, the most USDC that can be borrowed in total (`max_
 
 ```rust
 pub fn set_max_total_borrowed(caller: Address, max: i128) -> Result<(), WritzLendError>
-```
-
-### `set_keeper`
-
-Updates the keeper address. Admin only.
-
-```rust
-pub fn set_keeper(caller: Address, new_keeper: Address) -> Result<(), WritzLendError>
 ```
 
 ### `keeper_heartbeat`
@@ -441,6 +435,14 @@ Returns the health ratio (in basis points) for a position, on its debt with inte
 
 ```rust
 pub fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>
+```
+
+### `get_keeper`
+
+The registered keeper's Stellar address and Bitcoin output script, as set at construction.
+
+```rust
+pub fn get_keeper() -> Result<KeeperInfo, WritzLendError> // { address: Address, script_pubkey: Bytes }
 ```
 
 ### `get_borrow_timelock_margin`
@@ -578,7 +580,7 @@ Topic fields are in **bold**.
 
 `scaled_amount` is the number of scaled units minted (`supply`, rounded down) or burned (`withdraw`, rounded up, or the whole balance on a full withdrawal), and `supply_index` is the index it was scaled at, after accrual. A lender's `scaled_amount` summed over its `supply` events, minus its `withdraw` events, equals its stored scaled balance; that balance times the current supply index, divided by `10^18`, is what `get_supply_balance` returns. `total_supply_assets` is the pool's total lender assets after the call.
 
-Every admin setter emits its `_set` event with the new value, except `set_keeper` and `set_keeper_stale_window`, which emit none. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
+Every admin setter emits its `_set` event with the new value, except `set_keeper_stale_window`, which emits none. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
 
 ### Errors
 
@@ -622,6 +624,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
+| 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated or written off. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |
 | 82 | `BitcoinTipNotUpdated` | `borrow` was refused because the `bitcoin-spv` tip last changed more than `max_tip_age_secs` of ledger time ago: the light client has stopped receiving headers, whatever time its tip header claims. |

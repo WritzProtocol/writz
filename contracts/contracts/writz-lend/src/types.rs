@@ -141,8 +141,18 @@ pub struct PoolTotals {
     pub available: i128,
 }
 
+/// The registered keeper (`get_keeper`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperInfo {
+    /// Stellar address that liquidates.
+    pub address: Address,
+    /// Bitcoin output script that receives the keeper's payment.
+    pub script_pubkey: Bytes,
+}
+
 /// Protocol configuration, set at initialization. Most fields are fixed for
-/// the contract's lifetime; `keeper`, `relayer`, `keeper_stale_after_secs`,
+/// the contract's lifetime; `relayer`, `keeper_stale_after_secs`,
 /// `borrow_timelock_margin_blocks`, `max_tip_age_secs` and `paused` are
 /// admin-mutable via their own setters - see `lib.rs`.
 ///
@@ -150,7 +160,7 @@ pub struct PoolTotals {
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Admin address - can update the keeper address.
+    /// Admin address - the only caller the admin setters accept.
     pub admin: Address,
     /// Address of the deployed `bitcoin-spv` Soroban contract.
     pub spv_contract: Address,
@@ -160,8 +170,12 @@ pub struct Config {
     /// docs/research/oracle-design.md). Pyth cross-check not yet wired -
     /// single-source until it is.
     pub oracle: Address,
-    /// Trusted keeper address for Phase 1 liquidations.
+    /// Trusted keeper address for Phase 1 liquidations. Fixed for the
+    /// contract's lifetime, together with `keeper_script_pubkey`.
     pub keeper: Address,
+    /// Bitcoin output script every pre-signed liquidation transaction pays
+    /// the keeper to: P2WPKH, P2WSH or P2TR.
+    pub keeper_script_pubkey: Bytes,
     /// Address authorized to publish a co-signed release PSBT via
     /// `publish_release_psbt` (the auto-cosign relayer watcher).
     pub relayer: Address,

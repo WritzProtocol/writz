@@ -1804,6 +1804,7 @@ fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLend
             d.usdc.clone(),
             Address::generate(env),
             Address::generate(env),
+            Bytes::from_slice(env, &[&[0x00, 0x14][..], &[0x22; 20]].concat()),
             Address::generate(env),
             d.protocol.clone(),
             1u32,

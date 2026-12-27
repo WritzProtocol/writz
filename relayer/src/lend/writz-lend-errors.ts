@@ -45,6 +45,7 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = Object.freeze
   34: "InvalidRepayAmount",
   35: "NotPositionOwner",
   36: "InvalidBorrowAmount",
+  45: "InvalidKeeperScript",
   80: "PositionNotClosed",
   81: "ReleaseAlreadyPublished",
   82: "BitcoinTipNotUpdated",

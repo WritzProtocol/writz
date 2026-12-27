@@ -1,5 +1,8 @@
 use soroban_sdk::contracterror;
 
+// Code ranges: 1 to 36 are general; 37 to 59 are maturity, keeper and escrow;
+// 60 to 79 are the ladder and its co-signature; 80 and above are other work.
+
 #[contracterror]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WritzLendError {
@@ -104,6 +107,9 @@ pub enum WritzLendError {
     NotPositionOwner = 35,
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
+    /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
+    /// scriptPubKey.
+    InvalidKeeperScript = 45,
     /// `publish_release_psbt` was called for a position that is not
     /// `Closed`: it still owes debt, was never closed, or was liquidated or
     /// written off.

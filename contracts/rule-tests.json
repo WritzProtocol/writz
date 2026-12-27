@@ -8,5 +8,8 @@
   {"rule": "No liquidation within 288 blocks of the timelock", "crate": "writz-lend", "test": "test::liquidation_at_the_cutoff_succeeds"},
   {"rule": "No liquidation within 288 blocks of the timelock", "crate": "writz-lend", "test": "test::liquidation_past_the_cutoff_fails"},
   {"rule": "Liquidation fails closed on a stale or missing Bitcoin tip", "crate": "writz-lend", "test": "test::liquidation_fails_closed_on_a_stale_or_missing_tip"},
-  {"rule": "A release is refused for a liquidated position", "crate": "writz-lend", "test": "test::publish_release_psbt_refused_for_a_liquidated_position"}
+  {"rule": "A release is refused for a liquidated position", "crate": "writz-lend", "test": "test::publish_release_psbt_refused_for_a_liquidated_position"},
+  {"rule": "The keeper address and its Bitcoin output script are readable as set at construction", "crate": "writz-lend", "test": "test::constructor_stores_the_keeper_script"},
+  {"rule": "The keeper output script is P2WPKH, P2WSH or P2TR", "crate": "writz-lend", "test": "test::constructor_accepts_p2wpkh_p2wsh_and_p2tr_keeper_scripts"},
+  {"rule": "The keeper output script is P2WPKH, P2WSH or P2TR", "crate": "writz-lend", "test": "test::constructor_rejects_a_keeper_script_that_is_not_a_witness_program"}
 ]
