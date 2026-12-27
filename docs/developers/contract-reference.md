@@ -255,7 +255,14 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 
 ### `liquidate`
 
-Liquidate an undercollateralized position. Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
+Liquidate an unpaid position that is due or undercollateralized. The `liquidate` event records the trigger:
+
+- `Maturity`: the `bitcoin-spv` tip has reached the position's `maturity_height`, whatever its health. Reported when both hold.
+- `Price`: before that, its health ratio is below 120%.
+
+Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the position owes nothing. Both triggers need a fresh oracle price (`OraclePriceStale`, `OraclePriceUnavailable`) and work while the pool is paused. The testnet instance deployed on 2026-11-19 has only the price trigger, and its event has no `trigger`.
+
+Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
 ```rust
 pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
@@ -263,7 +270,7 @@ pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendErr
 
 ### `write_off`
 
-Writes off the debt of a defaulted position. Permissionless: no signature is required, no USDC moves, and it works while the pool is paused. A position is in default when it is `Active`, owes debt, and the `bitcoin-spv` tip has reached its timelock height H minus 287, exactly where `liquidate` stops accepting it, so every tip height admits one of the two and none admits both. From there the protocol can no longer enforce collection: liquidation is closed, and the borrower can reclaim the BTC alone from H + 1. A voluntary `repay` is still accepted until someone writes the position off; once `write_off` is called, it wins.
+Writes off the debt of a defaulted position. Permissionless: no signature is required, no USDC moves, and it works while the pool is paused. A position is in default when it is `Active`, owes debt, and the `bitcoin-spv` tip has reached its timelock height H minus 287, exactly where `liquidate` stops accepting it, so every tip height from the loan's maturity on admits one of the two and none admits both. From there the protocol can no longer enforce collection: liquidation is closed, and the borrower can reclaim the BTC alone from H + 1. A voluntary `repay` is still accepted until someone writes the position off; once `write_off` is called, it wins.
 
 The debt, with interest accrued to the current ledger, leaves `total_borrowed`, so it stops accruing interest and stops counting in utilization. The loss is absorbed in a fixed order: the protocol reserve first, in full; then every lender at once through `supply_index`, the decrease rounded up, against the lenders; then anything beyond what the lenders hold goes to `ProtocolState::unabsorbed_loss`. The position becomes `Defaulted` with `usdc_debt` zero, and a `written_off` event records the split. A `Defaulted` position is final: `repay`, `borrow` and `liquidate` refuse it with `PositionNotActive`, and `publish_release_psbt` with `PositionNotClosed`. Its BTC stays in its script until the timelock height.
 
@@ -433,7 +440,7 @@ pub fn get_position(outpoint: Outpoint) -> Option<Position>
 
 ### `get_health_ratio_bp`
 
-Returns the health ratio (in basis points) for a position, on its debt with interest accrued to the current ledger (the same debt `get_position` returns). `15000` is 150%; below `12000` the position is under the liquidation threshold; `i128::MAX` means no debt.
+Returns the health ratio (in basis points) for a position, on its debt with interest accrued to the current ledger (the same debt `get_position` returns). `15000` is 150%; below `12000` the position is under the liquidation threshold (from its maturity an unpaid position is liquidatable at any ratio); `i128::MAX` means no debt.
 
 ```rust
 pub fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>
@@ -564,7 +571,7 @@ Topic fields are in **bold**.
 | `BorrowEvent` | `borrow` | **txid**, borrower, usdc_amount, vout |
 | `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey, vout |
 | `RepayEvent` | `repay` | **txid**, usdc_amount, vout |
-| `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid, vout |
+| `LiquidateEvent` | `liquidate` | **txid**, keeper, bonus_paid, vout, trigger |
 | `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, vout, impaired_after, recovery_index |
 | `LossCoveredEvent` | `loss_covered` | **from**, used, refunded, to_unabsorbed, to_lenders, supply_index_before, supply_index_after, recovery_index, unabsorbed_after, impaired_after |
 | `SupplyEvent` | `supply` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
@@ -603,7 +610,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 11 | `InsufficientLiquidity` | Not enough USDC liquidity in the pool. |
 | 12 | `RepayExceedsDebt` | Repayment amount exceeds the outstanding debt. |
 | 13 | `InsufficientSupply` | The withdrawal is above the lender's balance, interest included. |
-| 14 | `PositionHealthy` | The position is healthy and cannot be liquidated yet. |
+| 14 | `PositionHealthy` | The loan is not due yet and its health ratio is at or above the liquidation threshold, so it cannot be liquidated. |
 | 15 | `Overflow` | An integer overflow or underflow was detected. |
 | 16 | `InvalidScriptPubKey` | The provided scriptPubKey is not a valid 34-byte P2WSH scriptPubKey. |
 | 17 | `Paused` | The contract is paused: new deposits, borrows, and USDC supply are refused. Existing positions can still repay, withdraw, liquidate, and release BTC; a pause only blocks new risk-taking. |
@@ -626,6 +633,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
+| 38 | `NothingToLiquidate` | The position owes nothing, so there is nothing to liquidate. |
 | 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated or written off. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |

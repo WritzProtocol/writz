@@ -105,7 +105,8 @@ export class WritzLendClient {
 
   /**
    * Health ratio in basis points on the debt with interest accrued to the
-   * current ledger (15000 is 150%; liquidation below 12000). A
+   * current ledger (15000 is 150%; liquidation below 12000, or at any
+   * ratio once the loan is unpaid at `maturityHeight`). A
    * position without debt returns the i128 maximum. Throws `ContractError`
    * 8 PositionNotFound for an unknown outpoint.
    */

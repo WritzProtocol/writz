@@ -12,7 +12,7 @@ use spv_types::{Outpoint, SpvVerificationResult, TipStatus};
 
 use crate::{
     error::WritzLendError,
-    types::{KeeperInfo, Position, PositionStatus},
+    types::{KeeperInfo, LiquidationTrigger, Position, PositionStatus},
     WritzLendContract, WritzLendContractClient,
 };
 
@@ -280,6 +280,29 @@ impl MockReflectorStale {
 
     pub fn decimals(_env: Env) -> u32 {
         14
+    }
+}
+
+/// A fresh price in whole dollars, $60,000 until `set_usd` changes it.
+#[contract]
+struct MockReflectorSettable;
+
+#[contractimpl]
+impl MockReflectorSettable {
+    pub fn set_usd(env: Env, usd: i128) {
+        env.storage().instance().set(&symbol_short!("usd"), &usd);
+    }
+
+    pub fn lastprice(
+        env: Env,
+        _asset: crate::oracle::Asset,
+    ) -> Option<crate::oracle::PriceData> {
+        let usd: i128 = env.storage().instance().get(&symbol_short!("usd")).unwrap_or(60_000);
+        Some(crate::oracle::PriceData { price: usd, timestamp: env.ledger().timestamp() })
+    }
+
+    pub fn decimals(_env: Env) -> u32 {
+        0
     }
 }
 
@@ -3341,6 +3364,165 @@ fn liquidation_fails_closed_on_a_stale_or_missing_tip() {
     );
 }
 
+// ── Liquidation at maturity ──────────────────────────────────────────────────
+
+/// 100 USDC against 300 USDC of collateral: 300% health until interest or
+/// the price moves it.
+fn healthy_loan(s: &Setup) -> Outpoint {
+    let outpoint = setup_with_supply_and_deposit(s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &1_000_000_000_i128);
+    outpoint
+}
+
+/// 200 USDC against 0.005 BTC priced at `usd`: 150% health at $60,000, exactly
+/// 120% at $48,000.
+fn loan_at_price(s: &Setup, usd: i128) -> Outpoint {
+    let oracle = s.env.register(MockReflectorSettable, ());
+    s.client.set_oracle(&s.admin, &oracle);
+    let outpoint = setup_with_supply_and_deposit(s, 10_000_000_000_i128);
+    s.client.borrow(&s.depositor, &outpoint, &2_000_000_000_i128);
+    MockReflectorSettableClient::new(&s.env, &oracle).set_usd(&usd);
+    outpoint
+}
+
+/// Liquidates as the keeper and checks the whole event, trigger included.
+/// The pool must have an empty reserve, so no bonus is paid.
+fn assert_liquidated_by(s: &Setup, outpoint: &Outpoint, trigger: LiquidationTrigger) {
+    use crate::events::LiquidateEvent;
+    use soroban_sdk::Event as _;
+
+    assert_eq!(try_liquidate(s, outpoint), Ok(()));
+    let expected = LiquidateEvent {
+        txid: outpoint.txid.clone(),
+        keeper: s.keeper.clone(),
+        bonus_paid: 0,
+        vout: outpoint.vout,
+        trigger,
+    };
+    assert_eq!(last_pool_event(s), expected.to_xdr(&s.env, &s.client.address));
+    let pos = stored_position(s, outpoint);
+    assert_eq!((pos.status, pos.usdc_debt), (PositionStatus::Liquidated, 0));
+    assert_eq!(s.client.get_protocol_state().total_borrowed, 0);
+}
+
+/// Refused a year after the last write, with interest to accrue: the stored
+/// position and protocol state and the keeper's USDC are untouched.
+fn assert_liquidation_refused(s: &Setup, outpoint: &Outpoint, error: WritzLendError) {
+    let stored_protocol = || {
+        s.env.as_contract(&s.client.address, || std::format!("{:?}", crate::storage::get_protocol(&s.env)))
+    };
+    let keeper_usdc = || TokenClient::new(&s.env, &s.usdc).balance(&s.keeper);
+    advance(s, 6_311_520);
+    let before = (stored_position(s, outpoint), stored_protocol(), keeper_usdc());
+    assert_eq!(try_liquidate(s, outpoint), Err(error));
+    assert_same_position(&stored_position(s, outpoint), &before.0);
+    assert_eq!((stored_protocol(), keeper_usdc()), (before.1, before.2));
+}
+
+#[test]
+fn unpaid_loan_is_liquidatable_at_maturity_while_healthy() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), 30_000);
+    assert_liquidated_by(&s, &outpoint, LiquidationTrigger::Maturity);
+}
+
+#[test]
+fn unpaid_loan_one_block_before_maturity_is_refused_while_healthy() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    spv_mock(&s).set_tip(&(TEST_MATURITY - 1));
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::PositionHealthy);
+}
+
+#[test]
+fn price_liquidation_below_120_percent_still_works_before_maturity() {
+    let s = setup();
+    let outpoint = loan_at_price(&s, 47_999);
+    spv_mock(&s).set_tip(&(TEST_MATURITY - 1));
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), 11_999);
+    assert_liquidated_by(&s, &outpoint, LiquidationTrigger::Price);
+}
+
+#[test]
+fn health_exactly_120_percent_is_refused_before_maturity() {
+    let s = setup();
+    let outpoint = loan_at_price(&s, 48_000);
+    spv_mock(&s).set_tip(&(TEST_MATURITY - 1));
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), 12_000);
+    assert_eq!(try_liquidate(&s, &outpoint), Err(WritzLendError::PositionHealthy));
+    assert_eq!(stored_position(&s, &outpoint).status, PositionStatus::Active);
+}
+
+#[test]
+fn maturity_is_reported_when_both_triggers_hold() {
+    let s = setup();
+    let outpoint = loan_at_price(&s, 47_999);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    assert_eq!(s.client.get_health_ratio_bp(&outpoint), 11_999);
+    assert_liquidated_by(&s, &outpoint, LiquidationTrigger::Maturity);
+}
+
+#[test]
+fn undrawn_position_is_not_liquidatable_at_maturity() {
+    let s = setup();
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::NothingToLiquidate);
+}
+
+#[test]
+fn repaid_position_is_not_liquidatable_at_maturity() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    s.client.repay(&s.depositor, &outpoint, &1_000_000_000_i128);
+    assert_eq!(stored_position(&s, &outpoint).status, PositionStatus::Closed);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::PositionNotActive);
+}
+
+#[test]
+fn maturity_liquidation_works_while_paused() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    s.client.set_paused(&s.admin, &true);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    assert_liquidated_by(&s, &outpoint, LiquidationTrigger::Maturity);
+}
+
+#[test]
+fn maturity_liquidation_is_refused_past_the_cutoff() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::LiquidationWindowClosed);
+}
+
+#[test]
+fn maturity_liquidation_fails_closed_on_a_stale_tip() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    spv_mock(&s).set_hdr_age(&(6 * 60 * 60 + 1));
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::StaleBitcoinTip);
+    spv_mock(&s).clear_tip();
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::StaleBitcoinTip);
+}
+
+#[test]
+fn maturity_liquidation_fails_closed_on_a_stale_price() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    s.env.ledger().set_timestamp(1_800_000_000);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
+    s.client.set_oracle(&s.admin, &s.env.register(MockReflectorStale, ()));
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::OraclePriceStale);
+    s.client.set_oracle(&s.admin, &s.env.register(MockReflectorNoPrice, ()));
+    assert_liquidation_refused(&s, &outpoint, WritzLendError::OraclePriceUnavailable);
+}
+
 /// The time rules never stop a borrower from repaying.
 #[test]
 fn repay_is_allowed_past_the_cutoff() {
@@ -4231,6 +4413,22 @@ fn write_off_is_accepted_where_a_liquidation_is_refused() {
     assert_eq!(try_liquidate(&s, &outpoint), Err(WritzLendError::LiquidationWindowClosed));
     assert_eq!(try_write_off(&s, &outpoint), Ok(()));
     assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Defaulted);
+}
+
+/// The same boundary for a loan that only its maturity makes liquidatable.
+#[test]
+fn a_healthy_matured_loan_moves_from_liquidation_to_write_off_at_the_cutoff() {
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 288));
+    assert_eq!(try_write_off(&s, &outpoint), Err(WritzLendError::NotDefaulted));
+    assert_liquidated_by(&s, &outpoint, LiquidationTrigger::Maturity);
+
+    let s = setup();
+    let outpoint = healthy_loan(&s);
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 287));
+    assert_eq!(try_liquidate(&s, &outpoint), Err(WritzLendError::LiquidationWindowClosed));
+    assert_eq!(try_write_off(&s, &outpoint), Ok(()));
 }
 
 #[test]

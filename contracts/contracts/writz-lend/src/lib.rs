@@ -27,7 +27,8 @@ use soroban_sdk::{
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
                set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
-use types::{Config, KeeperInfo, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
+use types::{Config, KeeperInfo, LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState,
+            SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
@@ -43,9 +44,10 @@ pub use storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS}
 
 /// Blocks (about 30 days) between a position's maturity and its timelock
 /// height: `deposit` stores `maturity_height = H - borrow_timelock_margin_blocks`
-/// and `borrow` requires `tip < maturity_height`. Also the lowest value
-/// `set_borrow_timelock_margin` accepts, so the margin can be raised, never
-/// lowered below this.
+/// and `borrow` requires `tip < maturity_height`, the height from which
+/// `liquidate` accepts an unpaid loan whatever its health. Also the lowest
+/// value `set_borrow_timelock_margin` accepts, so the margin can be raised,
+/// never lowered below this.
 pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
 /// Blocks (about 2 days) before the timelock height after which no
 /// liquidation is accepted: `liquidate` requires
@@ -639,16 +641,29 @@ impl WritzLendContract {
 
     // ── Liquidation ───────────────────────────────────────────────────────────
 
-    /// Liquidate an undercollateralized position.
+    /// Liquidate an unpaid position that is due or undercollateralized.
+    ///
+    /// Two triggers make an `Active` position with debt liquidatable, and the
+    /// `liquidate` event records which one applied:
+    /// - `Maturity`: the `bitcoin-spv` tip has reached the position's
+    ///   `maturity_height`, whatever its health. Reported when both hold.
+    /// - `Price`: before that, its health ratio is below
+    ///   `liquidation_threshold_bp` (120%).
+    ///
+    /// Otherwise it is refused with `PositionHealthy`, with
+    /// `NothingToLiquidate` when the position owes nothing, or with
+    /// `PositionNotActive` when it is closed, liquidated or written off. Both
+    /// triggers need a fresh oracle price (`OraclePriceStale`,
+    /// `OraclePriceUnavailable`), and both work while the pool is paused.
     ///
     /// Phase 1: only the authorized `keeper` may call this - *unless* the
     /// keeper has gone stale (no successful liquidation or explicit
     /// `keeper_heartbeat` in `config.keeper_stale_after_secs`, default 24h),
-    /// in which case any caller with a genuinely undercollateralized
-    /// position may liquidate it. This is a liveness/censorship
-    /// fallback, not a privacy mechanism - `writz-lend` positions are
-    /// already plaintext. Safety is unaffected by who calls: the
-    /// undercollateralization check below is independent of caller identity.
+    /// in which case any caller may liquidate a position that meets a
+    /// trigger. This is a liveness/censorship fallback, not a privacy
+    /// mechanism - `writz-lend` positions are already plaintext. Safety is
+    /// unaffected by who calls: the trigger check below is independent of
+    /// caller identity.
     ///
     /// The caller must have pre-approved a USDC transfer of at least
     /// `pos.usdc_debt` (after accrual) to this contract.
@@ -688,27 +703,10 @@ impl WritzLendContract {
 
         let ttl = config.entry_ttl_ledgers;
         let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
-        if pos.status != PositionStatus::Active {
-            return Err(WritzLendError::PositionNotActive);
-        }
-
-        // No liquidation once the borrower's unilateral exit is this close.
         let tip_height = fresh_tip(&env, &config)?.height;
-        if !timelock_clears(pos.timelock_height, tip_height, LIQUIDATION_CUTOFF_BLOCKS) {
-            return Err(WritzLendError::LiquidationWindowClosed);
-        }
-
         accrue_position_interest(&env, &mut pos, &mut proto);
-
-        // Check the position is actually undercollateralized.
         let price = get_btc_price_stroops(&env, &config.oracle)?;
-        let collateral = collateral_value_stroops(pos.btc_satoshis, price)
-            .ok_or(WritzLendError::Overflow)?;
-        let health = health_ratio_bp(collateral, pos.usdc_debt);
-
-        if health >= config.liquidation_threshold_bp as i128 {
-            return Err(WritzLendError::PositionHealthy);
-        }
+        let trigger = liquidation_trigger(&config, &pos, tip_height, price)?;
 
         // Keeper pays the full outstanding debt.
         let debt = pos.usdc_debt;
@@ -736,7 +734,7 @@ impl WritzLendContract {
         set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
-        LiquidateEvent { txid: outpoint.txid, keeper, bonus_paid, vout: outpoint.vout }
+        LiquidateEvent { txid: outpoint.txid, keeper, bonus_paid, vout: outpoint.vout, trigger }
         .publish(&env);
 
         Ok(())
@@ -751,9 +749,9 @@ impl WritzLendContract {
     /// A position is in default when it is `Active`, owes debt, and the
     /// `bitcoin-spv` tip has reached its timelock height H minus 287:
     /// exactly where `liquidate` stops (`H >= tip + LIQUIDATION_CUTOFF_BLOCKS`
-    /// no longer holds), so a debt is always either liquidatable or
-    /// written off, never both. From there the protocol can no longer
-    /// enforce collection: liquidation is closed, and the borrower can
+    /// no longer holds), so from its maturity on a debt is always either
+    /// liquidatable or written off, never both. From the default on the
+    /// protocol can no longer enforce collection: liquidation is closed, and the borrower can
     /// reclaim the Bitcoin alone from block H + 1. A voluntary `repay` is
     /// still accepted until someone writes the position off; once
     /// `write_off` is called, it wins and the position can no longer be
@@ -1439,6 +1437,35 @@ fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
         return Err(WritzLendError::StaleBitcoinTip);
     }
     Ok(tip.height)
+}
+
+/// Why `pos` can be liquidated now, or the reason it cannot. The caller has
+/// accrued its interest and read a fresh tip and price. Writes nothing.
+fn liquidation_trigger(
+    config: &Config,
+    pos: &Position,
+    tip_height: u32,
+    price: i128,
+) -> Result<LiquidationTrigger, WritzLendError> {
+    if pos.status != PositionStatus::Active {
+        return Err(WritzLendError::PositionNotActive);
+    }
+    // No liquidation once the borrower's unilateral exit is this close.
+    if !timelock_clears(pos.timelock_height, tip_height, LIQUIDATION_CUTOFF_BLOCKS) {
+        return Err(WritzLendError::LiquidationWindowClosed);
+    }
+    if pos.usdc_debt <= 0 {
+        return Err(WritzLendError::NothingToLiquidate);
+    }
+    if tip_height >= pos.maturity_height {
+        return Ok(LiquidationTrigger::Maturity);
+    }
+    let collateral = collateral_value_stroops(pos.btc_satoshis, price)
+        .ok_or(WritzLendError::Overflow)?;
+    if health_ratio_bp(collateral, pos.usdc_debt) < config.liquidation_threshold_bp as i128 {
+        return Ok(LiquidationTrigger::Price);
+    }
+    Err(WritzLendError::PositionHealthy)
 }
 
 /// True when the timelock height lies at least `blocks` above the tip.
