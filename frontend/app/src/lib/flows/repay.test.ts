@@ -1,10 +1,10 @@
-import { describe, expect, it, mock } from "bun:test";
+import { afterAll, describe, expect, it, mock } from "bun:test";
 import type { ChainPosition } from "@/lib/contracts/writzLend";
 import type { Position } from "@/lib/position";
 import { parseUsdcAmount, toExactFieldValue, toFieldValue } from "@/lib/loan/model";
 
 // mock.module replaces a module for the whole test process, so each mock keeps
-// the real exports: test files that run later import other names from them.
+// the real exports and is undone for the test files that run later.
 const realWritzLend = { ...(await import("@/lib/contracts/writzLend")) };
 const realPositionTx = { ...(await import("./positionTx")) };
 
@@ -35,6 +35,10 @@ mock.module("./positionTx", () => ({
     return { hash: `h${++ledger}`, ledger };
   },
 }));
+afterAll(() => {
+  mock.module("@/lib/contracts/writzLend", () => realWritzLend);
+  mock.module("./positionTx", () => realPositionTx);
+});
 const { repay, repayPlan } = await import("./repay");
 const { borrow } = await import("./borrow");
 
