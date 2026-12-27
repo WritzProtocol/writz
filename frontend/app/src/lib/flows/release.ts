@@ -10,7 +10,7 @@ import {
 } from "@/lib/bitcoin/address";
 import {
   getReleasePsbt,
-  internalTxid,
+  positionOutpoint,
   readPosition,
   writzLendClient,
   type ChainPosition,
@@ -18,6 +18,7 @@ import {
 import type { Emit } from "@/lib/flow/engine";
 import { savePosition, type Position } from "@/lib/position";
 import type { SignTransaction } from "@/lib/wallet/WalletProvider";
+import { recordedOutpoint } from "./borrow";
 import { simulateWritzLend } from "./submit";
 import { submitTrackedTx } from "./positionTx";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
@@ -71,7 +72,7 @@ export interface ReleaseQuote {
 
 /**
  * Checks the relayer's half-signed release before the user signs it: one
- * input spending this deposit's Writz output, one output paying the deposit
+ * input spending the position's own output, one output paying the deposit
  * key's own address, the protocol's signature on the input, and a miner fee
  * no higher than `maxFeeSat`. Anything else is refused, so a wrong or
  * tampered PSBT never reaches the wallet. The input must describe its UTXO
@@ -82,6 +83,7 @@ export function checkReleasePsbt(
   psbt: bitcoin.Psbt,
   expected: {
     txid: string;
+    vout: number;
     protocolPubkey: string;
     userPubkey: string;
     timelockHeight: number;
@@ -96,7 +98,7 @@ export function checkReleasePsbt(
 
   const input = psbt.txInputs[0];
   const data = psbt.data.inputs[0];
-  if (Buffer.from(input.hash).reverse().toString("hex") !== expected.txid.toLowerCase()) {
+  if (Buffer.from(input.hash).reverse().toString("hex") !== expected.txid.toLowerCase() || input.index !== expected.vout) {
     throw new Error("ReleaseMismatch: input");
   }
   if (data.nonWitnessUtxo) throw new Error("ReleaseMismatch: utxo");
@@ -125,25 +127,26 @@ export function checkReleasePsbt(
 }
 
 export interface ReleaseDeps {
-  read(txid: string): Promise<ChainPosition | null>;
-  getReleasePsbt(txid: string): Promise<Buffer | null>;
+  read(txid: string, vout: number): Promise<ChainPosition | null>;
+  getReleasePsbt(txid: string, vout: number): Promise<Buffer | null>;
   /** The app's own estimate of the release fee, in sats; the release may take at most `releaseFeeCap` of it. */
   feeEstimate(): Promise<number>;
   /** Closes a position that was never borrowed against, so the relayer co-signs its release. */
-  close(input: { txid: string; owner: string; signTransaction: SignTransaction; emit: Emit }): Promise<void>;
+  close(input: { txid: string; vout: number; owner: string; signTransaction: SignTransaction; emit: Emit }): Promise<void>;
   broadcast(txHex: string): Promise<string>;
   sleep(ms: number): Promise<void>;
 }
 
-async function closeUnborrowed({ txid, owner, signTransaction, emit }: Parameters<ReleaseDeps["close"]>[0]) {
+async function closeUnborrowed({ txid, vout, owner, signTransaction, emit }: Parameters<ReleaseDeps["close"]>[0]) {
   const client = writzLendClient(owner);
-  const tx = await simulateWritzLend(() => client.repay({ repayer: owner, txid: internalTxid(txid), usdc_amount: 0n }));
+  const outpoint = positionOutpoint({ txid, vout });
+  const tx = await simulateWritzLend(() => client.repay({ repayer: owner, outpoint, usdc_amount: 0n }));
   // `submitTrackedTx` settles the flow; the release carries on past it.
   await submitTrackedTx({
     kind: "repay",
     owner,
     tx,
-    intent: { kind: "writz-lend.repay", txid, amount: 0n },
+    intent: { kind: "writz-lend.repay", txid, vout, amount: 0n },
     signTransaction,
     emit: (e) => {
       if (e.type !== "settled") emit(e);
@@ -206,19 +209,20 @@ export async function releaseBtc(params: {
   if (!protocolPubkey) throw new Error("NEXT_PUBLIC_PROTOCOL_BTC_PUBKEY not configured");
 
   emit({ type: "preparing", step: "reading" });
-  const chain = await deps.read(position.txid);
+  const at = recordedOutpoint(position);
+  const chain = await deps.read(at.txid, at.vout);
   if (!chain) throw new Error("PositionNotFound");
   if (chain.depositor !== stellarAddress) throw new Error("Unauthorized");
   if (chain.status === "liquidated" || chain.status === "defaulted") throw new Error("PositionNotActive");
   if (chain.status === "active") {
     if (chain.debtStroops > 0n) throw new Error("LoanNotRepaid");
-    await deps.close({ txid: position.txid, owner: stellarAddress, signTransaction, emit });
+    await deps.close({ ...at, owner: stellarAddress, signTransaction, emit });
   }
 
   emit({ type: "preparing", step: "cosign" });
   let raw: Buffer | null = null;
   for (let i = 0; !raw; i++) {
-    raw = await deps.getReleasePsbt(position.txid);
+    raw = await deps.getReleasePsbt(at.txid, at.vout);
     if (raw) break;
     if (i >= COSIGN_POLLS) throw new Error("ReleaseNotCosigned");
     await deps.sleep(COSIGN_POLL_MS);
@@ -227,7 +231,7 @@ export async function releaseBtc(params: {
   const network = getBitcoinNetwork();
   const psbt = bitcoin.Psbt.fromBuffer(raw, { network });
   const quote = checkReleasePsbt(psbt, {
-    txid: position.txid,
+    ...at,
     protocolPubkey,
     userPubkey: chain.userPubkey,
     timelockHeight: chain.timelockHeight,

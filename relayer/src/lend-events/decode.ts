@@ -2,7 +2,8 @@
  * Decodes a `writz-lend` RPC event into an archive row.
  *
  * Every archived event has its subject in the second topic: the position
- * txid (including `written_off`, a defaulted position's write-off), the
+ * txid (including `written_off`, a defaulted position's write-off; the
+ * output index that completes the position's key is `vout` in the data), the
  * supplier's address, the account that paid a `loss_covered`, or for the
  * guardian events the admin who set the guardian and the guardian who
  * paused. Other administrative events are

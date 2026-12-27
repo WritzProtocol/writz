@@ -1,9 +1,10 @@
 /**
  * A loan as this device remembers it. The chain is the truth: `writz-lend`
- * keeps every position in plaintext, keyed by its Bitcoin deposit txid, and
- * screens derive status from `get_position`. This record holds what the
- * chain does not answer directly (the loan's number on this wallet, the
- * deposit output index, the release this device sent) and the last amounts
+ * keeps every position in plaintext, keyed by its collateral outpoint (the
+ * Bitcoin deposit txid and output index), and screens derive status from
+ * `get_position`. This record holds what the chain does not answer directly
+ * (the loan's number on this wallet, the release this device sent), the
+ * output index that names the position on chain, and the last amounts
  * read, so a loan can render before its reads land. BigInt fields are decimal
  * strings for JSON-safe persistence.
  */
@@ -30,7 +31,7 @@ export interface Position {
   btcPubkey?: string;
   /** CLTV block height in the P2WSH redeem script, from the chain. */
   timelockHeight?: number;
-  /** Vout of the collateral UTXO within the deposit transaction. */
+  /** Vout of the collateral UTXO within the deposit transaction; with `txid`, the position's key on chain. */
   vout?: number;
   /** Bitcoin txid of the release transaction, once broadcast. */
   releaseTxid?: string;

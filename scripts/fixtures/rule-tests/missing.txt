@@ -1,0 +1,6 @@
+     Running unittests src/lib.rs (target/debug/deps/demo_crate-0123456789abcdef)
+
+running 2 tests
+test test::first ... ok
+test test::renamed ... ok
+test result: ok.

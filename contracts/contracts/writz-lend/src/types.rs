@@ -7,7 +7,8 @@ pub enum PositionStatus {
     Active,
     /// Loan fully repaid; protocol co-signature for BTC release has been emitted.
     Closed,
-    /// Position was undercollateralized and liquidated by the keeper.
+    /// Unpaid at its maturity, or undercollateralized before it, and
+    /// liquidated by the keeper.
     Liquidated,
     /// The keeper's USDC is in escrow until the selected rung is proven on
     /// Bitcoin or the escrow is refunded.
@@ -23,7 +24,7 @@ pub enum PositionStatus {
 
 /// A single BTC-collateralized lending position.
 ///
-/// Stored in per-entry persistent storage keyed by Bitcoin txid.
+/// Stored in per-entry persistent storage keyed by the collateral outpoint.
 /// Never stored in a growing collection on the instance - see CertiK warning
 /// about unbounded instance storage growth.
 #[contracttype]
@@ -59,7 +60,10 @@ pub struct Position {
     pub user_pubkey: BytesN<33>,
     /// Index of the collateral output in `btc_txid`.
     pub collateral_vout: u32,
-    /// Bitcoin height at which the loan is due, fixed at deposit.
+    /// Bitcoin height at which the loan is due: `timelock_height` minus the
+    /// `borrow_timelock_margin_blocks` in force at the deposit, or zero if
+    /// the margin is larger. Never changes; from this height on `borrow` is
+    /// refused and an unpaid loan can be liquidated whatever its health.
     pub maturity_height: u32,
 }
 
@@ -140,19 +144,42 @@ pub struct PoolTotals {
     /// Liquidity a lender could withdraw or a borrower draw now:
     /// `total_supply_assets - total_borrowed`, never below zero.
     pub available: i128,
+    /// Debt of every open liquidation escrow.
     pub pending_liquidation: i128,
 }
 
+/// Why a position can be liquidated.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiquidationTrigger {
+    /// The loan is unpaid and the `bitcoin-spv` tip has reached its
+    /// `maturity_height`. Reported whenever it holds, whatever the health.
+    Maturity,
+    /// The loan is not due yet, but its health ratio is below
+    /// `Config::liquidation_threshold_bp`.
+    Price,
+}
+
+/// The registered keeper (`get_keeper`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperInfo {
+    /// Stellar address that liquidates.
+    pub address: Address,
+    /// Bitcoin output script that receives the keeper's payment.
+    pub script_pubkey: Bytes,
+}
+
 /// Protocol configuration, set at initialization. Most fields are fixed for
-/// the contract's lifetime; `keeper`, `relayer`,
-/// `borrow_timelock_margin_blocks`, `max_tip_age_secs` and `paused` are
-/// admin-mutable via their own setters - see `lib.rs`.
+/// the contract's lifetime; `relayer`, `borrow_timelock_margin_blocks`,
+/// `max_tip_age_secs` and `paused` are admin-mutable via their own setters -
+/// see `lib.rs`.
 ///
 /// Stored under `DataKey::Config` in persistent storage.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Admin address - can update the keeper address.
+    /// Admin address - the only caller the admin setters accept.
     pub admin: Address,
     /// Address of the deployed `bitcoin-spv` Soroban contract.
     pub spv_contract: Address,
@@ -162,10 +189,11 @@ pub struct Config {
     /// docs/research/oracle-design.md). Pyth cross-check not yet wired -
     /// single-source until it is.
     pub oracle: Address,
-    /// Trusted keeper address for Phase 1 liquidations.
+    /// The only address `liquidate` accepts (Phase 1). Fixed for the
+    /// contract's lifetime, together with `keeper_script_pubkey`.
     pub keeper: Address,
     /// Bitcoin output script every pre-signed liquidation transaction pays
-    /// the keeper to.
+    /// the keeper to: P2WPKH, P2WSH or P2TR.
     pub keeper_script_pubkey: Bytes,
     /// Address authorized to publish a co-signed release PSBT via
     /// `publish_release_psbt` (the auto-cosign relayer watcher).
@@ -179,7 +207,8 @@ pub struct Config {
     pub min_deposit_satoshis: u64,
     /// Minimum collateral ratio in basis points (15_000 = 150%).
     pub min_collateral_ratio_bp: u32,
-    /// Health ratio below which a position can be liquidated (12_000 = 120%).
+    /// Health ratio below which a position can be liquidated before its
+    /// maturity (12_000 = 120%).
     pub liquidation_threshold_bp: u32,
     /// Bonus the liquidator earns expressed as additional BTC % (1_000 = 10%).
     pub liquidation_bonus_bp: u32,
@@ -201,22 +230,16 @@ pub struct Config {
     /// up. Set at deployment: 3,110,400 (180 days) on mainnet, short where
     /// rent is priced high.
     pub entry_ttl_ledgers: u32,
-    /// Bitcoin blocks a borrow must leave between the `bitcoin-spv` tip and
-    /// the position's timelock height (4,320, about 30 days, by default;
-    /// never lower). Admin-mutable via `set_borrow_timelock_margin`.
+    /// Bitcoin blocks between a new position's maturity and its timelock
+    /// height (4,320, about 30 days, by default; never lower). Read only at
+    /// deposit, so a change never moves an existing maturity. Admin-mutable
+    /// via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
     /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
     /// `borrow` and `liquidate` to measure a timelock against it (6 hours by
     /// default): its header time for both, and for `borrow` also the ledger
     /// time it last changed. Admin-mutable via `set_max_tip_age`.
     pub max_tip_age_secs: u64,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LiquidationTrigger {
-    Maturity,
-    Price,
 }
 
 #[contracttype]
@@ -271,13 +294,6 @@ pub struct Escrow {
     pub opened_tip: u32,
     pub deadline_height: u32,
     pub status: EscrowStatus,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KeeperInfo {
-    pub address: Address,
-    pub script_pubkey: Bytes,
 }
 
 #[contracttype]

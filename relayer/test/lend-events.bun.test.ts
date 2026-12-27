@@ -6,6 +6,7 @@ import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { decodeLendEvent, decodeRawXdr, type RawLendEvent } from "../src/lend-events/decode";
 import { runLendEventsCycle, type LendEventsCycleDeps } from "../src/lend-events/poller";
 import { openLendEventStore } from "../src/lend-events/store";
+import { outpointKey, replay } from "../src/lend-rebuild/replay";
 import { cursorForLedger } from "../src/rpc-cursor";
 
 const CONTRACT = "CCONTRACT";
@@ -85,6 +86,49 @@ describe("decodeLendEvent", () => {
     const row = decodeLendEvent(repayFull(1), CONTRACT)!;
     expect(row).toMatchObject({ name: "repay_full", subject: TXID.toString("hex"), ledger: 101 });
     expect(JSON.parse(row.data)).toMatchObject({ repayer: SUPPLIER, p2wsh_script_pubkey: "0020" });
+  });
+
+  test("a deposit keeps the maturity of the loan", () => {
+    const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("deposit"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        btc_satoshis: nativeToScVal(500_000n, { type: "u64" }),
+        maturity_height: u32(295_680),
+        timelock_height: u32(300_000),
+        vout: u32(1),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "deposit", subject: TXID.toString("hex"), ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({ btc_satoshis: "500000", maturity_height: 295_680, timelock_height: 300_000, vout: 1 });
+  });
+
+  test("a liquidation keeps its trigger, and one without it still decodes", () => {
+    const fields = {
+      bonus_paid: nativeToScVal(5n, { type: "i128" }),
+      keeper: new Address(SUPPLIER).toScVal(),
+      vout: nativeToScVal(1, { type: "u32" }),
+    };
+    const liquidate = (value: xdr.ScVal): RawLendEvent => ({
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("liquidate"), xdr.ScVal.scvBytes(TXID)],
+      value,
+    });
+    const data = { bonus_paid: "5", keeper: SUPPLIER, vout: 1 };
+    const before = decodeLendEvent(liquidate(map(fields)), CONTRACT)!;
+    const after = decodeLendEvent(liquidate(map({ ...fields, trigger: xdr.ScVal.scvVec([sym("Maturity")]) })), CONTRACT)!;
+    expect(JSON.parse(before.data)).toEqual(data);
+    expect(JSON.parse(after.data)).toEqual({ ...data, trigger: ["Maturity"] });
+    for (const row of [before, after]) {
+      expect(row).toMatchObject({ name: "liquidate", subject: TXID.toString("hex") });
+      expect(replay([row]).positions.get(outpointKey({ txid: row.subject, vout: 1 }))?.status).toBe("Liquidated");
+    }
   });
 
   test("a supply event keeps the supplier, and large amounts lose nothing", () => {

@@ -60,6 +60,7 @@ const DEPOSIT_HEIGHT = CHECKPOINT_HEIGHT + 1;   // the first mined header holds 
 const TIMELOCK = DEPOSIT_HEIGHT + 52_560;      // ~1 year, inside 1,008..=105,000 above it
 // Compressed secp256k1 encodings; the contracts check the prefix, not the point.
 const PROTOCOL_PUBKEY = Buffer.concat([Buffer.from([0x02]), Buffer.alloc(32, 0x11)]);
+const KEEPER_SCRIPT = Buffer.concat([Buffer.from([0x00, 0x14]), Buffer.alloc(20, 0x22)]); // P2WPKH
 // Real Bitcoin keys: deposits must be signed by the key they name (GHSA-862g).
 const USER_KEY = Buffer.alloc(32, 0x42);
 const OTHER_KEY = Buffer.alloc(32, 0x77);
@@ -278,7 +279,7 @@ async function main() {
     ...deployer, wasm: WASM('writz_lend'),
     constructorArgs: [
       addr(admin.publicKey()), addr(spvId), addr(nativeSac), addr(admin.publicKey()),
-      addr(admin.publicKey()), addr(admin.publicKey()), bytes(PROTOCOL_PUBKEY),
+      addr(admin.publicKey()), bytes(KEEPER_SCRIPT), addr(admin.publicKey()), bytes(PROTOCOL_PUBKEY),
       u32(6), nativeToScVal(100_000n, { type: 'u64' }), u32(180 * 17_280),
     ],
   });

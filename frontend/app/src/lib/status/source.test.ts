@@ -39,12 +39,14 @@ const pd: PendingDeposit = {
 
 const chainPosition = (over: Partial<ChainPosition> = {}): ChainPosition => ({
   txid: TXID,
+  vout: 0,
   status: "active",
   depositor: "GOWNER",
   collateralSats: 5_000_000n,
   debtStroops: 15_000_000_000n,
   storedDebtStroops: 15_000_000_000n,
   timelockHeight: 300_000,
+  maturityHeight: 295_680,
   userPubkey: "02" + "11".repeat(32),
   scriptPubKey: "0020" + "00".repeat(32),
   ledger: 1_000,
@@ -81,7 +83,7 @@ describe("readStatusInputs", () => {
       lockOutspend: { spent: false },
     });
     expect(inputs.relayer).toEqual({});
-    expect(source.getPosition).toHaveBeenCalledWith(TXID);
+    expect(source.getPosition).toHaveBeenCalledWith(TXID, 0);
     expect(source.getOutspend).toHaveBeenCalledWith(TXID, 0);
     expect(source.getBtcTx).not.toHaveBeenCalled();
     expect(source.hasReleasePsbt).not.toHaveBeenCalled();
@@ -103,6 +105,17 @@ describe("readStatusInputs", () => {
     });
     const inputs = await readStatusInputs({ position, pendingDeposit: null }, source, PARAMS);
     expect(inputs.chain.releasePsbtReady).toBe(true);
+    expect(source.hasReleasePsbt).toHaveBeenCalledWith(TXID, 0);
+  });
+
+  test("a loan with no recorded output is read by its txid, and its release at the output the chain names", async () => {
+    const source = fakeSource({
+      getPosition: mock(async () => chainPosition({ status: "closed", debtStroops: 0n, vout: 4 })),
+      hasReleasePsbt: mock(async () => true),
+    });
+    await readStatusInputs({ position: { ...position, vout: undefined }, pendingDeposit: null }, source, PARAMS);
+    expect(source.getPosition).toHaveBeenCalledWith(TXID, undefined);
+    expect(source.hasReleasePsbt).toHaveBeenCalledWith(TXID, 4);
   });
 
   test("no debt on chain skips the price read, whatever this device last saw", async () => {
@@ -127,6 +140,7 @@ describe("readStatusInputs", () => {
       position: null,
     });
     expect(inputs.relayer).toEqual({ confirmations: 2, minConfirmations: 1 });
+    expect(source.getPosition).toHaveBeenCalledWith(TXID, 0);
     expect(source.getOutspend).not.toHaveBeenCalled();
   });
 });

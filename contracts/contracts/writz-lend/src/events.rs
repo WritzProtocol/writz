@@ -237,8 +237,8 @@ pub struct MaxTotalBorrowedSetEvent {
     pub max_total_borrowed: i128,
 }
 
-/// Emitted when the admin changes how many Bitcoin blocks a borrow must
-/// leave before the position's timelock - see `set_borrow_timelock_margin`.
+/// Emitted when the admin changes how many Bitcoin blocks before its timelock
+/// a position created from now on matures - see `set_borrow_timelock_margin`.
 #[contractevent(topics = ["borrow_timelock_margin_set"])]
 pub struct BorrowTimelockMarginSetEvent {
     #[topic]

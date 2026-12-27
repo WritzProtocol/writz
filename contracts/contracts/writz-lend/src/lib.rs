@@ -28,8 +28,8 @@ use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, 
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
                set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
 use types::{
-    Config, Escrow, KeeperInfo, LadderView, LiquidationQuote, LiquidationReceipt, PoolTotals, Position,
-    PositionStatus, ProtocolState, SupplyPosition,
+    Config, Escrow, KeeperInfo, LadderView, LiquidationQuote, LiquidationReceipt, LiquidationTrigger,
+    PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition,
 };
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
@@ -44,11 +44,12 @@ pub use storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS}
 // are H - T blocks left in which anything the protocol does on Bitcoin can
 // still confirm before the borrower can exit alone.
 
-/// Blocks (about 30 days) a borrow must leave between the `bitcoin-spv` tip
-/// and the position's timelock height: `borrow` requires
-/// `H >= tip + borrow_timelock_margin_blocks`. Also the lowest value
-/// `set_borrow_timelock_margin` accepts, so the margin can be raised, never
-/// lowered below this.
+/// Blocks (about 30 days) between a position's maturity and its timelock
+/// height: `deposit` stores `maturity_height = H - borrow_timelock_margin_blocks`
+/// and `borrow` requires `tip < maturity_height`, the height from which
+/// `liquidate` accepts an unpaid loan whatever its health. Also the lowest
+/// value `set_borrow_timelock_margin` accepts, so the margin can be raised,
+/// never lowered below this.
 pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
 /// Blocks (about 2 days) before the timelock height after which no
 /// liquidation is accepted: `liquidate` requires
@@ -74,14 +75,19 @@ impl WritzLendContract {
     /// (GHSA-422m-f73x-fh58).
     ///
     /// # Parameters
-    /// - `admin`          - Address that can update the keeper.
+    /// - `admin`          - The only caller the admin setters accept.
     /// - `spv_contract`   - Deployed `bitcoin-spv` Soroban contract address.
     /// - `usdc_token`     - USDC Stellar Asset Contract address.
     /// - `oracle`         - Reflector's external-prices SEP-40 oracle address
     ///                       (see docs/research/oracle-design.md). Pyth
     ///                       cross-check not yet wired - single-source until
     ///                       it is.
-    /// - `keeper`         - Trusted liquidation keeper (Phase 1).
+    /// - `keeper`         - Trusted liquidation keeper (Phase 1). Fixed for the
+    ///                       contract's lifetime.
+    /// - `keeper_script_pubkey` - Bitcoin output script the keeper is paid to:
+    ///                       P2WPKH, P2WSH or P2TR, else
+    ///                       `InvalidKeeperScript`. Fixed like `keeper`,
+    ///                       because borrowers sign transactions that pay it.
     /// - `relayer`        - Auto-cosign relayer watcher address.
     /// - `protocol_pubkey`- The protocol's 33-byte compressed Bitcoin
     ///                       co-signing key; every deposit must be locked
@@ -119,6 +125,9 @@ impl WritzLendContract {
     ) {
         if !script::is_compressed_pubkey(&protocol_pubkey) {
             panic_with_error!(&env, WritzLendError::InvalidProtocolPubkey);
+        }
+        if !script::is_keeper_script(&keeper_script_pubkey) {
+            panic_with_error!(&env, WritzLendError::InvalidKeeperScript);
         }
         if min_confirmations == 0
             || min_confirmations > MAX_MIN_CONFIRMATIONS
@@ -274,20 +283,21 @@ impl WritzLendContract {
             return Err(WritzLendError::InvalidKeyProof);
         }
 
-        // 2. Reject a transaction that already backs a position here.
-        let ttl = config.entry_ttl_ledgers;
-        if get_position(&env, &txid, ttl).is_some() {
-            return Err(WritzLendError::PositionAlreadyExists);
-        }
-
-        // 3. Parse the raw transaction on-chain to find the P2WSH output, then
-        //    record it in the light client's Writz namespace, shared by every
-        //    Writz pool on it. The light client re-checks the script and the
-        //    key proof and refuses an output already recorded, so the same
-        //    output never backs two positions.
+        // 2. Parse the raw transaction on-chain to find the P2WSH output, and
+        //    reject an output that already backs a position here.
         let (vout, btc_satoshis) =
             btc_parser::find_output(&raw_tx, &p2wsh_script_pubkey)
                 .ok_or(WritzLendError::OutputNotFound)?;
+        let outpoint = Outpoint { txid, vout };
+        let ttl = config.entry_ttl_ledgers;
+        if get_position(&env, &outpoint, ttl).is_some() {
+            return Err(WritzLendError::PositionAlreadyExists);
+        }
+
+        // 3. Record the output in the light client's Writz namespace, shared
+        //    by every Writz pool on it. The light client re-checks the script
+        //    and the key proof and refuses an output already recorded, so the
+        //    same output never backs two positions.
         env.invoke_contract::<BytesN<32>>(
             &config.spv_contract,
             &Symbol::new(&env, "consume_writz_outpoint"),
@@ -311,7 +321,7 @@ impl WritzLendContract {
 
         // 5. Create the position.
         let pos = Position {
-            btc_txid: txid.clone(),
+            btc_txid: outpoint.txid.clone(),
             btc_satoshis,
             usdc_debt: 0,
             p2wsh_script_pubkey,
@@ -324,10 +334,10 @@ impl WritzLendContract {
             collateral_vout: vout,
             maturity_height: timelock_height.saturating_sub(config.borrow_timelock_margin_blocks),
         };
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
 
         DepositEvent {
-            txid:            txid.clone(),
+            txid:            outpoint.txid.clone(),
             btc_satoshis:    pos.btc_satoshis,
             timelock_height: pos.timelock_height,
             vout,
@@ -335,7 +345,7 @@ impl WritzLendContract {
         }
         .publish(&env);
 
-        Ok(Outpoint { txid, vout })
+        Ok(outpoint)
     }
 
     // ── USDC supply ───────────────────────────────────────────────────────────
@@ -465,14 +475,14 @@ impl WritzLendContract {
     /// Only the depositor who created the position can borrow against it.
     ///
     /// Every borrow, including a top-up of an existing loan, also requires
-    /// the position's timelock height H to be at least
-    /// `borrow_timelock_margin_blocks` (4,320 by default) above the
-    /// `bitcoin-spv` tip, and the tip to be at most `max_tip_age_secs` old
-    /// by its header time and by the ledger time it last changed. Otherwise
-    /// it fails with `TimelockTooSoon`, `StaleBitcoinTip` (no tip, or an old
-    /// header) or `BitcoinTipNotUpdated` (no new tip for too long). This
-    /// keeps the borrower's unilateral exit at least the margin away from
-    /// any loan.
+    /// the `bitcoin-spv` tip to be below the position's `maturity_height`,
+    /// fixed at deposit (4,320 blocks before the timelock height H by
+    /// default), and the tip to be at most `max_tip_age_secs` old by its
+    /// header time and by the ledger time it last changed. Otherwise it
+    /// fails with `TimelockTooSoon`, `StaleBitcoinTip` (no tip, or an old
+    /// header) or `BitcoinTipNotUpdated` (no new tip for too long). A
+    /// position deposited at or after its maturity can never borrow; its
+    /// depositor closes it with a zero `repay`.
     ///
     /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`,
     /// and any borrow with `PoolImpaired` while the supply index is below one
@@ -484,7 +494,6 @@ impl WritzLendContract {
         outpoint: Outpoint,
         usdc_amount: i128,
     ) -> Result<(), WritzLendError> {
-        let txid = outpoint.txid;
         borrower.require_auth();
         if usdc_amount <= 0 {
             return Err(WritzLendError::InvalidBorrowAmount);
@@ -495,7 +504,7 @@ impl WritzLendContract {
         }
 
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -503,16 +512,11 @@ impl WritzLendContract {
             return Err(WritzLendError::Unauthorized);
         }
 
-        // The borrower's unilateral exit must stay at least the margin away.
         let tip = fresh_tip(&env, &config)?;
         if env.ledger().timestamp() > tip.updated_at.saturating_add(config.max_tip_age_secs) {
             return Err(WritzLendError::BitcoinTipNotUpdated);
         }
-        if !timelock_clears(
-            pos.timelock_height,
-            tip.height,
-            config.borrow_timelock_margin_blocks,
-        ) {
+        if tip.height >= pos.maturity_height {
             return Err(WritzLendError::TimelockTooSoon);
         }
 
@@ -548,14 +552,14 @@ impl WritzLendContract {
         // Commit state.
         pos.usdc_debt = new_debt;
         proto.total_borrowed = proto.total_borrowed.saturating_add(usdc_amount);
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         // Transfer USDC to borrower.
         let token = token::Client::new(&env, &config.usdc_token);
         token.transfer(&env.current_contract_address(), &borrower, &usdc_amount);
 
-        BorrowEvent { txid, borrower, usdc_amount, vout: outpoint.vout }.publish(&env);
+        BorrowEvent { txid: outpoint.txid, borrower, usdc_amount, vout: outpoint.vout }.publish(&env);
 
         Ok(())
     }
@@ -583,12 +587,11 @@ impl WritzLendContract {
         outpoint: Outpoint,
         usdc_amount: i128,
     ) -> Result<(), WritzLendError> {
-        let txid = outpoint.txid;
         repayer.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
 
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -624,17 +627,17 @@ impl WritzLendContract {
         if fully_repaid {
             pos.status = PositionStatus::Closed;
             RepayFullEvent {
-                txid:                txid.clone(),
+                txid:                outpoint.txid.clone(),
                 repayer,
                 p2wsh_script_pubkey: pos.p2wsh_script_pubkey.clone(),
-                vout: outpoint.vout,
+                vout:                outpoint.vout,
             }
             .publish(&env);
         } else {
-            RepayEvent { txid: txid.clone(), usdc_amount, vout: outpoint.vout }.publish(&env);
+            RepayEvent { txid: outpoint.txid.clone(), usdc_amount, vout: outpoint.vout }.publish(&env);
         }
 
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         Ok(())
@@ -687,12 +690,6 @@ impl WritzLendContract {
         unimplemented!()
     }
 
-    /// The registered keeper's Stellar address and Bitcoin output script.
-    pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
-        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        Ok(KeeperInfo { address: config.keeper, script_pubkey: config.keeper_script_pubkey })
-    }
-
     /// The pre-signed liquidation transactions stored for a position.
     pub fn get_ladder(env: Env, outpoint: Outpoint) -> Option<LadderView> {
         let _ = (env, outpoint);
@@ -739,9 +736,9 @@ impl WritzLendContract {
     /// A position is in default when it is `Active`, owes debt, and the
     /// `bitcoin-spv` tip has reached its timelock height H minus 287:
     /// exactly where `liquidate` stops (`H >= tip + LIQUIDATION_CUTOFF_BLOCKS`
-    /// no longer holds), so a debt is always either liquidatable or
-    /// written off, never both. From there the protocol can no longer
-    /// enforce collection: liquidation is closed, and the borrower can
+    /// no longer holds), so from its maturity on a debt is always either
+    /// liquidatable or written off, never both. From the default on the
+    /// protocol can no longer enforce collection: liquidation is closed, and the borrower can
     /// reclaim the Bitcoin alone from block H + 1. A voluntary `repay` is
     /// still accepted until someone writes the position off; once
     /// `write_off` is called, it wins and the position can no longer be
@@ -766,10 +763,9 @@ impl WritzLendContract {
     ///   an old tip under-reports the height, so it can only delay a
     ///   write-off, never bring one forward.
     pub fn write_off(env: Env, outpoint: Outpoint) -> Result<(), WritzLendError> {
-        let txid = outpoint.txid;
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -793,11 +789,11 @@ impl WritzLendContract {
 
         pos.usdc_debt = 0;
         pos.status = PositionStatus::Defaulted;
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         WrittenOffEvent {
-            txid,
+            txid: outpoint.txid,
             debt,
             from_reserve: split.from_reserve,
             from_lenders: split.from_lenders,
@@ -805,9 +801,9 @@ impl WritzLendContract {
             supply_index_before: split.supply_index_before,
             supply_index_after: split.supply_index_after,
             tip_height,
+            vout: outpoint.vout,
             impaired_after: split.impaired_after,
             recovery_index: split.recovery_index,
-            vout: outpoint.vout,
         }
         .publish(&env);
 
@@ -921,8 +917,9 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Sets how many Bitcoin blocks a borrow must leave between the
-    /// `bitcoin-spv` tip and the position's timelock height. Admin only.
+    /// Sets how many Bitcoin blocks before its timelock height a position
+    /// matures. Applies to deposits made after the change only: the
+    /// `maturity_height` of an existing position never moves. Admin only.
     /// `DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS` (4,320) up to the deposit
     /// window's own maximum (105,000): the margin can be raised, never
     /// lowered below the default.
@@ -1161,24 +1158,23 @@ impl WritzLendContract {
         outpoint: Outpoint,
         psbt: Bytes,
     ) -> Result<(), WritzLendError> {
-        let txid = outpoint.txid;
         relayer.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         if relayer != config.relayer {
             return Err(WritzLendError::Unauthorized);
         }
         let ttl = config.entry_ttl_ledgers;
-        let pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Closed {
             return Err(WritzLendError::PositionNotClosed);
         }
-        if let Some(stored) = get_release_psbt(&env, &txid, ttl) {
+        if let Some(stored) = get_release_psbt(&env, &outpoint, ttl) {
             if stored == psbt {
                 return Ok(());
             }
             return Err(WritzLendError::ReleaseAlreadyPublished);
         }
-        set_release_psbt(&env, &txid, &psbt, ttl);
+        set_release_psbt(&env, &outpoint, &psbt, ttl);
         Ok(())
     }
 
@@ -1186,13 +1182,12 @@ impl WritzLendContract {
     /// if the relayer hasn't published one yet (or the position was never
     /// fully repaid).
     pub fn get_release_psbt(env: Env, outpoint: Outpoint) -> Option<Bytes> {
-        let txid = outpoint.txid;
-        get_release_psbt(&env, &txid, storage::entry_ttl(&env))
+        get_release_psbt(&env, &outpoint, storage::entry_ttl(&env))
     }
 
     // ── View functions ────────────────────────────────────────────────────────
 
-    /// Returns the position for the given Bitcoin txid, or `None`.
+    /// Returns the position for the given collateral outpoint, or `None`.
     ///
     /// An `Active` position comes back with interest accrued to the current
     /// ledger, as the next write would compute it: `usdc_debt` includes it,
@@ -1200,8 +1195,7 @@ impl WritzLendContract {
     /// index and the current ledger. Nothing is written. `Closed`,
     /// `Liquidated` and `Defaulted` positions are returned as stored.
     pub fn get_position(env: Env, outpoint: Outpoint) -> Option<Position> {
-        let txid = outpoint.txid;
-        get_position(&env, &txid, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
+        get_position(&env, &outpoint, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
     }
 
     /// Returns the health ratio (in basis points) for a position, on its
@@ -1213,9 +1207,8 @@ impl WritzLendContract {
         env: Env,
         outpoint: Outpoint,
     ) -> Result<i128, WritzLendError> {
-        let txid = outpoint.txid;
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        let pos = get_position(&env, &txid, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
         let pos = projected_position(&env, pos);
         if pos.usdc_debt == 0 {
             return Ok(i128::MAX);
@@ -1226,8 +1219,15 @@ impl WritzLendContract {
         Ok(health_ratio_bp(collateral, pos.usdc_debt))
     }
 
-    /// Blocks a borrow must leave between the `bitcoin-spv` tip and the
-    /// position's timelock height.
+    /// The registered keeper's Stellar address and Bitcoin output script.
+    pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        Ok(KeeperInfo { address: config.keeper, script_pubkey: config.keeper_script_pubkey })
+    }
+
+    /// Blocks before its timelock height at which a position created now
+    /// matures (see `set_borrow_timelock_margin`). An existing position keeps
+    /// its own `maturity_height`.
     pub fn get_borrow_timelock_margin(env: Env) -> Result<u32, WritzLendError> {
         Ok(get_config(&env)
             .ok_or(WritzLendError::NotInitialized)?
@@ -1314,10 +1314,9 @@ impl WritzLendContract {
     /// guard still holds and the entry is restored, unchanged, before any
     /// call can read it. Restoring costs the caller rent, so the keeper or
     /// borrower should call this before an open loan's window runs out.
-    /// Returns false if no position exists for the given txid.
+    /// Returns false if no position exists for the given outpoint.
     pub fn refresh_position_ttl(env: Env, outpoint: Outpoint) -> bool {
-        let txid = outpoint.txid;
-        storage::refresh_position_ttl(&env, &txid, storage::entry_ttl(&env))
+        storage::refresh_position_ttl(&env, &outpoint, storage::entry_ttl(&env))
     }
 
     /// Extend the TTL of a lender's supply balance entry to the full
@@ -1344,10 +1343,9 @@ impl WritzLendContract {
     /// hasn't yet broadcast their release transaction should call this (or
     /// have their wallet call it periodically) rather than rely on activity
     /// that may not happen for a while. Returns false if no PSBT is on
-    /// record for this txid.
+    /// record for this outpoint.
     pub fn refresh_release_psbt_ttl(env: Env, outpoint: Outpoint) -> bool {
-        let txid = outpoint.txid;
-        storage::refresh_release_psbt_ttl(&env, &txid, storage::entry_ttl(&env))
+        storage::refresh_release_psbt_ttl(&env, &outpoint, storage::entry_ttl(&env))
     }
 }
 
@@ -1393,6 +1391,35 @@ fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
         return Err(WritzLendError::StaleBitcoinTip);
     }
     Ok(tip.height)
+}
+
+/// Why `pos` can be liquidated now, or the reason it cannot. The caller has
+/// accrued its interest and read a fresh tip and price. Writes nothing.
+fn liquidation_trigger(
+    config: &Config,
+    pos: &Position,
+    tip_height: u32,
+    price: i128,
+) -> Result<LiquidationTrigger, WritzLendError> {
+    if pos.status != PositionStatus::Active {
+        return Err(WritzLendError::PositionNotActive);
+    }
+    // No liquidation once the borrower's unilateral exit is this close.
+    if !timelock_clears(pos.timelock_height, tip_height, LIQUIDATION_CUTOFF_BLOCKS) {
+        return Err(WritzLendError::LiquidationWindowClosed);
+    }
+    if pos.usdc_debt <= 0 {
+        return Err(WritzLendError::NothingToLiquidate);
+    }
+    if tip_height >= pos.maturity_height {
+        return Ok(LiquidationTrigger::Maturity);
+    }
+    let collateral = collateral_value_stroops(pos.btc_satoshis, price)
+        .ok_or(WritzLendError::Overflow)?;
+    if health_ratio_bp(collateral, pos.usdc_debt) < config.liquidation_threshold_bp as i128 {
+        return Ok(LiquidationTrigger::Price);
+    }
+    Err(WritzLendError::PositionHealthy)
 }
 
 /// True when the timelock height lies at least `blocks` above the tip.

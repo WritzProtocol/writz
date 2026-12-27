@@ -25,9 +25,9 @@ export type Outspend = { spent: false } | { spent: true; txid: string; confirmed
 
 /** Every field is undefined until read successfully. `null` means read and empty. */
 export interface ChainReads {
-  /** `get_position(txid)` on `writz-lend`, debt accrued to the latest ledger. */
+  /** `get_position(outpoint)` on `writz-lend`, debt accrued to the latest ledger. */
   position?: ChainPosition | null;
-  /** `get_release_psbt(txid)` is set: the relayer co-signed the release. Read only for a closed position. */
+  /** `get_release_psbt(outpoint)` is set: the relayer co-signed the release. Read only for a closed position. */
   releasePsbtReady?: boolean;
   /** Oracle BTC price in USDC stroops per BTC. */
   oraclePriceStroops?: bigint;

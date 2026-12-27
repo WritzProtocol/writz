@@ -56,9 +56,10 @@ The light client's checkpoint differs from Bitcoin (W1), or a header on its best
 
 ### Credited deposit mismatch (W9)
 
-`writz-lend` holds a position for a deposit that Bitcoin does not show as recorded: the transaction is missing or unconfirmed, its block is not the light client's canonical block at that height, no output has exactly the position's script and amount, or it had too few confirmations when it was credited.
+`writz-lend` holds a position for a deposit that Bitcoin does not show as recorded: the transaction is missing or unconfirmed, its block is not the light client's canonical block at that height, the output at the position's index does not have exactly the position's script and amount, or it had too few confirmations when it was credited.
 
-- **Confirm.** Check the deposit's txid, block and outputs on two sources the watchtower did not use, against `get_position`.
+- **Confirm.** Check the deposit's txid, block and outputs on two sources the watchtower did not use, against `get_position` at the deposit's outpoint (the `txid` topic and `vout` field of its `deposit` event).
+- **Second position on one transaction (`page`).** A `deposit` event opened a position at another output of a transaction the watchtower already follows. It follows one position per transaction, so the new one is not verified, not watched for a spend and not written off by the watchtower: do those checks by hand for that outpoint until it is closed.
 - **Immediate action.**
   1. Pause, if the watchtower has not.
   2. List every position credited since the last deposit W9 found clean: the `deposit` events from that ledger on, each read with `get_position` for its current state and debt (the enumeration method of the [Contract migration runbook](/architecture/contract-migration-runbook)). The total debt of the list is the exposure.
@@ -81,13 +82,13 @@ The Bitcoin output backing an open position has been spent.
 
 ### Unpaid loan and write-off (W12)
 
-An open loan is still unpaid as its write-off height W (`timelock_height` - 287) approaches, or it is in default: the light client's tip has reached W with the debt outstanding. Up to W - 1 an unhealthy position can still be liquidated; from W liquidation is closed, anyone may call `write_off`, and the borrower can reclaim the Bitcoin alone from `timelock_height` + 1.
+An open loan is still unpaid as its write-off height W (`timelock_height` - 287) approaches, or it is in default: the light client's tip has reached W with the debt outstanding. The loan reached its maturity long before (`maturity_height`, 4,320 blocks before `timelock_height` by default), so up to W - 1 the registered keeper, and nobody else, can still liquidate it whatever its health; from W liquidation is closed, anyone may call `write_off`, and the borrower can reclaim the Bitcoin alone from `timelock_height` + 1.
 
 - **Confirm.** Read the position with `get_position` (status, `usdc_debt`, `timelock_height`) and the light client's tip with `get_best_tip`, and compare that tip with an independent source.
-- **Unpaid, 1,008 blocks or fewer before write-off (`page`).** Nothing is wrong yet. Check that the keeper is running and that the position's health is read correctly: an unhealthy position should be liquidated before W. A healthy one cannot be liquidated today and will default if it is not repaid.
-- **Not liquidated, 144 blocks or fewer before write-off (`critical`).** If the position is unhealthy and the designated keeper has not acted, start it or liquidate by hand (open to any caller once the keeper is stale). If it is healthy, record the expected loss: the debt the reserve and then the lenders will absorb.
+- **Unpaid, 1,008 blocks or fewer before write-off (`page`).** The debt can still be collected, but the loan has been liquidatable since its maturity and the keeper has not liquidated it. Only the registered keeper can: while it is absent the loan runs to write-off unless it is repaid. Check that it is running, and that the BTC price and the light client's tip are fresh: `liquidate` is refused without either. The testnet instance deployed on 2026-11-19 predates liquidation at maturity: there a healthy position cannot be liquidated and defaults if it is not repaid, and any caller can liquidate once the keeper has been inactive for 24 hours.
+- **Not liquidated, 144 blocks or fewer before write-off (`critical`).** Start the registered keeper, or call `liquidate` by hand from the keeper's own account, whatever the position's health: any other caller is refused with `NotKeeper`. If `liquidate` cannot go through before W, record the expected loss: the debt the reserve and then the lenders will absorb.
 - **In default.** With the write-off job on, the watchtower calls `write_off` in the first run after both the light client and the Bitcoin sources reach W, and sends a `page` notice with the transaction. `critical` findings mean it was not written off:
-  - **Job off.** No `WATCHTOWER_WRITE_OFF_SECRET_KEY` is set. Anyone may call `write_off(txid)`: call it from any funded account, or configure the job.
+  - **Job off.** No `WATCHTOWER_WRITE_OFF_SECRET_KEY` is set. Anyone may call `write_off(outpoint)`: call it from any funded account, or configure the job.
   - **Light client ahead of the Bitcoin sources.** The light client's tip is at or past W and the sources' is not. Do not write off: compare the light client's tip with independent sources and follow [Divergence and reorg](#divergence-and-reorg-w3-w6) or [Trust root and work](#trust-root-and-work-w1-w5).
   - **Unconfirmed by the Bitcoin sources.** The light client is at or past W but the sources have no quorum on their tip. Nothing is sent until they do; restore the sources (`/health`).
   - **Refused or failed.** `StaleBitcoinTip` means the light client is switching chains: it clears when the switch completes (`continue_reorg`). A send that failed after signing is retried after 1 minute, doubling up to once an hour; if the cause is the write-off account's XLM, fund it.

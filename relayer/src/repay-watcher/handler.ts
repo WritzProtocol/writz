@@ -1,8 +1,9 @@
 /**
  * Repay-watcher event handler.
  *
- * On a `repay_full` event: loads the position, reconstructs the redeem
- * script and P2WSH vout from on-chain + Bitcoin data, builds the Path A
+ * On a `repay_full` event: loads the position at the event's outpoint,
+ * reconstructs the redeem script, checks it against that output of the
+ * Bitcoin transaction, builds the Path A
  * release PSBT, co-signs it with the resolved protocol signer (KMS,
  * preferred, or the testnet/signet-only raw-WIF fallback - see
  * `resolveProtocolSigner` in `@writz/bitcoin-script`), and publishes the
@@ -25,11 +26,11 @@ import {
 } from "@writz/bitcoin-script";
 import { Client as WritzLendClient, type Position } from "writz-lend";
 import { EsploraClient } from "../bitcoin/esplora.js";
-import { findOutputIndex } from "../bitcoin/tx.js";
+import { parseOutput } from "../bitcoin/tx.js";
 import { bidInclusionFeeOnly } from "../soroban-fee.js";
 import { withAccountLock } from "../account-lock.js";
 import { config } from "../config.js";
-import { assertPositionClosed } from "./release-guard.js";
+import { assertPositionClosed, assertReleaseOutput } from "./release-guard.js";
 
 // A widely-used, publicly documented placeholder account with no known
 // private key - safe for read-only / simulation-only contract calls that
@@ -75,25 +76,26 @@ export interface HandlerDeps {
 }
 
 /**
- * Handles a single `repay_full` event for the given txid (internal byte
- * order, as stored on-chain). Idempotent: if a PSBT has already been
- * published for this position, does nothing.
+ * Handles a single `repay_full` event for the given collateral outpoint
+ * (txid in internal byte order, as stored on-chain). Idempotent: if a PSBT
+ * has already been published for this position, does nothing.
  */
 export async function handleRepayFull(
-  txidInternal: Buffer,
+  outpoint: { txid: Buffer; vout: number },
   deps: HandlerDeps,
 ): Promise<void> {
   const readClient = readOnlyClient();
   const network = getBitcoinNetwork();
+  const txidInternal = outpoint.txid;
 
-  const { result: position } = await readClient.get_position({ txid: txidInternal });
+  const { result: position } = await readClient.get_position({ outpoint });
   if (!position) {
-    throw new Error(`repay_full event for unknown position ${txidInternal.toString("hex")}`);
+    throw new Error(
+      `repay_full event for unknown position ${txidInternal.toString("hex")}:${outpoint.vout}`,
+    );
   }
 
-  const { result: alreadyPublished } = await readClient.get_release_psbt({
-    txid: txidInternal,
-  });
+  const { result: alreadyPublished } = await readClient.get_release_psbt({ outpoint });
   if (alreadyPublished) {
     return; // Idempotent - already handled (e.g. a re-processed event after a crash).
   }
@@ -123,7 +125,8 @@ export async function handleRepayFull(
   }
 
   const rawTxFull = await deps.esplora.getRawTx(txidDisplay);
-  const vout = findOutputIndex(rawTxFull, position.p2wsh_script_pubkey.toString("hex"));
+  const vout = outpoint.vout;
+  assertReleaseOutput(position, vout, parseOutput(rawTxFull, vout).scriptPubKey, txidDisplay);
 
   const recipientAddress = pubkeyToP2WPKHAddress(position.user_pubkey, network);
 
@@ -164,7 +167,7 @@ export async function handleRepayFull(
     const assembled = await writeClient.publish_release_psbt(
       {
         relayer: deps.relayerKeypair.publicKey(),
-        txid: txidInternal,
+        outpoint,
         psbt: psbt.toBuffer(),
       },
       { timeoutInSeconds: PUBLISH_TIMEOUT_SECONDS },
@@ -175,8 +178,8 @@ export async function handleRepayFull(
 }
 
 /** Whether the contract already holds the release for this position. */
-export async function isReleasePublished(txidInternal: Buffer): Promise<boolean> {
-  const { result } = await readOnlyClient().get_release_psbt({ txid: txidInternal });
+export async function isReleasePublished(outpoint: { txid: Buffer; vout: number }): Promise<boolean> {
+  const { result } = await readOnlyClient().get_release_psbt({ outpoint });
   return Boolean(result);
 }
 

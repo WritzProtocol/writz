@@ -94,7 +94,6 @@ export interface ProtocolState {
   reserveUsdc: bigint;
   borrowIndex: bigint;
   indexLedger: number;
-  lastKeeperHeartbeat: bigint;
   /**
    * Written-off debt neither the reserve nor the lenders could absorb. While
    * it is non-zero the pool refuses new supply and borrows; only
@@ -113,7 +112,14 @@ export interface ProtocolState {
 /** `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`). */
 export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
-/** A `writz-lend` position, keyed by the BTC deposit txid. */
+/** The Bitcoin output that identifies a `writz-lend` position. */
+export interface Outpoint {
+  /** Internal byte order. */
+  txid: string;
+  vout: number;
+}
+
+/** A `writz-lend` position, keyed by its collateral outpoint. */
 export interface Position {
   /** Internal byte order. */
   btcTxid: string;
@@ -127,4 +133,8 @@ export interface Position {
   depositor: string;
   status: PositionStatus;
   userPubkey: string;
+  /** Index of the collateral output in `btcTxid`. */
+  collateralVout: number;
+  /** Bitcoin height at which the loan is due, fixed at deposit; from it on `borrow` is refused and an unpaid loan can be liquidated. */
+  maturityHeight: number;
 }
