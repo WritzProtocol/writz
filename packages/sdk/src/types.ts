@@ -136,4 +136,6 @@ export interface Position {
   userPubkey: string;
   /** Index of the collateral output in `btcTxid`. */
   collateralVout: number;
+  /** Bitcoin height at which the loan is due, fixed at deposit; `borrow` is refused from it on. */
+  maturityHeight: number;
 }

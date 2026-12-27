@@ -91,6 +91,7 @@ describe("toChainPosition", () => {
       status: { tag: "Active", values: undefined },
       user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
       collateral_vout: 3,
+      maturity_height: 295_680,
     };
     const c = toChainPosition(raw, state(7_500n * STROOP), 1_000 + 6_311_520);
     expect(c).toMatchObject({
@@ -102,6 +103,7 @@ describe("toChainPosition", () => {
       debtStroops: 1_080n * STROOP,
       storedDebtStroops: 1_000n * STROOP,
       timelockHeight: 300_000,
+      maturityHeight: 295_680,
       userPubkey: "02" + "22".repeat(32),
       scriptPubKey: "0020" + "11".repeat(32),
     });
@@ -129,6 +131,7 @@ describe("toChainPosition", () => {
       status: { tag: "Active", values: undefined },
       user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
       collateral_vout: 0,
+      maturity_height: 295_680,
     };
     // Same ledger: the projected debt as is.
     expect(toChainPosition(raw, proto, ledger).debtStroops).toBe(1_080n * STROOP);
@@ -208,6 +211,7 @@ describe("readPosition", () => {
     status: { tag: "Active", values: undefined },
     user_pubkey: Buffer.from("02" + "22".repeat(32), "hex"),
     collateral_vout: vout,
+    maturity_height: 295_680,
   });
   /** Chain reads whose `get_position` answers `answer` whatever it is asked. */
   const reads = (answer: RawPosition | undefined) => {

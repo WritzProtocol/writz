@@ -18,6 +18,7 @@ import {
   shortAddress,
   summaryValues,
   timeLeft,
+  TIMELOCK_MIN_BLOCKS_LEFT,
   type RouteFacts,
 } from "./journey";
 
@@ -60,6 +61,10 @@ describe("amounts", () => {
 });
 
 describe("time", () => {
+  test("a deposit needs one block more than the contract's 4,320-block margin", () => {
+    expect(TIMELOCK_MIN_BLOCKS_LEFT).toBe(4_321);
+  });
+
   test("exit date counts ten minutes a block, in UTC", () => {
     expect(exitDate(144, Date.UTC(2026, 9, 1, 12))).toBe("2 Oct 2026");
   });

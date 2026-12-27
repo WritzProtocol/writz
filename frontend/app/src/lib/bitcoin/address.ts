@@ -125,7 +125,7 @@ export function deriveP2WSH(
  * `deriveP2WSH` for a new deposit, refusing a timelock outside the contract's
  * window measured from `tipHeight + 1`, the earliest confirming block.
  * The deposit must still confirm by `timelockHeight - 1,008`, and a borrow also
- * needs the timelock 4,320 blocks above the tip at that time (not checked here).
+ * needs the timelock more than 4,320 blocks above the tip at that time (not checked here).
  */
 export function deriveDepositP2WSH(
   protocolPubkeyHex: string,

@@ -191,6 +191,7 @@ describe("releaseBtc", () => {
     debtStroops: debt,
     storedDebtStroops: debt,
     timelockHeight: TIMELOCK,
+    maturityHeight: TIMELOCK - 4_320,
     userPubkey: USER.publicKey.toString("hex"),
     scriptPubKey: "",
     ledger: 1,

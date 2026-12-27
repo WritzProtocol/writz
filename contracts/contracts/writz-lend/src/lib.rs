@@ -41,9 +41,9 @@ pub use storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS}
 // are H - T blocks left in which anything the protocol does on Bitcoin can
 // still confirm before the borrower can exit alone.
 
-/// Blocks (about 30 days) a borrow must leave between the `bitcoin-spv` tip
-/// and the position's timelock height: `borrow` requires
-/// `H >= tip + borrow_timelock_margin_blocks`. Also the lowest value
+/// Blocks (about 30 days) between a position's maturity and its timelock
+/// height: `deposit` stores `maturity_height = H - borrow_timelock_margin_blocks`
+/// and `borrow` requires `tip < maturity_height`. Also the lowest value
 /// `set_borrow_timelock_margin` accepts, so the margin can be raised, never
 /// lowered below this.
 pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
@@ -326,6 +326,7 @@ impl WritzLendContract {
             status: PositionStatus::Active,
             user_pubkey,
             collateral_vout: vout,
+            maturity_height: timelock_height.saturating_sub(config.borrow_timelock_margin_blocks),
         };
         set_position(&env, &outpoint, &pos, ttl);
 
@@ -334,6 +335,7 @@ impl WritzLendContract {
             btc_satoshis:    pos.btc_satoshis,
             timelock_height: pos.timelock_height,
             vout,
+            maturity_height: pos.maturity_height,
         }
         .publish(&env);
 
@@ -467,14 +469,14 @@ impl WritzLendContract {
     /// Only the depositor who created the position can borrow against it.
     ///
     /// Every borrow, including a top-up of an existing loan, also requires
-    /// the position's timelock height H to be at least
-    /// `borrow_timelock_margin_blocks` (4,320 by default) above the
-    /// `bitcoin-spv` tip, and the tip to be at most `max_tip_age_secs` old
-    /// by its header time and by the ledger time it last changed. Otherwise
-    /// it fails with `TimelockTooSoon`, `StaleBitcoinTip` (no tip, or an old
-    /// header) or `BitcoinTipNotUpdated` (no new tip for too long). This
-    /// keeps the borrower's unilateral exit at least the margin away from
-    /// any loan.
+    /// the `bitcoin-spv` tip to be below the position's `maturity_height`,
+    /// fixed at deposit (4,320 blocks before the timelock height H by
+    /// default), and the tip to be at most `max_tip_age_secs` old by its
+    /// header time and by the ledger time it last changed. Otherwise it
+    /// fails with `TimelockTooSoon`, `StaleBitcoinTip` (no tip, or an old
+    /// header) or `BitcoinTipNotUpdated` (no new tip for too long). A
+    /// position deposited at or after its maturity can never borrow; its
+    /// depositor closes it with a zero `repay`.
     ///
     /// A zero or negative `usdc_amount` is refused with `InvalidBorrowAmount`,
     /// and any borrow with `PoolImpaired` while the supply index is below one
@@ -504,16 +506,11 @@ impl WritzLendContract {
             return Err(WritzLendError::Unauthorized);
         }
 
-        // The borrower's unilateral exit must stay at least the margin away.
         let tip = fresh_tip(&env, &config)?;
         if env.ledger().timestamp() > tip.updated_at.saturating_add(config.max_tip_age_secs) {
             return Err(WritzLendError::BitcoinTipNotUpdated);
         }
-        if !timelock_clears(
-            pos.timelock_height,
-            tip.height,
-            config.borrow_timelock_margin_blocks,
-        ) {
+        if tip.height >= pos.maturity_height {
             return Err(WritzLendError::TimelockTooSoon);
         }
 
@@ -969,8 +966,9 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Sets how many Bitcoin blocks a borrow must leave between the
-    /// `bitcoin-spv` tip and the position's timelock height. Admin only.
+    /// Sets how many Bitcoin blocks before its timelock height a position
+    /// matures. Applies to deposits made after the change only: the
+    /// `maturity_height` of an existing position never moves. Admin only.
     /// `DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS` (4,320) up to the deposit
     /// window's own maximum (105,000): the margin can be raised, never
     /// lowered below the default.
@@ -1276,8 +1274,9 @@ impl WritzLendContract {
         Ok(KeeperInfo { address: config.keeper, script_pubkey: config.keeper_script_pubkey })
     }
 
-    /// Blocks a borrow must leave between the `bitcoin-spv` tip and the
-    /// position's timelock height.
+    /// Blocks before its timelock height at which a position created now
+    /// matures (see `set_borrow_timelock_margin`). An existing position keeps
+    /// its own `maturity_height`.
     pub fn get_borrow_timelock_margin(env: Env) -> Result<u32, WritzLendError> {
         Ok(get_config(&env)
             .ok_or(WritzLendError::NotInitialized)?

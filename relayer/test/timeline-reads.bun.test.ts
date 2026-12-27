@@ -69,6 +69,7 @@ describe("readPosition", () => {
     const val = nativeToScVal(
       {
         collateral_vout: 3,
+        maturity_height: 295_680,
         depositor: Address.fromString(OWNER),
         p2wsh_script_pubkey: Buffer.from(script, "hex"),
         status: [sym("Closed")],
@@ -76,6 +77,7 @@ describe("readPosition", () => {
       {
         type: {
           collateral_vout: ["symbol", "u32"],
+          maturity_height: ["symbol", "u32"],
           depositor: ["symbol", null],
           p2wsh_script_pubkey: ["symbol", null],
           status: ["symbol", null],

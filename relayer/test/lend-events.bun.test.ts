@@ -87,6 +87,25 @@ describe("decodeLendEvent", () => {
     expect(JSON.parse(row.data)).toMatchObject({ repayer: SUPPLIER, p2wsh_script_pubkey: "0020" });
   });
 
+  test("a deposit keeps the maturity of the loan", () => {
+    const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("deposit"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        btc_satoshis: nativeToScVal(500_000n, { type: "u64" }),
+        maturity_height: u32(295_680),
+        timelock_height: u32(300_000),
+        vout: u32(1),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "deposit", subject: TXID.toString("hex"), ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({ btc_satoshis: "500000", maturity_height: 295_680, timelock_height: 300_000, vout: 1 });
+  });
+
   test("a supply event keeps the supplier, and large amounts lose nothing", () => {
     const row = decodeLendEvent(supply(1), CONTRACT)!;
     expect(row.subject).toBe(SUPPLIER);

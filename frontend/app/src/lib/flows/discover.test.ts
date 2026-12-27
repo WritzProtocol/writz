@@ -143,6 +143,7 @@ const chain = (txid: string, over: Partial<ChainPosition> = {}): ChainPosition =
   debtStroops: 0n,
   storedDebtStroops: 0n,
   timelockHeight: 300_000,
+  maturityHeight: 295_680,
   userPubkey: "02" + "11".repeat(32),
   scriptPubKey: "0020" + "22".repeat(32),
   ledger: 1_000,

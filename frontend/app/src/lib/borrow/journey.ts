@@ -25,8 +25,8 @@ const LIQUIDATION_BP = 12_000n;
 
 /** The contract's `min_deposit_satoshis` for this deployment (see `config.bitcoin.minDepositSats`). */
 export const MIN_DEPOSIT_SATS = config.bitcoin.minDepositSats;
-/** Below this a new deposit's own reclaim path would open almost immediately. */
-export const TIMELOCK_MIN_BLOCKS_LEFT = 4_320;
+/** Below this a new deposit could not be borrowed against: a loan is due 4,320 blocks before its timelock, and the contract refuses a borrow from that block on. */
+export const TIMELOCK_MIN_BLOCKS_LEFT = 4_321;
 /** "Keep at least 2 XLM for fees and the USDC deposit." */
 export const LOW_XLM_STROOPS = 2n * STROOPS_PER_UNIT;
 /** A one-input, two-output P2WPKH send, the shape of an Xverse transfer to the lock. */

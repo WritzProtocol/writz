@@ -19,7 +19,7 @@ const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("
 type Status = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 function position(status: Status = "Active", debt = 55_000_000n, timelock = TIMELOCK) {
-  return { btc_satoshis: 20_000n, usdc_debt: debt, p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"), timelock_height: timelock, depositor: RELAYER, status: [status], collateral_vout: VOUT };
+  return { btc_satoshis: 20_000n, usdc_debt: debt, p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"), timelock_height: timelock, depositor: RELAYER, status: [status], collateral_vout: VOUT, maturity_height: timelock - 4_320 };
 }
 
 /** writz-lend and bitcoin-spv answering for positions, with the light client at `lightTip`. */

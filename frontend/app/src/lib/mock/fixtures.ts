@@ -93,6 +93,7 @@ export function chainPosition(n: number, over: Partial<ChainPosition> = {}): Cha
     debtStroops: debt,
     storedDebtStroops: debt,
     timelockHeight: TIMELOCK,
+    maturityHeight: (over.timelockHeight ?? TIMELOCK) - 4_320,
     userPubkey: BTC_PUBKEY,
     scriptPubKey: "0020" + "11".repeat(32),
     ledger: 1_000,
