@@ -177,7 +177,7 @@ const powLimitBits = POW_LIMIT_BITS[bitcoinNetwork];
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ── plan ─────────────────────────────────────────────────────────────────────
-console.log(`Writz coordinated redeploy - ${stellarNetwork} (Bitcoin ${bitcoinNetwork})${LEND_ONLY ? ', writz-lend only' : V1_ONLY ? ', v1 only' : ''}`);
+console.log(`Writz coordinated redeploy - ${stellarNetwork} (Bitcoin ${bitcoinNetwork})${LEND_ONLY ? ', writz-lend only' : ''}`);
 console.log(`  rpc               ${rpcUrl}`);
 console.log(`  admin / deployer  ${admin.publicKey()}`);
 console.log(`  relayer           ${relayer}  (writz-lend relayer${bitcoinNetwork === 'signet' && !LEND_ONLY ? ', bitcoin-spv submitter' : ''})`);
