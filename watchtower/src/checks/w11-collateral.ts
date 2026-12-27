@@ -95,9 +95,9 @@ function watchable(p: LendPosition): boolean {
   return p.status === "Active" || p.status === "Defaulted";
 }
 
-async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promise<number | null>): Promise<Outcome> {
+async function judge(ctx: CheckContext, w: DepositBlock & { vout: number }, tipHeight: () => Promise<number | null>): Promise<Outcome> {
   const lend = ctx.contracts.writzLend;
-  const position = await readPosition(ctx.stellar, lend, w.txid);
+  const position = await readPosition(ctx.stellar, lend, w.txid, w.vout);
   if (position === null) return { kind: "unknown", reason: "writz-lend has no position for a credited deposit" };
   if (!watchable(position)) return { kind: "final", status: position.status };
 
@@ -136,7 +136,7 @@ async function judge(ctx: CheckContext, w: DepositBlock, tipHeight: () => Promis
 
   // Read again: a release or liquidation recorded while the spend was being
   // looked up closes the position, and the spend is then expected.
-  const now: LendPosition | null = await readPosition(ctx.stellar, lend, w.txid);
+  const now: LendPosition | null = await readPosition(ctx.stellar, lend, w.txid, w.vout);
   if (now === null) return { kind: "unknown", reason: "writz-lend has no position for a credited deposit" };
   if (!watchable(now)) return { kind: "final", status: now.status };
 

@@ -7,6 +7,7 @@ pub struct DepositEvent {
     pub txid:             BytesN<32>,
     pub btc_satoshis:     u64,
     pub timelock_height:  u32,
+    pub vout:             u32,
 }
 
 /// Emitted when a borrower draws USDC against a BTC position.
@@ -16,6 +17,7 @@ pub struct BorrowEvent {
     pub txid:        BytesN<32>,
     pub borrower:    Address,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
 /// Emitted when a repayment fully clears the outstanding debt.
@@ -28,6 +30,7 @@ pub struct RepayFullEvent {
     pub txid:                BytesN<32>,
     pub repayer:             Address,
     pub p2wsh_script_pubkey: Bytes,
+    pub vout:                u32,
 }
 
 /// Emitted when a partial repayment reduces but does not clear the debt.
@@ -36,6 +39,7 @@ pub struct RepayEvent {
     #[topic]
     pub txid:        BytesN<32>,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
 /// Emitted when a keeper liquidates an undercollateralized position.
@@ -50,6 +54,7 @@ pub struct LiquidateEvent {
     pub keeper:     Address,
     /// USDC bonus paid to the keeper from the protocol reserve (stroops).
     pub bonus_paid: i128,
+    pub vout:       u32,
 }
 
 /// Emitted when a defaulted position's debt is written off (`write_off`).
@@ -73,6 +78,7 @@ pub struct WrittenOffEvent {
     pub supply_index_after:  i128,
     /// The `bitcoin-spv` tip height the default was measured against.
     pub tip_height:          u32,
+    pub vout:                u32,
     /// Whether the pool refuses new supply and borrows after this loss.
     pub impaired_after:      bool,
     /// The most a `cover_loss` can restore the supply index to, or `0` when

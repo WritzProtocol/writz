@@ -230,7 +230,7 @@ which is 5.33% x 50% x 0.85.
 | `get_supply_balance(lender)` | The lender's balance with interest, in stroops (7 decimals) | Read only |
 | `get_supply_position(lender)` | The lender's scaled units and their current value in stroops | Read only |
 | `get_pool_totals()` | Total supplied, total borrowed, the reserve and the free liquidity, in stroops | Read only |
-| `write_off(txid)` | Writes off a loan still owing USDC from 287 blocks before its timelock; the reserve absorbs the loss first, then the lenders | Anyone, no signature |
+| `write_off(outpoint)` | Writes off a loan still owing USDC from 287 blocks before its timelock; the reserve absorbs the loss first, then the lenders | Anyone, no signature |
 | `cover_loss(from, amount)` | Brings USDC into an impaired pool to restore lenders to their value before the loss; refused unless `amount` covers the whole need, returns the rest in the same call and the amount used | The payer |
 | `get_recovery_need()` | The USDC that would restore an impaired pool in full, in stroops; `0` when the pool is not impaired | Read only |
 | `get_borrow_rate_bp()` | The current annual borrow rate in basis points (`800` is 8%) | Read only |

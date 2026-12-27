@@ -21,14 +21,15 @@ const i128 = (n: bigint) => nativeToScVal(n, { type: "i128" });
 const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
 
 describe("decodePositionEvent", () => {
-  it("reads a borrow: kind, txid, borrower and amount", () => {
+  it("reads a borrow: kind, txid, output index, borrower and amount", () => {
     const value = nativeToScVal(
-      { borrower: Address.fromString(OWNER), usdc_amount: 10_000_000n },
-      { type: { borrower: ["symbol", null], usdc_amount: ["symbol", "i128"] } },
+      { borrower: Address.fromString(OWNER), usdc_amount: 10_000_000n, vout: 3 },
+      { type: { borrower: ["symbol", null], usdc_amount: ["symbol", "i128"], vout: ["symbol", "u32"] } },
     );
     expect(decodePositionEvent({ topic: [sym("borrow"), bytes(TXID)], value })).toEqual({
       kind: "borrow",
       txid: TXID,
+      vout: 3,
       account: OWNER,
       amount: "10000000",
     });
@@ -63,20 +64,33 @@ describe("decodePositionEvent", () => {
 });
 
 describe("readPosition", () => {
-  it("reads the depositor, status and P2WSH script of a Position", async () => {
+  it("reads the depositor, status, P2WSH script and output of the Position at the output asked for", async () => {
     const script = "0020" + "87".repeat(32);
     const val = nativeToScVal(
       {
+        collateral_vout: 3,
         depositor: Address.fromString(OWNER),
         p2wsh_script_pubkey: Buffer.from(script, "hex"),
         status: [sym("Closed")],
       },
-      { type: { depositor: ["symbol", null], p2wsh_script_pubkey: ["symbol", null], status: ["symbol", null] } },
+      {
+        type: {
+          collateral_vout: ["symbol", "u32"],
+          depositor: ["symbol", null],
+          p2wsh_script_pubkey: ["symbol", null],
+          status: ["symbol", null],
+        },
+      },
     );
     const server = {
-      getLedgerEntries: async (key: xdr.LedgerKey) => {
-        const data = key.contractData();
-        expect(data.key().toXDR("base64")).toBe(xdr.ScVal.scvVec([sym("Position"), bytes(TXID)]).toXDR("base64"));
+      getLedgerEntries: async (...keys: xdr.LedgerKey[]) => {
+        expect(keys).toHaveLength(1);
+        const data = keys[0]!.contractData();
+        const outpoint = xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({ key: sym("txid"), val: bytes(TXID) }),
+          new xdr.ScMapEntry({ key: sym("vout"), val: u32(3) }),
+        ]);
+        expect(data.key().toXDR("base64")).toBe(xdr.ScVal.scvVec([sym("Position"), outpoint]).toXDR("base64"));
         return {
           entries: [
             {
@@ -94,11 +108,37 @@ describe("readPosition", () => {
         };
       },
     };
-    expect(await readPosition(server as never, LEND, TXID)).toEqual({
+    expect(await readPosition(server as never, LEND, TXID, 3)).toEqual({
       depositor: OWNER,
       status: "Closed",
       p2wshScriptPubkey: script,
+      vout: 3,
     });
+  });
+
+  it("refuses a Position that records another output than the one asked for", async () => {
+    const val = nativeToScVal({ collateral_vout: 4 }, { type: { collateral_vout: ["symbol", "u32"] } });
+    const server = {
+      getLedgerEntries: async (...keys: xdr.LedgerKey[]) => {
+        const data = keys[0]!.contractData();
+        return {
+          entries: [
+            {
+              val: xdr.LedgerEntryData.contractData(
+                new xdr.ContractDataEntry({
+                  ext: new xdr.ExtensionPoint(0),
+                  contract: data.contract(),
+                  key: data.key(),
+                  durability: data.durability(),
+                  val,
+                }),
+              ),
+            },
+          ],
+        };
+      },
+    };
+    await expect(readPosition(server as never, LEND, TXID, 3)).rejects.toThrow("unexpected shape");
   });
 });
 

@@ -20,7 +20,7 @@ pub enum PositionStatus {
 
 /// A single BTC-collateralized lending position.
 ///
-/// Stored in per-entry persistent storage keyed by Bitcoin txid.
+/// Stored in per-entry persistent storage keyed by the collateral outpoint.
 /// Never stored in a growing collection on the instance - see CertiK warning
 /// about unbounded instance storage growth.
 #[contracttype]
@@ -54,6 +54,8 @@ pub struct Position {
     /// derived from this key) from on-chain state alone, without a separate
     /// off-chain "return address" store.
     pub user_pubkey: BytesN<33>,
+    /// Index of the collateral output in `btc_txid`.
+    pub collateral_vout: u32,
 }
 
 /// Global protocol accounting.

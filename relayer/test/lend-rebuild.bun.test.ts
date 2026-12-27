@@ -6,7 +6,7 @@ import { assertDataDirFree, claimDataDir } from "../src/data-lock";
 import type { LendEventsCycleDeps } from "../src/lend-events/poller";
 import { openLendEventStore, type LendEventRow } from "../src/lend-events/store";
 import { RebuildMismatch, rebuildLendState, type RebuildServer } from "../src/lend-rebuild/rebuild";
-import { replay } from "../src/lend-rebuild/replay";
+import { outpointKey, replay } from "../src/lend-rebuild/replay";
 import type { LendChainReader } from "../src/lend-rebuild/verify";
 import { openReleaseStore } from "../src/repay-watcher/release-store";
 
@@ -23,16 +23,20 @@ const row = (name: string, subject: string, data: object = {}): LendEventRow => 
   id: `e${String(++nextId).padStart(6, "0")}`, contractId: CONTRACT, ledger: 2_000 + nextId, txHash: `h${nextId}`,
   name, subject, data: JSON.stringify(data), rawXdr: "{}",
 });
+const VOUT = 1;
+const V = { vout: VOUT };
+const at = (txid: string, vout = VOUT) => ({ txid, vout });
 /** A clean history: one open loan, one repaid, one liquidated, one lender. */
 const history = () => [
   row("supply", LENDER, { scaled_amount: "1000" }),
   row("withdraw", LENDER, { scaled_amount: "300" }),
-  row("deposit", T1), row("borrow", T1),
-  row("deposit", T2), row("borrow", T2), row("repay_full", T2),
-  row("deposit", T3), row("liquidate", T3),
+  row("deposit", T1, V), row("borrow", T1, V),
+  row("deposit", T2, V), row("borrow", T2, V), row("repay_full", T2, V),
+  row("deposit", T3, V), row("liquidate", T3, V),
 ];
 const honestChain = (over: Partial<LendChainReader> = {}): LendChainReader => ({
-  positionStatus: async (t) => ({ [T1]: "Active", [T2]: "Closed", [T3]: "Liquidated" })[t] ?? null,
+  positionStatus: async ({ txid, vout }) =>
+    (vout === VOUT ? { [T1]: "Active", [T2]: "Closed", [T3]: "Liquidated" }[txid] : undefined) ?? null,
   scaledSupply: async () => 700n,
   totalScaledSupply: async () => 700n,
   hasRelease: async () => true,
@@ -68,18 +72,36 @@ const noTemp = (dir: string) => expect(fs.readdirSync(dir).filter((f) => f.inclu
 describe("replay", () => {
   test("derives statuses, scaled balances and repayments", () => {
     const state = replay(history());
-    expect(state.positions.get(T1)).toBe("Active");
-    expect(state.positions.get(T2)).toBe("Closed");
-    expect(state.positions.get(T3)).toBe("Liquidated");
+    expect(state.positions.get(outpointKey(at(T1)))).toEqual({ ...at(T1), status: "Active" });
+    expect(state.positions.get(outpointKey(at(T2)))).toEqual({ ...at(T2), status: "Closed" });
+    expect(state.positions.get(outpointKey(at(T3)))).toEqual({ ...at(T3), status: "Liquidated" });
+    expect(state.positions.size).toBe(3);
     expect(state.scaledBySupplier.get(LENDER)).toBe(700n);
     expect(state.totalScaled).toBe(700n);
-    expect(state.repaidInFull).toEqual([T2]);
+    expect(state.repaidInFull).toEqual([at(T2)]);
   });
 
   test("a written-off position replays as Defaulted, owed no release", () => {
-    const state = replay([row("deposit", T1), row("borrow", T1), row("written_off", T1)]);
-    expect(state.positions.get(T1)).toBe("Defaulted");
+    const state = replay([row("deposit", T1, V), row("borrow", T1, V), row("written_off", T1, V)]);
+    expect(state.positions.get(outpointKey(at(T1)))?.status).toBe("Defaulted");
     expect(state.repaidInFull).toEqual([]);
+  });
+
+  test("two outputs of one transaction replay as two positions", () => {
+    const state = replay([
+      row("deposit", T1, { vout: 0 }), row("deposit", T1, { vout: 3 }),
+      row("repay_full", T1, { vout: 3 }),
+    ]);
+    expect([...state.positions.values()]).toEqual([
+      { ...at(T1, 0), status: "Active" },
+      { ...at(T1, 3), status: "Closed" },
+    ]);
+    expect(state.repaidInFull).toEqual([at(T1, 3)]);
+  });
+
+  test("a position event with no output index throws", () => {
+    expect(() => replay([row("deposit", T1)])).toThrow("has no vout");
+    expect(() => replay([row("deposit", T1, V), row("repay_full", T1)])).toThrow("has no vout");
   });
 
   test("a supply event with no scaled amount throws", () => {
@@ -100,14 +122,43 @@ describe("rebuildLendState", () => {
   test("a missing release is reported and queued", async () => {
     const s = setup();
     const report = await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s);
-    expect(report.missingReleases).toEqual([T2]);
-    expect(openReleaseStore(s.watcherPath).due(CONTRACT, Date.now()).map((r) => r.txid)).toEqual([T2]);
+    expect(report.missingReleases).toEqual([at(T2)]);
+    expect(openReleaseStore(s.watcherPath).due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[T2, VOUT]]);
+  });
+
+  test("the chain is asked for the outpoint the events name", async () => {
+    const asked: unknown[] = [];
+    const chain = honestChain({
+      hasRelease: async (position) => {
+        asked.push(position);
+        return true;
+      },
+    });
+    await run(serverWith(history()), chain, setup());
+    expect(asked).toEqual([at(T2)]);
+  });
+
+  test("every repaid output of one transaction is queued in one run", async () => {
+    const s = setup();
+    const events = [
+      row("deposit", T1, { vout: 0 }), row("deposit", T1, { vout: 1 }), row("deposit", T1, { vout: 2 }),
+      row("repay_full", T1, { vout: 0 }), row("repay_full", T1, { vout: 2 }),
+    ];
+    const chain = honestChain({
+      positionStatus: async ({ vout }) => (vout === 1 ? "Active" : "Closed"),
+      scaledSupply: async () => 0n,
+      totalScaledSupply: async () => 0n,
+      hasRelease: async () => false,
+    });
+    const report = await run(serverWith(events), chain, s);
+    expect(report.missingReleases).toEqual([at(T1, 0), at(T1, 2)]);
+    expect(openReleaseStore(s.watcherPath).due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[T1, 0], [T1, 2]]);
   });
 
   test("--dry-run reports and changes nothing", async () => {
     const s = setup();
     const report = await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s, true);
-    expect(report).toMatchObject({ swapped: false, missingReleases: [T2] });
+    expect(report).toMatchObject({ swapped: false, missingReleases: [at(T2)] });
     expect(fs.existsSync(s.archivePath)).toBe(false);
     expect(fs.existsSync(s.watcherPath)).toBe(false);
     noTemp(s.dir);
@@ -185,7 +236,7 @@ describe("rebuildLendState", () => {
     const live = openLendEventStore(s.archivePath);
     live.commit([row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
     live.close();
-    openReleaseStore(s.watcherPath).recordBatch(CONTRACT, [T1], cursorN(99), 1);
+    openReleaseStore(s.watcherPath).recordBatch(CONTRACT, [at(T1)], cursorN(99), 1);
     await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s);
     expect(openLendEventStore(s.archivePath).list(CONTRACT)).toHaveLength(9);
     expect(openReleaseStore(s.watcherPath).summary(CONTRACT).pending).toBe(2);

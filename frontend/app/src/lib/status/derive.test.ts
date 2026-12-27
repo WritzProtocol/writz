@@ -50,6 +50,7 @@ const debtForRatio = (pct: number) => (3_000n * STROOP * 100n) / BigInt(pct);
 /** `get_position` as `writz-lend` answers it. */
 const onChain = (over: Partial<ChainPosition> = {}): ChainPosition => ({
   txid: TXID,
+  vout: 0,
   status: "active",
   depositor: "GOWNER",
   collateralSats: 5_000_000n,

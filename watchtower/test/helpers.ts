@@ -136,7 +136,10 @@ export class FakeStellar implements StellarReader {
   async simulateRead(contractId: string, method: string, args: xdr.ScVal[] = []) {
     const arg = (a: xdr.ScVal) => {
       const v: unknown = scValToNative(a);
-      return v instanceof Uint8Array ? Buffer.from(v).toString("hex") : String(v);
+      if (v instanceof Uint8Array) return Buffer.from(v).toString("hex");
+      // An `Outpoint` argument reads `<txid hex>:<vout>`.
+      if (typeof v === "object" && v !== null && "txid" in v && "vout" in v && v.txid instanceof Uint8Array) return `${Buffer.from(v.txid).toString("hex")}:${String(v.vout)}`;
+      return String(v);
     };
     const key = args.length === 0 ? `${contractId}.${method}` : `${contractId}.${method}(${args.map(arg).join(",")})`;
     if (!this.reads.has(key)) throw new Error("contract not found");

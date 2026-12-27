@@ -24,7 +24,7 @@ use soroban_sdk::{
     contract, contractimpl, panic_with_error, token, Address, Bytes, BytesN, Env, IntoVal, Symbol, Val,
     Vec,
 };
-use spv_types::{btc_parser, key_proof, script, SpvVerificationResult, TipStatus};
+use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
                set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
 use types::{Config, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
@@ -199,7 +199,7 @@ impl WritzLendContract {
         timelock_height: u32,
         user_pubkey: BytesN<33>,
         key_sig: BytesN<65>,
-    ) -> Result<BytesN<32>, WritzLendError> {
+    ) -> Result<Outpoint, WritzLendError> {
         depositor.require_auth();
 
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -267,20 +267,21 @@ impl WritzLendContract {
             return Err(WritzLendError::InvalidKeyProof);
         }
 
-        // 2. Reject a transaction that already backs a position here.
-        let ttl = config.entry_ttl_ledgers;
-        if get_position(&env, &txid, ttl).is_some() {
-            return Err(WritzLendError::PositionAlreadyExists);
-        }
-
-        // 3. Parse the raw transaction on-chain to find the P2WSH output, then
-        //    record it in the light client's Writz namespace, shared by every
-        //    Writz pool on it. The light client re-checks the script and the
-        //    key proof and refuses an output already recorded, so the same
-        //    output never backs two positions.
+        // 2. Parse the raw transaction on-chain to find the P2WSH output, and
+        //    reject an output that already backs a position here.
         let (vout, btc_satoshis) =
             btc_parser::find_output(&raw_tx, &p2wsh_script_pubkey)
                 .ok_or(WritzLendError::OutputNotFound)?;
+        let outpoint = Outpoint { txid, vout };
+        let ttl = config.entry_ttl_ledgers;
+        if get_position(&env, &outpoint, ttl).is_some() {
+            return Err(WritzLendError::PositionAlreadyExists);
+        }
+
+        // 3. Record the output in the light client's Writz namespace, shared
+        //    by every Writz pool on it. The light client re-checks the script
+        //    and the key proof and refuses an output already recorded, so the
+        //    same output never backs two positions.
         env.invoke_contract::<BytesN<32>>(
             &config.spv_contract,
             &Symbol::new(&env, "consume_writz_outpoint"),
@@ -304,7 +305,7 @@ impl WritzLendContract {
 
         // 5. Create the position.
         let pos = Position {
-            btc_txid: txid.clone(),
+            btc_txid: outpoint.txid.clone(),
             btc_satoshis,
             usdc_debt: 0,
             p2wsh_script_pubkey,
@@ -314,17 +315,19 @@ impl WritzLendContract {
             depositor,
             status: PositionStatus::Active,
             user_pubkey,
+            collateral_vout: vout,
         };
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
 
         DepositEvent {
-            txid:            txid.clone(),
+            txid:            outpoint.txid.clone(),
             btc_satoshis:    pos.btc_satoshis,
             timelock_height: pos.timelock_height,
+            vout,
         }
         .publish(&env);
 
-        Ok(txid)
+        Ok(outpoint)
     }
 
     // ── USDC supply ───────────────────────────────────────────────────────────
@@ -470,7 +473,7 @@ impl WritzLendContract {
     pub fn borrow(
         env: Env,
         borrower: Address,
-        txid: BytesN<32>,
+        outpoint: Outpoint,
         usdc_amount: i128,
     ) -> Result<(), WritzLendError> {
         borrower.require_auth();
@@ -483,7 +486,7 @@ impl WritzLendContract {
         }
 
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -536,14 +539,14 @@ impl WritzLendContract {
         // Commit state.
         pos.usdc_debt = new_debt;
         proto.total_borrowed = proto.total_borrowed.saturating_add(usdc_amount);
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         // Transfer USDC to borrower.
         let token = token::Client::new(&env, &config.usdc_token);
         token.transfer(&env.current_contract_address(), &borrower, &usdc_amount);
 
-        BorrowEvent { txid, borrower, usdc_amount }.publish(&env);
+        BorrowEvent { txid: outpoint.txid, borrower, usdc_amount, vout: outpoint.vout }.publish(&env);
 
         Ok(())
     }
@@ -568,14 +571,14 @@ impl WritzLendContract {
     pub fn repay(
         env: Env,
         repayer: Address,
-        txid: BytesN<32>,
+        outpoint: Outpoint,
         usdc_amount: i128,
     ) -> Result<(), WritzLendError> {
         repayer.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
 
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -611,16 +614,17 @@ impl WritzLendContract {
         if fully_repaid {
             pos.status = PositionStatus::Closed;
             RepayFullEvent {
-                txid:                txid.clone(),
+                txid:                outpoint.txid.clone(),
                 repayer,
                 p2wsh_script_pubkey: pos.p2wsh_script_pubkey.clone(),
+                vout:                outpoint.vout,
             }
             .publish(&env);
         } else {
-            RepayEvent { txid: txid.clone(), usdc_amount }.publish(&env);
+            RepayEvent { txid: outpoint.txid.clone(), usdc_amount, vout: outpoint.vout }.publish(&env);
         }
 
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         Ok(())
@@ -645,7 +649,7 @@ impl WritzLendContract {
     /// On success:
     /// - The caller's USDC covers the outstanding debt.
     /// - The position is marked `Liquidated`.
-    /// - A `liquidate` event is emitted with the position txid and the
+    /// - A `liquidate` event is emitted with the position outpoint and the
     ///   caller's address. It does not release any Bitcoin: the collateral
     ///   stays under the user's script (GHSA-5rxp-7f9g-r66x).
     /// - If the caller is the designated keeper, `last_keeper_heartbeat` is
@@ -662,7 +666,7 @@ impl WritzLendContract {
     pub fn liquidate(
         env: Env,
         keeper: Address,
-        txid: BytesN<32>,
+        outpoint: Outpoint,
     ) -> Result<(), WritzLendError> {
         keeper.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -676,7 +680,7 @@ impl WritzLendContract {
         }
 
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -722,10 +726,10 @@ impl WritzLendContract {
         pos.usdc_debt = 0;
         pos.status = PositionStatus::Liquidated;
 
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
-        LiquidateEvent { txid, keeper, bonus_paid }
+        LiquidateEvent { txid: outpoint.txid, keeper, bonus_paid, vout: outpoint.vout }
         .publish(&env);
 
         Ok(())
@@ -766,10 +770,10 @@ impl WritzLendContract {
     ///   is still rewriting its height index. The tip's age is not checked:
     ///   an old tip under-reports the height, so it can only delay a
     ///   write-off, never bring one forward.
-    pub fn write_off(env: Env, txid: BytesN<32>) -> Result<(), WritzLendError> {
+    pub fn write_off(env: Env, outpoint: Outpoint) -> Result<(), WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Active {
             return Err(WritzLendError::PositionNotActive);
         }
@@ -793,11 +797,11 @@ impl WritzLendContract {
 
         pos.usdc_debt = 0;
         pos.status = PositionStatus::Defaulted;
-        set_position(&env, &txid, &pos, ttl);
+        set_position(&env, &outpoint, &pos, ttl);
         set_protocol(&env, &proto);
 
         WrittenOffEvent {
-            txid,
+            txid: outpoint.txid,
             debt,
             from_reserve: split.from_reserve,
             from_lenders: split.from_lenders,
@@ -805,6 +809,7 @@ impl WritzLendContract {
             supply_index_before: split.supply_index_before,
             supply_index_after: split.supply_index_after,
             tip_height,
+            vout: outpoint.vout,
             impaired_after: split.impaired_after,
             recovery_index: split.recovery_index,
         }
@@ -1206,7 +1211,7 @@ impl WritzLendContract {
     pub fn publish_release_psbt(
         env: Env,
         relayer: Address,
-        txid: BytesN<32>,
+        outpoint: Outpoint,
         psbt: Bytes,
     ) -> Result<(), WritzLendError> {
         relayer.require_auth();
@@ -1215,38 +1220,38 @@ impl WritzLendContract {
             return Err(WritzLendError::Unauthorized);
         }
         let ttl = config.entry_ttl_ledgers;
-        let pos = get_position(&env, &txid, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         if pos.status != PositionStatus::Closed {
             return Err(WritzLendError::PositionNotClosed);
         }
-        if let Some(stored) = get_release_psbt(&env, &txid, ttl) {
+        if let Some(stored) = get_release_psbt(&env, &outpoint, ttl) {
             if stored == psbt {
                 return Ok(());
             }
             return Err(WritzLendError::ReleaseAlreadyPublished);
         }
-        set_release_psbt(&env, &txid, &psbt, ttl);
+        set_release_psbt(&env, &outpoint, &psbt, ttl);
         Ok(())
     }
 
     /// Returns the relayer-published release PSBT for a position, or `None`
     /// if the relayer hasn't published one yet (or the position was never
     /// fully repaid).
-    pub fn get_release_psbt(env: Env, txid: BytesN<32>) -> Option<Bytes> {
-        get_release_psbt(&env, &txid, storage::entry_ttl(&env))
+    pub fn get_release_psbt(env: Env, outpoint: Outpoint) -> Option<Bytes> {
+        get_release_psbt(&env, &outpoint, storage::entry_ttl(&env))
     }
 
     // ── View functions ────────────────────────────────────────────────────────
 
-    /// Returns the position for the given Bitcoin txid, or `None`.
+    /// Returns the position for the given collateral outpoint, or `None`.
     ///
     /// An `Active` position comes back with interest accrued to the current
     /// ledger, as the next write would compute it: `usdc_debt` includes it,
     /// and `debt_index` and `last_update_ledger` are the projected borrow
     /// index and the current ledger. Nothing is written. `Closed`,
     /// `Liquidated` and `Defaulted` positions are returned as stored.
-    pub fn get_position(env: Env, txid: BytesN<32>) -> Option<Position> {
-        get_position(&env, &txid, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
+    pub fn get_position(env: Env, outpoint: Outpoint) -> Option<Position> {
+        get_position(&env, &outpoint, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
     }
 
     /// Returns the health ratio (in basis points) for a position, on its
@@ -1256,10 +1261,10 @@ impl WritzLendContract {
     /// `i128::MAX` = position has no debt.
     pub fn get_health_ratio_bp(
         env: Env,
-        txid: BytesN<32>,
+        outpoint: Outpoint,
     ) -> Result<i128, WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        let pos = get_position(&env, &txid, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
         let pos = projected_position(&env, pos);
         if pos.usdc_debt == 0 {
             return Ok(i128::MAX);
@@ -1357,9 +1362,9 @@ impl WritzLendContract {
     /// guard still holds and the entry is restored, unchanged, before any
     /// call can read it. Restoring costs the caller rent, so the keeper or
     /// borrower should call this before an open loan's window runs out.
-    /// Returns false if no position exists for the given txid.
-    pub fn refresh_position_ttl(env: Env, txid: BytesN<32>) -> bool {
-        storage::refresh_position_ttl(&env, &txid, storage::entry_ttl(&env))
+    /// Returns false if no position exists for the given outpoint.
+    pub fn refresh_position_ttl(env: Env, outpoint: Outpoint) -> bool {
+        storage::refresh_position_ttl(&env, &outpoint, storage::entry_ttl(&env))
     }
 
     /// Extend the TTL of a lender's supply balance entry to the full
@@ -1386,9 +1391,9 @@ impl WritzLendContract {
     /// hasn't yet broadcast their release transaction should call this (or
     /// have their wallet call it periodically) rather than rely on activity
     /// that may not happen for a while. Returns false if no PSBT is on
-    /// record for this txid.
-    pub fn refresh_release_psbt_ttl(env: Env, txid: BytesN<32>) -> bool {
-        storage::refresh_release_psbt_ttl(&env, &txid, storage::entry_ttl(&env))
+    /// record for this outpoint.
+    pub fn refresh_release_psbt_ttl(env: Env, outpoint: Outpoint) -> bool {
+        storage::refresh_release_psbt_ttl(&env, &outpoint, storage::entry_ttl(&env))
     }
 }
 

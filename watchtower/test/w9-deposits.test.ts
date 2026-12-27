@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,7 @@ import { checkContext, contractHash, FakeSource, FakeStellar, hashAt, LEND_ID, R
 const HEIGHT = 300_000;
 const TIP = 300_010;
 const TXID = "c0ffee".padEnd(64, "1");
+const VOUT = 1;
 const SPK = "0020" + "6b".repeat(32);
 const SATS = 20_000n;
 const CREDIT_ISO = "2026-11-30T19:56:20.000Z";
@@ -23,7 +25,7 @@ const MINUTE = 60_000;
 
 const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
 
-function depositEvent(txid = TXID, opts: { ledger?: number; id?: string } = {}): LendEvent {
+function depositEvent(txid = TXID, opts: { ledger?: number; id?: string; vout?: number } = {}): LendEvent {
   return {
     id: opts.id ?? `ev-${txid.slice(0, 8)}`,
     contractId: LEND_ID,
@@ -31,7 +33,7 @@ function depositEvent(txid = TXID, opts: { ledger?: number; id?: string } = {}):
     ledgerClosedAt: CREDIT_ISO,
     txHash: "ff".repeat(32),
     topics: ["deposit", Buffer.from(internalHash(txid))],
-    value: { btc_satoshis: SATS, timelock_height: 386_000 },
+    value: { btc_satoshis: SATS, timelock_height: 386_000, vout: opts.vout ?? VOUT },
     inSuccessfulContractCall: true,
   };
 }
@@ -63,7 +65,7 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
   const stellar = new FakeStellar();
   stellar.data.set(`${LEND_ID}.${JSON.stringify(["Config"])}`, { min_confirmations: opts.minConfirmations ?? 3, max_total_borrowed: 500_000_000_000n });
   stellar.reads.set(
-    `${LEND_ID}.get_position(${internalHex(TXID)})`,
+    `${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`,
     opts.position !== undefined
       ? opts.position
       : {
@@ -77,6 +79,7 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
           depositor: RELAYER,
           status: ["Active"],
           user_pubkey: Buffer.alloc(33, 2),
+          collateral_vout: VOUT,
         },
   );
   const canonical = opts.canonical === undefined ? hashAt(HEIGHT) : opts.canonical;
@@ -117,12 +120,12 @@ describe("W9 deposit re-verification", () => {
     expect(store.deposit(TXID)).toMatchObject({ verdict: "clean", depositor: RELAYER, closedAtMs: Date.parse(CREDIT_ISO) });
   });
 
-  test("a clean deposit records its block and the outputs paying the position, for the checks that watch it", async () => {
+  test("a clean deposit records its block and the position's output alone, though another pays the same script and amount", async () => {
     const { check, store } = setup();
     const tx = goodTx();
     tx.outputs.push({ index: 2, scriptPubKey: SPK, valueSats: SATS + 1n }, { index: 3, scriptPubKey: SPK, valueSats: SATS });
     await run(check, stellarWith(), three(tx));
-    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [1, 3] }]);
+    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, vout: VOUT, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [VOUT] }]);
     expect(store.depositsInBlocks([hashAt(HEIGHT, "b")])).toEqual([]);
   });
 
@@ -130,7 +133,7 @@ describe("W9 deposit re-verification", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
     const file = path.join(dir, "state.sqlite");
     const first = new StateStore(file);
-    first.recordDeposit({ txid: TXID, eventId: "ev-old", ledger: 1, closedAtMs: Date.parse(CREDIT_ISO) });
+    first.recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev-old", ledger: 1, closedAtMs: Date.parse(CREDIT_ISO) });
     first.updateDeposit({ ...first.deposit(TXID)!, verdict: "clean" });
     first.close();
     const store = new StateStore(file);
@@ -183,9 +186,20 @@ describe("W9 deposit re-verification", () => {
   });
 
   test("an output paying the script another amount is critical", async () => {
-    const tx = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS - 1n }] };
+    const tx = { ...goodTx(), outputs: [goodTx().outputs[0]!, { index: 1, scriptPubKey: SPK, valueSats: SATS - 1n }] };
     const f = await failureOf(stellarWith(), three(tx));
-    expect(f?.values).toMatchObject({ failure: "wrong-amount", positionSats: "20000", outputSats: ["19999"] });
+    expect(f?.values).toMatchObject({ failure: "wrong-amount", vout: VOUT, positionSats: "20000", outputSats: "19999" });
+  });
+
+  test("the position's script and amount at another output than the position's is critical", async () => {
+    const other = { scriptPubKey: "0014" + "aa".repeat(20), valueSats: 5_000n };
+    const swapped = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS }, { index: 1, ...other }] };
+    const f = await failureOf(stellarWith(), three(swapped));
+    expect(f?.severity).toBe("critical");
+    expect(f?.values).toMatchObject({ failure: "wrong-script", vout: VOUT, scriptPubKey: SPK, outputScriptPubKey: other.scriptPubKey });
+
+    const short = { ...goodTx(), outputs: [{ index: 0, scriptPubKey: SPK, valueSats: SATS }] };
+    expect((await failureOf(stellarWith(), three(short)))?.values).toMatchObject({ failure: "wrong-script", outputScriptPubKey: null });
   });
 
   test("fewer confirmations than required when credited is critical, with a tolerance of one block", async () => {
@@ -230,6 +244,63 @@ describe("W9 deposit re-verification", () => {
   test("a deposit event without a position on writz-lend pages", async () => {
     const f = await failureOf(stellarWith({ position: null }), three());
     expect(f).toMatchObject({ severity: "page", values: { txid: TXID, failure: "position-missing" } });
+  });
+
+  test("a deposit event without a vout is refused, never recorded", async () => {
+    const { check, store } = setup();
+    const event = { ...depositEvent(), value: { btc_satoshis: SATS, timelock_height: 386_000 } };
+    await expect(run(check, stellarWith(), three(), [event])).rejects.toThrow(/deposit event ev-c0ffee11 has no vout/);
+    expect(store.deposit(TXID)).toBeNull();
+  });
+
+  test("a position read back for another output is not taken for the deposit's", async () => {
+    const { check, store } = setup();
+    const stellar = stellarWith();
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, { ...(stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`) as object), collateral_vout: 0 });
+    const { findings, inconclusive } = await run(check, stellar, three());
+    expect(findings).toEqual([]);
+    expect(inconclusive).toEqual(["1 deposits not verified yet: position collateral_vout is not the output asked for"]);
+    expect(store.deposit(TXID)?.verdict).toBe("pending");
+  });
+
+  test("a second position from a transaction already followed pages, on every poll and after a restart, and is not followed", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
+    const file = path.join(dir, "state.sqlite");
+    const first = setup({ store: new StateStore(file) });
+    const second = depositEvent(TXID, { id: "ev-second", vout: 0 });
+    const expected: Finding = {
+      key: `untracked-deposit:${TXID}:0`,
+      severity: "page",
+      summary:
+        `Deposit ${TXID}:0 opened a second position from a Bitcoin transaction already followed at output ${VOUT}: ` +
+        "the watchtower follows one position per transaction, so this one is not verified, not watched for a spend and not written off",
+      values: { txid: TXID, vout: 0, trackedVout: VOUT, eventId: "ev-second" },
+      sources: [],
+    };
+    const a = await run(first.check, stellarWith(), three(), [depositEvent(), second]);
+    expect(a.findings).toEqual([expected]);
+    expect(first.store.deposit(TXID)).toMatchObject({ vout: VOUT, verdict: "clean" });
+    // The same event read again, and the first deposit's own event, add nothing.
+    const b = await run(first.check, stellarWith(), three(), [second, depositEvent()]);
+    expect(b.findings).toEqual([expected]);
+    first.store.close();
+
+    const again = setup({ store: new StateStore(file) });
+    const c = await run(again.check, stellarWith(), three(), []);
+    expect(c.findings).toEqual([expected]);
+    expect(again.store.openLoans().map((l) => [l.txid, l.vout])).toEqual([[TXID, VOUT]]);
+    again.store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a state file written before deposits carried their output is refused at startup", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
+    const file = path.join(dir, "state.sqlite");
+    const old = new Database(file, { create: true });
+    old.exec("CREATE TABLE deposits (txid TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, ledger INTEGER NOT NULL, closed_at_ms INTEGER NOT NULL, depositor TEXT, verdict TEXT NOT NULL, failure TEXT, last_checked_ms INTEGER)");
+    old.close();
+    expect(() => new StateStore(file)).toThrow(/was written for a writz-lend that keyed positions by txid.*Start the watchtower with a new state file after writz-lend is redeployed/);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   test("a contract read that fails leaves the deposit pending and the run inconclusive", async () => {
@@ -285,7 +356,7 @@ describe("W9 deposit re-verification", () => {
     const stellar = stellarWith();
     const sources = three();
     for (const txid of txids) {
-      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)})`, stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)})`));
+      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)}:${VOUT})`, stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`));
       for (const s of sources) s.txs.set(txid, goodTx(txid));
     }
     const { check, store } = setup({ verifyPerPoll: 2 });
@@ -302,7 +373,7 @@ describe("W9 deposit re-verification", () => {
   function many(n: number, stellar: FakeStellar, sources: FakeSource[], prefix: string, tx: (txid: string) => Tx | null) {
     const txids = Array.from({ length: n }, (_, i) => `${prefix}${i.toString(16).padStart(4, "0")}`.padEnd(64, "0"));
     for (const txid of txids) {
-      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)})`, stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)})`));
+      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)}:${VOUT})`, stellar.reads.get(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`));
       for (const s of sources) s.txs.set(txid, tx(txid));
     }
     return txids;
