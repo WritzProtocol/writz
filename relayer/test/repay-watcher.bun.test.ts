@@ -349,12 +349,12 @@ describe("decodeRepayFullEvent", () => {
 });
 
 describe("a release table keyed by txid", () => {
-  const legacy = (file: string, withVout: boolean) => {
+  const legacy = (file: string) => {
     const old = new Database(file);
     old.exec(`CREATE TABLE pending_releases (
       contract_id TEXT NOT NULL, txid TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
       attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL, last_error TEXT,
-      ${withVout ? "vout INTEGER," : ""} PRIMARY KEY (contract_id, txid))`);
+      PRIMARY KEY (contract_id, txid))`);
     old.exec("CREATE TABLE watcher_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), cursor TEXT NOT NULL)");
     old.run("INSERT INTO watcher_cursor (id, cursor) VALUES (1, ?)", [cursorN(29)]);
     old.run(
@@ -366,7 +366,7 @@ describe("a release table keyed by txid", () => {
 
   test("is rebuilt under the outpoint key, keeping its rows, their history and the cursor", () => {
     const file = dbFile();
-    legacy(file, false);
+    legacy(file);
     const store = openReleaseStore(file);
     expect(store.readCursor()).toBe(cursorN(29));
     expect(store.due(CONTRACT, 10)).toEqual([
@@ -380,7 +380,7 @@ describe("a release table keyed by txid", () => {
 
   test("a row it held is never published, and neither blocks nor is confused with the outputs of its transaction", async () => {
     const file = dbFile();
-    legacy(file, false);
+    legacy(file);
     const store = openReleaseStore(file);
     store.recordBatch(CONTRACT, [{ txid: AA, vout: 0 }], cursorN(31), 8);
     const published: ReleaseOutpoint[] = [];
@@ -401,11 +401,16 @@ describe("a release table keyed by txid", () => {
     expect(store.summary(CONTRACT).pending).toBe(1);
   });
 
-  test("a table that gained a nullable output column outside its key is rebuilt the same way", () => {
+  test("a rolled-back build still records its repayments in the rebuilt table", () => {
     const file = dbFile();
-    legacy(file, true);
-    const store = openReleaseStore(file);
-    store.recordBatch(CONTRACT, [{ txid: AA, vout: 2 }], cursorN(32), 8);
-    expect(store.due(CONTRACT, 10).map((r) => [r.txid, r.vout])).toEqual([[AA, null], [AA, 2]]);
+    legacy(file);
+    openReleaseStore(file);
+    const old = new Database(file);
+    old.run(
+      "INSERT OR IGNORE INTO pending_releases (contract_id, txid, first_seen_at, next_attempt) VALUES (?, ?, 8, 8)",
+      [CONTRACT, BB],
+    );
+    old.close();
+    expect(openReleaseStore(file).due(CONTRACT, 10).map((r) => [r.txid, r.vout])).toEqual([[AA, null], [BB, null]]);
   });
 });

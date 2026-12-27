@@ -81,12 +81,14 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
       cursor TEXT NOT NULL
     )
   `);
+  // The default keeps a rolled-back build, whose insert names no output, from
+  // losing the row to OR IGNORE while it advances the cursor.
   const createReleases = (table: string) =>
     db.exec(`
       CREATE TABLE IF NOT EXISTS ${table} (
         contract_id   TEXT    NOT NULL,
         txid          TEXT    NOT NULL,
-        vout          INTEGER NOT NULL,
+        vout          INTEGER NOT NULL DEFAULT ${NO_VOUT},
         first_seen_at INTEGER NOT NULL,
         attempts      INTEGER NOT NULL DEFAULT 0,
         next_attempt  INTEGER NOT NULL,
@@ -95,18 +97,16 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
       )
     `);
   createReleases("pending_releases");
-  // A table keyed by (contract_id, txid) is rebuilt under the outpoint key.
-  // Its rows name no output, or none the key enforced, and keep none: they
-  // stay visible and are never co-signed.
-  const columns = db.query<{ name: string; pk: number }, []>("PRAGMA table_info(pending_releases)").all();
-  if (!columns.some((c) => c.name === "vout" && c.pk > 0)) {
-    const vout = columns.some((c) => c.name === "vout") ? `COALESCE(vout, ${NO_VOUT})` : `${NO_VOUT}`;
+  // Rows of a table keyed by (contract_id, txid) name no output: they stay
+  // visible and are never co-signed.
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(pending_releases)").all();
+  if (!columns.some((c) => c.name === "vout")) {
     db.transaction(() => {
       createReleases("pending_releases_by_outpoint");
       db.exec(`
         INSERT INTO pending_releases_by_outpoint
           (contract_id, txid, vout, first_seen_at, attempts, next_attempt, last_error)
-        SELECT contract_id, txid, ${vout}, first_seen_at, attempts, next_attempt, last_error FROM pending_releases
+        SELECT contract_id, txid, ${NO_VOUT}, first_seen_at, attempts, next_attempt, last_error FROM pending_releases
       `);
       db.exec("DROP TABLE pending_releases");
       db.exec("ALTER TABLE pending_releases_by_outpoint RENAME TO pending_releases");
