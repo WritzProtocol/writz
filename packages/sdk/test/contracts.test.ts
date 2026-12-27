@@ -150,7 +150,6 @@ describe("WritzLendClient", () => {
         reserve_usdc: nativeToScVal(0n, { type: "i128" }),
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
-        last_keeper_heartbeat: nativeToScVal(1792788367n, { type: "u64" }),
       }),
     });
     const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
@@ -170,7 +169,6 @@ describe("WritzLendClient", () => {
         reserve_usdc: nativeToScVal(0n, { type: "i128" }),
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
-        last_keeper_heartbeat: nativeToScVal(1792788367n, { type: "u64" }),
         unabsorbed_loss: nativeToScVal(42n, { type: "i128" }),
       }),
     });
@@ -188,7 +186,6 @@ describe("WritzLendClient", () => {
         reserve_usdc: nativeToScVal(0n, { type: "i128" }),
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
-        last_keeper_heartbeat: nativeToScVal(1792788367n, { type: "u64" }),
         unabsorbed_loss: nativeToScVal(0n, { type: "i128" }),
         recovery_index: nativeToScVal(10n ** 18n + 7n, { type: "i128" }),
       }),

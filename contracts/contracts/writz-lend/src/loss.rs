@@ -249,7 +249,6 @@ mod tests {
             total_scaled_supply: scaled,
             supply_index: index,
             total_borrowed: 0,
-            last_keeper_heartbeat: 0,
             reserve_usdc: reserve,
             borrow_index: INDEX_ONE,
             index_ledger: 0,

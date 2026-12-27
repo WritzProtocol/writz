@@ -11,8 +11,7 @@ pub enum WritzLendError {
     /// Contract has not been initialized yet.
     NotInitialized = 2,
     /// Caller is not the account the entry point is restricted to: the
-    /// admin, the keeper, the relayer, the guardian or the position's
-    /// depositor.
+    /// admin, the relayer, the guardian or the position's depositor.
     Unauthorized = 3,
     /// The SPV verification call to the bitcoin-spv contract failed.
     SpvVerificationFailed = 4,
@@ -108,6 +107,8 @@ pub enum WritzLendError {
     NotPositionOwner = 35,
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
+    /// `liquidate` was called by an account other than the registered keeper.
+    NotKeeper = 37,
     /// The position owes nothing, so there is nothing to liquidate.
     NothingToLiquidate = 38,
     /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR

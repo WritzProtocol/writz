@@ -84,12 +84,6 @@ pub struct ProtocolState {
     /// Total outstanding USDC debt across all active positions (in stroops).
     /// Updated on every borrow, repay, accrual, and liquidation.
     pub total_borrowed: i128,
-    /// Ledger timestamp of the most recent successful liquidation by the
-    /// designated `config.keeper`. Used to detect a stale/absent
-    /// keeper and open liquidation of a liquidatable position to any
-    /// caller after `config.keeper_stale_after_secs`.
-    /// Explicit `keeper_heartbeat` calls also update this.
-    pub last_keeper_heartbeat: u64,
     /// Protocol reserve in USDC (stroops): the share of accrued interest kept
     /// back from lenders (`PROTOCOL_FEE_BP`). Pays the keeper's liquidation
     /// bonus, so the bonus never comes from BTC and never from lender principal
@@ -170,9 +164,9 @@ pub struct KeeperInfo {
 }
 
 /// Protocol configuration, set at initialization. Most fields are fixed for
-/// the contract's lifetime; `relayer`, `keeper_stale_after_secs`,
-/// `borrow_timelock_margin_blocks`, `max_tip_age_secs` and `paused` are
-/// admin-mutable via their own setters - see `lib.rs`.
+/// the contract's lifetime; `relayer`, `borrow_timelock_margin_blocks`,
+/// `max_tip_age_secs` and `paused` are admin-mutable via their own setters -
+/// see `lib.rs`.
 ///
 /// Stored under `DataKey::Config` in persistent storage.
 #[contracttype]
@@ -188,7 +182,7 @@ pub struct Config {
     /// docs/research/oracle-design.md). Pyth cross-check not yet wired -
     /// single-source until it is.
     pub oracle: Address,
-    /// Trusted keeper address for Phase 1 liquidations. Fixed for the
+    /// The only address `liquidate` accepts (Phase 1). Fixed for the
     /// contract's lifetime, together with `keeper_script_pubkey`.
     pub keeper: Address,
     /// Bitcoin output script every pre-signed liquidation transaction pays
@@ -213,11 +207,6 @@ pub struct Config {
     pub liquidation_bonus_bp: u32,
     /// Minimum SPV confirmation depth before a deposit is accepted, set at deployment (6 on mainnet).
     pub min_confirmations: u32,
-    /// Seconds of keeper inactivity after which liquidation opens to any
-    /// caller, not just `keeper` (default: 86_400 = 24h). This is a
-    /// liveness/censorship fallback, not a privacy mechanism (this contract
-    /// has no ZK privacy).
-    pub keeper_stale_after_secs: u64,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
     /// are refused. `repay`/`withdraw_supply`/`liquidate`/`write_off`/
     /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on

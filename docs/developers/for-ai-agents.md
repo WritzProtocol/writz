@@ -94,8 +94,9 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 ```rust
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
-    //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64,
-    //   unabsorbed_loss: i128, recovery_index: i128 }  // both: contracts built from this repo; deployed testnet instances predate them
+    //   borrow_index: i128, index_ledger: u32, unabsorbed_loss: i128, recovery_index: i128 }
+    // The last two: contracts built from this repo; deployed testnet instances predate them
+    // and return last_keeper_heartbeat: u64 instead
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)

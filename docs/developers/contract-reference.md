@@ -255,12 +255,12 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 
 ### `liquidate`
 
-Liquidate an unpaid position that is due or undercollateralized. The `liquidate` event records the trigger:
+Liquidate an unpaid position that is due or undercollateralized. Only the registered keeper (`get_keeper`) may call it, whatever its recent activity; any other caller is refused with `NotKeeper` before anything else is checked. The `liquidate` event records the trigger:
 
 - `Maturity`: the `bitcoin-spv` tip has reached the position's `maturity_height`, whatever its health. Reported when both hold.
 - `Price`: before that, its health ratio is below 120%.
 
-Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the position owes nothing. Both triggers need a fresh oracle price (`OraclePriceStale`, `OraclePriceUnavailable`) and work while the pool is paused. The testnet instance deployed on 2026-11-19 has only the price trigger, and its event has no `trigger`.
+Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the position owes nothing. Both triggers need a fresh oracle price (`OraclePriceStale`, `OraclePriceUnavailable`) and work while the pool is paused. The testnet instance deployed on 2026-11-19 has only the price trigger, and its event has no `trigger`; it also opens `liquidate` to any caller after 24 hours without keeper activity, and still has the removed `keeper_heartbeat` and `set_keeper_stale_window`.
 
 Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
@@ -314,22 +314,6 @@ Sets the pool's exposure cap, the most USDC that can be borrowed in total (`max_
 
 ```rust
 pub fn set_max_total_borrowed(caller: Address, max: i128) -> Result<(), WritzLendError>
-```
-
-### `keeper_heartbeat`
-
-Explicit liveness signal from the designated keeper.
-
-```rust
-pub fn keeper_heartbeat(keeper: Address) -> Result<(), WritzLendError>
-```
-
-### `set_keeper_stale_window`
-
-Updates how many seconds of keeper inactivity before liquidation opens to any caller. Admin only.
-
-```rust
-pub fn set_keeper_stale_window(caller: Address, secs: u64) -> Result<(), WritzLendError>
 ```
 
 ### `set_borrow_timelock_margin`
@@ -589,7 +573,7 @@ Topic fields are in **bold**.
 
 `scaled_amount` is the number of scaled units minted (`supply`, rounded down) or burned (`withdraw`, rounded up, or the whole balance on a full withdrawal), and `supply_index` is the index it was scaled at, after accrual. A lender's `scaled_amount` summed over its `supply` events, minus its `withdraw` events, equals its stored scaled balance; that balance times the current supply index, divided by `10^18`, is what `get_supply_balance` returns. `total_supply_assets` is the pool's total lender assets after the call.
 
-Every admin setter emits its `_set` event with the new value, except `set_keeper_stale_window`, which emits none. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
+Every admin setter emits its `_set` event with the new value. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
 
 ### Errors
 
@@ -599,7 +583,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 |---|---|---|
 | 1 | `AlreadyInitialized` | Contract has already been initialized. |
 | 2 | `NotInitialized` | Contract has not been initialized yet. |
-| 3 | `Unauthorized` | Caller is not the account the entry point is restricted to: the admin, the keeper, the relayer, the guardian or the position's depositor. |
+| 3 | `Unauthorized` | Caller is not the account the entry point is restricted to: the admin, the relayer, the guardian or the position's depositor. |
 | 4 | `SpvVerificationFailed` | The SPV verification call to the bitcoin-spv contract failed. |
 | 5 | `OutputNotFound` | No P2WSH output matching the provided scriptPubKey was found in the transaction. |
 | 6 | `DepositTooSmall` | The BTC deposit is below the minimum required amount. |
@@ -633,6 +617,7 @@ Every admin setter emits its `_set` event with the new value, except `set_keeper
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
 | 35 | `NotPositionOwner` | A zero-amount `repay`, which closes a position that owes nothing, was called by an account other than the position's depositor. |
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
+| 37 | `NotKeeper` | `liquidate` was called by an account other than the registered keeper. |
 | 38 | `NothingToLiquidate` | The position owes nothing, so there is nothing to liquidate. |
 | 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated or written off. |
