@@ -35,7 +35,8 @@ pub enum WritzLendError {
     RepayExceedsDebt = 12,
     /// Withdrawal would reduce pool below the borrowed amount.
     InsufficientSupply = 13,
-    /// The position is healthy and cannot be liquidated yet.
+    /// The loan is not due yet and its health ratio is at or above the
+    /// liquidation threshold, so it cannot be liquidated.
     PositionHealthy = 14,
     /// An integer overflow or underflow was detected.
     Overflow = 15,
@@ -107,6 +108,8 @@ pub enum WritzLendError {
     NotPositionOwner = 35,
     /// The `borrow` amount is zero or negative.
     InvalidBorrowAmount = 36,
+    /// The position owes nothing, so there is nothing to liquidate.
+    NothingToLiquidate = 38,
     /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
     /// scriptPubKey.
     InvalidKeeperScript = 45,

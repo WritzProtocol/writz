@@ -45,8 +45,9 @@ pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Resul
 // Repay: reduces outstanding debt. Emits `repay`, or `repay_full` and closes the position when the debt reaches zero.
 pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
 
-// Liquidate: the designated keeper, or anyone once the keeper is stale (24h). Refused within 288 blocks of the
-// timelock; checks oracle undercollateralization (< 120%).
+// Liquidate: the designated keeper, or anyone once the keeper is stale (24h). Needs an unpaid loan at
+// its maturity, or one below 120% at the oracle price before it. Refused within 288 blocks of the timelock.
+// The testnet instance deployed on 2026-11-19 predates liquidation at maturity.
 pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
 
 // Relayer only: store the co-signed Path A release PSBT for a repaid position; anyone can read it back.
@@ -177,7 +178,7 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `borrow` | writz-lend | USDC loan issued |
 | `repay` | writz-lend | Loan partially repaid |
 | `repay_full` | writz-lend | Loan fully repaid, position closed (emitted instead of `repay`) |
-| `liquidate` | writz-lend | Position liquidated |
+| `liquidate` | writz-lend | Position liquidated, at its maturity or below 120% (`trigger`) |
 | `written_off` | writz-lend | A defaulted position's debt written off; the reserve absorbs the loss first, then the lenders |
 | `loss_covered` | writz-lend | Someone brought USDC into an impaired pool to repair a loss (`cover_loss`) |
 | `supply` | writz-lend | Lender supplied USDC to the pool |

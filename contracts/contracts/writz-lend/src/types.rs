@@ -7,7 +7,8 @@ pub enum PositionStatus {
     Active,
     /// Loan fully repaid; protocol co-signature for BTC release has been emitted.
     Closed,
-    /// Position was undercollateralized and liquidated by the keeper.
+    /// Unpaid at its maturity, or undercollateralized before it, and
+    /// liquidated by the keeper.
     Liquidated,
     /// The loan was not repaid while it could still be liquidated: the
     /// Bitcoin tip reached 287 blocks before the timelock height with debt
@@ -59,7 +60,7 @@ pub struct Position {
     /// Bitcoin height at which the loan is due: `timelock_height` minus the
     /// `borrow_timelock_margin_blocks` in force at the deposit, or zero if
     /// the margin is larger. Never changes; from this height on `borrow` is
-    /// refused.
+    /// refused and an unpaid loan can be liquidated whatever its health.
     pub maturity_height: u32,
 }
 
@@ -85,8 +86,8 @@ pub struct ProtocolState {
     pub total_borrowed: i128,
     /// Ledger timestamp of the most recent successful liquidation by the
     /// designated `config.keeper`. Used to detect a stale/absent
-    /// keeper and open liquidation to any caller with a valid
-    /// undercollateralization check after `config.keeper_stale_after_secs`.
+    /// keeper and open liquidation of a liquidatable position to any
+    /// caller after `config.keeper_stale_after_secs`.
     /// Explicit `keeper_heartbeat` calls also update this.
     pub last_keeper_heartbeat: u64,
     /// Protocol reserve in USDC (stroops): the share of accrued interest kept
@@ -146,6 +147,18 @@ pub struct PoolTotals {
     pub available: i128,
 }
 
+/// Why a position can be liquidated.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiquidationTrigger {
+    /// The loan is unpaid and the `bitcoin-spv` tip has reached its
+    /// `maturity_height`. Reported whenever it holds, whatever the health.
+    Maturity,
+    /// The loan is not due yet, but its health ratio is below
+    /// `Config::liquidation_threshold_bp`.
+    Price,
+}
+
 /// The registered keeper (`get_keeper`).
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,7 +206,8 @@ pub struct Config {
     pub min_deposit_satoshis: u64,
     /// Minimum collateral ratio in basis points (15_000 = 150%).
     pub min_collateral_ratio_bp: u32,
-    /// Health ratio below which a position can be liquidated (12_000 = 120%).
+    /// Health ratio below which a position can be liquidated before its
+    /// maturity (12_000 = 120%).
     pub liquidation_threshold_bp: u32,
     /// Bonus the liquidator earns expressed as additional BTC % (1_000 = 10%).
     pub liquidation_bonus_bp: u32,

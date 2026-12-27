@@ -52,6 +52,16 @@ describe("decodePositionEvent", () => {
       kind: "liquidate",
       account: OTHER,
     });
+    const withTrigger = nativeToScVal(
+      { bonus_paid: 5n, keeper: Address.fromString(OTHER), trigger: xdr.ScVal.scvVec([sym("Maturity")]), vout: 1 },
+      { type: { bonus_paid: ["symbol", "i128"], keeper: ["symbol", null], trigger: ["symbol", null], vout: ["symbol", "u32"] } },
+    );
+    expect(decodePositionEvent({ topic: [sym("liquidate"), bytes(TXID)], value: withTrigger })).toEqual({
+      kind: "liquidate",
+      txid: TXID,
+      vout: 1,
+      account: OTHER,
+    });
   });
 
   it("ignores events that do not name a position", () => {

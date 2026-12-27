@@ -1,5 +1,7 @@
 use soroban_sdk::{contractevent, Address, Bytes, BytesN};
 
+use crate::types::LiquidationTrigger;
+
 /// Emitted when a BTC deposit is registered via SPV proof.
 #[contractevent(topics = ["deposit"])]
 pub struct DepositEvent {
@@ -43,7 +45,7 @@ pub struct RepayEvent {
     pub vout:        u32,
 }
 
-/// Emitted when a keeper liquidates an undercollateralized position.
+/// Emitted when a keeper liquidates a matured or undercollateralized position.
 ///
 /// Records that the debt was repaid and the keeper bonus paid from the reserve. It makes no promise about Bitcoin: the
 /// collateral stays under the user's script and the protocol does not move it
@@ -56,6 +58,7 @@ pub struct LiquidateEvent {
     /// USDC bonus paid to the keeper from the protocol reserve (stroops).
     pub bonus_paid: i128,
     pub vout:       u32,
+    pub trigger:    LiquidationTrigger,
 }
 
 /// Emitted when a defaulted position's debt is written off (`write_off`).
