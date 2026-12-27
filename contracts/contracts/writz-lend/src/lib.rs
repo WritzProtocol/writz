@@ -152,7 +152,6 @@ impl WritzLendContract {
                 liquidation_threshold_bp: 12_000,     // 120%
                 liquidation_bonus_bp: 1_000,          // 10%
                 min_confirmations,
-                keeper_stale_after_secs: 86_400,      // 24h stale-keeper liveness window
                 paused: false,
                 max_total_borrowed: 500_000_000_000, // 50,000 USDC - the launch cap in docs/research/tokenomics-fee-model.md
                 entry_ttl_ledgers,
@@ -656,26 +655,21 @@ impl WritzLendContract {
     /// triggers need a fresh oracle price (`OraclePriceStale`,
     /// `OraclePriceUnavailable`), and both work while the pool is paused.
     ///
-    /// Phase 1: only the authorized `keeper` may call this - *unless* the
-    /// keeper has gone stale (no successful liquidation or explicit
-    /// `keeper_heartbeat` in `config.keeper_stale_after_secs`, default 24h),
-    /// in which case any caller may liquidate a position that meets a
-    /// trigger. This is a liveness/censorship fallback, not a privacy
-    /// mechanism - `writz-lend` positions are already plaintext. Safety is
-    /// unaffected by who calls: the trigger check below is independent of
-    /// caller identity.
+    /// Phase 1: only the registered `config.keeper` may call this, whatever
+    /// its recent activity. Any other caller, the admin and the depositor
+    /// included, is refused with `NotKeeper` before anything else is checked.
+    /// No one can liquidate in the keeper's place: a loan it leaves unpaid
+    /// runs to `write_off`.
     ///
-    /// The caller must have pre-approved a USDC transfer of at least
+    /// The keeper must have pre-approved a USDC transfer of at least
     /// `pos.usdc_debt` (after accrual) to this contract.
     ///
     /// On success:
-    /// - The caller's USDC covers the outstanding debt.
+    /// - The keeper's USDC covers the outstanding debt.
     /// - The position is marked `Liquidated`.
     /// - A `liquidate` event is emitted with the position outpoint and the
-    ///   caller's address. It does not release any Bitcoin: the collateral
+    ///   keeper's address. It does not release any Bitcoin: the collateral
     ///   stays under the user's script (GHSA-5rxp-7f9g-r66x).
-    /// - If the caller is the designated keeper, `last_keeper_heartbeat` is
-    ///   refreshed (a keeper that successfully liquidates is provably alive).
     ///
     /// A liquidation is accepted only while the position's timelock height H
     /// is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv`
@@ -692,15 +686,11 @@ impl WritzLendContract {
     ) -> Result<(), WritzLendError> {
         keeper.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        let mut proto = get_protocol(&env);
-
-        let is_designated_keeper = keeper == config.keeper;
-        let keeper_is_stale = env.ledger().timestamp()
-            > proto.last_keeper_heartbeat.saturating_add(config.keeper_stale_after_secs);
-        if !is_designated_keeper && !keeper_is_stale {
-            return Err(WritzLendError::Unauthorized);
+        if keeper != config.keeper {
+            return Err(WritzLendError::NotKeeper);
         }
 
+        let mut proto = get_protocol(&env);
         let ttl = config.entry_ttl_ledgers;
         let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
         let tip_height = fresh_tip(&env, &config)?.height;
@@ -722,10 +712,6 @@ impl WritzLendContract {
         if bonus_paid > 0 {
             proto.reserve_usdc -= bonus_paid;
             token.transfer(&env.current_contract_address(), &keeper, &bonus_paid);
-        }
-
-        if is_designated_keeper {
-            proto.last_keeper_heartbeat = env.ledger().timestamp();
         }
 
         pos.usdc_debt = 0;
@@ -927,40 +913,6 @@ impl WritzLendContract {
         config.max_total_borrowed = max;
         set_config(&env, &config);
         MaxTotalBorrowedSetEvent { admin: caller, max_total_borrowed: max }.publish(&env);
-        Ok(())
-    }
-
-    /// Explicit liveness signal from the designated keeper.
-    ///
-    /// Lets the keeper reset the stale-window clock even when there is
-    /// nothing to liquidate right now (`liquidate` itself also refreshes
-    /// this on every successful call - this entrypoint covers idle periods).
-    pub fn keeper_heartbeat(env: Env, keeper: Address) -> Result<(), WritzLendError> {
-        keeper.require_auth();
-        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        if keeper != config.keeper {
-            return Err(WritzLendError::Unauthorized);
-        }
-        let mut proto = get_protocol(&env);
-        proto.last_keeper_heartbeat = env.ledger().timestamp();
-        set_protocol(&env, &proto);
-        Ok(())
-    }
-
-    /// Updates how many seconds of keeper inactivity before liquidation
-    /// opens to any caller.  Admin only.
-    pub fn set_keeper_stale_window(
-        env: Env,
-        caller: Address,
-        secs: u64,
-    ) -> Result<(), WritzLendError> {
-        caller.require_auth();
-        let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        if caller != config.admin {
-            return Err(WritzLendError::Unauthorized);
-        }
-        config.keeper_stale_after_secs = secs;
-        set_config(&env, &config);
         Ok(())
     }
 

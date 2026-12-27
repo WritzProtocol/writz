@@ -1617,12 +1617,6 @@ fn the_guardian_cannot_set_max_total_borrowed() {
 }
 
 #[test]
-fn the_guardian_cannot_set_the_keeper_stale_window() {
-    let (s, guardian) = setup_with_guardian();
-    assert_eq!(s.client.try_set_keeper_stale_window(&guardian, &1_u64), Err(Ok(WritzLendError::Unauthorized)));
-}
-
-#[test]
 fn the_guardian_cannot_set_the_borrow_timelock_margin() {
     let (s, guardian) = setup_with_guardian();
     assert_eq!(
@@ -2207,125 +2201,63 @@ fn liquidation_of_healthy_position_panics() {
     s.client.liquidate(&s.keeper, &outpoint);
 }
 
-#[test]
-#[should_panic]
-fn liquidation_by_non_keeper_panics() {
-    let s = setup();
-    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    s.client.borrow(&s.depositor, &outpoint, &500_000_000_i128);
-    let rando = Address::generate(&s.env);
-    s.client.liquidate(&rando, &outpoint);
-}
+// ── only the registered keeper liquidates ─────────────────────────────────────
 
-// ── keeper stale-window fallback ─────────────────────────────────────────────────
-
-/// Builds an undercollateralized position, mirroring
-/// `liquidation_of_undercollateralized_position`'s exact numbers, but lets
-/// the caller control the ledger timestamp independently of the sequence
-/// number (interest accrual runs off sequence number; the stale-keeper
-/// check runs off timestamp - the two clocks are orthogonal).
-fn setup_undercollateralized_at(s: &Setup, timestamp: u64) -> Outpoint {
-    s.env.ledger().set_timestamp(timestamp);
-    let supply = 2_654_000_000_i128;
-    let outpoint = setup_with_supply_and_deposit(s, supply);
-    let borrow = 1_990_000_000_i128;
-    s.client.borrow(&s.depositor, &outpoint, &borrow);
-    s.env.ledger().set_sequence_number(1_000 + 25_000_000);
-    outpoint
+/// `caller` holds enough USDC to pay the debt and is still refused: no USDC
+/// moves and the position stays as it was.
+fn assert_not_keeper(s: &Setup, caller: &Address, outpoint: &Outpoint) {
+    StellarAssetClient::new(&s.env, &s.usdc).mint(caller, &10_000_000_000_i128);
+    let token = TokenClient::new(&s.env, &s.usdc);
+    let balances = || (token.balance(caller), token.balance(&s.client.address));
+    let before = (stored_position(s, outpoint), balances());
+    assert_eq!(s.client.try_liquidate(caller, outpoint), Err(Ok(WritzLendError::NotKeeper)));
+    assert_same_position(&stored_position(s, outpoint), &before.0);
+    assert_eq!(before.0.status, PositionStatus::Active);
+    assert_eq!(balances(), before.1);
 }
 
 #[test]
-#[should_panic]
-fn liquidate_by_non_keeper_fails_before_stale_window() {
+fn non_keeper_cannot_liquidate() {
     let s = setup();
-    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
-    // Timestamp unchanged since the position's first protocol-state access
-    // above - well within the default 24h (86_400s) stale window.
-    let rando = Address::generate(&s.env);
-    StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &outpoint);
+    let outpoint = undercollateralized_position(&s);
+    assert_not_keeper(&s, &Address::generate(&s.env), &outpoint);
 }
 
 #[test]
-fn liquidate_by_non_keeper_succeeds_after_stale_window() {
+fn non_keeper_cannot_liquidate_after_any_keeper_inactivity() {
     let s = setup();
-    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
-
-    // Advance well past the 24h default stale window with no keeper
-    // heartbeat - liquidation now opens to any caller.
-    s.env.ledger().set_timestamp(1_000_000 + 86_400 + 1);
-
-    let rando = Address::generate(&s.env);
-    StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &outpoint);
-
-    let pos: Position = s.client.get_position(&outpoint).unwrap();
-    assert_eq!(pos.status, PositionStatus::Liquidated);
+    let outpoint = undercollateralized_position(&s);
+    s.env.ledger().set_timestamp(s.env.ledger().timestamp() + 30 * 24 * 60 * 60);
+    assert_not_keeper(&s, &Address::generate(&s.env), &outpoint);
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
 }
 
 #[test]
-fn keeper_heartbeat_resets_stale_window() {
+fn depositor_and_admin_cannot_liquidate() {
     let s = setup();
-    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
-
-    // Keeper checks in partway through the window...
-    s.env.ledger().set_timestamp(1_000_000 + 80_000);
-    s.client.keeper_heartbeat(&s.keeper);
-
-    // ...so 24h after the ORIGINAL baseline is no longer stale relative to
-    // the refreshed heartbeat.
-    s.env.ledger().set_timestamp(1_000_000 + 86_400 + 1);
-    let rando = Address::generate(&s.env);
-    StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    let result = s.client.try_liquidate(&rando, &outpoint);
-    assert!(result.is_err(), "non-keeper must still be unauthorized after a fresh heartbeat");
+    let outpoint = undercollateralized_position(&s);
+    assert_not_keeper(&s, &s.depositor, &outpoint);
+    assert_not_keeper(&s, &s.admin, &outpoint);
 }
 
 #[test]
-fn liquidate_by_designated_keeper_refreshes_heartbeat() {
+fn non_keeper_is_refused_before_the_position_is_checked() {
     let s = setup();
-    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
-
-    // Some time later, still well within the stale window.
-    s.env.ledger().set_timestamp(1_050_000);
-    StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    s.client.liquidate(&s.keeper, &outpoint);
-
-    let state = s.client.get_protocol_state();
+    let outpoint = healthy_loan(&s);
+    assert_not_keeper(&s, &Address::generate(&s.env), &outpoint);
+    let unknown = Outpoint { txid: outpoint.txid, vout: outpoint.vout + 1 };
     assert_eq!(
-        state.last_keeper_heartbeat, 1_050_000,
-        "a successful designated-keeper liquidation must refresh the heartbeat"
+        s.client.try_liquidate(&s.depositor, &unknown),
+        Err(Ok(WritzLendError::NotKeeper))
     );
 }
 
 #[test]
-fn keeper_heartbeat_by_another_account_is_unauthorized() {
+fn keeper_liquidates_without_any_prior_call() {
     let s = setup();
-    assert_eq!(s.client.try_keeper_heartbeat(&s.admin), Err(Ok(WritzLendError::Unauthorized)));
-}
-
-#[test]
-#[should_panic]
-fn set_keeper_stale_window_by_non_admin_panics() {
-    let s = setup();
-    let rando = Address::generate(&s.env);
-    s.client.set_keeper_stale_window(&rando, &3_600);
-}
-
-#[test]
-fn set_keeper_stale_window_by_admin_changes_fallback_timing() {
-    let s = setup();
-    s.client.set_keeper_stale_window(&s.admin, &3_600); // 1h instead of 24h
-
-    let outpoint = setup_undercollateralized_at(&s, 1_000_000);
-    s.env.ledger().set_timestamp(1_000_000 + 3_600 + 1);
-
-    let rando = Address::generate(&s.env);
-    StellarAssetClient::new(&s.env, &s.usdc).mint(&rando, &10_000_000_000_i128);
-    s.client.liquidate(&rando, &outpoint);
-
-    let pos: Position = s.client.get_position(&outpoint).unwrap();
-    assert_eq!(pos.status, PositionStatus::Liquidated);
+    let outpoint = undercollateralized_position(&s);
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
+    assert_eq!(stored_position(&s, &outpoint).status, PositionStatus::Liquidated);
 }
 
 // ── borrow rate ───────────────────────────────────────────────────────────────

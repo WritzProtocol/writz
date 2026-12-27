@@ -94,7 +94,6 @@ export interface ProtocolState {
   reserveUsdc: bigint;
   borrowIndex: bigint;
   indexLedger: number;
-  lastKeeperHeartbeat: bigint;
   /**
    * Written-off debt neither the reserve nor the lenders could absorb. While
    * it is non-zero the pool refuses new supply and borrows; only

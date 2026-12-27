@@ -45,9 +45,10 @@ pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Resul
 // Repay: reduces outstanding debt. Emits `repay`, or `repay_full` and closes the position when the debt reaches zero.
 pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
 
-// Liquidate: the designated keeper, or anyone once the keeper is stale (24h). Needs an unpaid loan at
-// its maturity, or one below 120% at the oracle price before it. Refused within 288 blocks of the timelock.
-// The testnet instance deployed on 2026-11-19 predates liquidation at maturity.
+// Liquidate: the registered keeper only (`NotKeeper`). Needs an unpaid loan at its maturity, or one
+// below 120% at the oracle price before it. Refused within 288 blocks of the timelock.
+// The testnet instance deployed on 2026-11-19 predates liquidation at maturity and still opens
+// liquidation to anyone after 24 hours without keeper activity.
 pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
 
 // Relayer only: store the co-signed Path A release PSBT for a repaid position; anyone can read it back.
