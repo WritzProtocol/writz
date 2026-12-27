@@ -29,6 +29,7 @@ function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Ac
     depositor: RELAYER,
     status: [status],
     collateral_vout: VOUT,
+    maturity_height: TIMELOCK - 4_320,
   };
 }
 

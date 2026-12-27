@@ -56,6 +56,11 @@ pub struct Position {
     pub user_pubkey: BytesN<33>,
     /// Index of the collateral output in `btc_txid`.
     pub collateral_vout: u32,
+    /// Bitcoin height at which the loan is due: `timelock_height` minus the
+    /// `borrow_timelock_margin_blocks` in force at the deposit, or zero if
+    /// the margin is larger. Never changes; from this height on `borrow` is
+    /// refused.
+    pub maturity_height: u32,
 }
 
 /// Global protocol accounting.
@@ -215,9 +220,10 @@ pub struct Config {
     /// up. Set at deployment: 3,110,400 (180 days) on mainnet, short where
     /// rent is priced high.
     pub entry_ttl_ledgers: u32,
-    /// Bitcoin blocks a borrow must leave between the `bitcoin-spv` tip and
-    /// the position's timelock height (4,320, about 30 days, by default;
-    /// never lower). Admin-mutable via `set_borrow_timelock_margin`.
+    /// Bitcoin blocks between a new position's maturity and its timelock
+    /// height (4,320, about 30 days, by default; never lower). Read only at
+    /// deposit, so a change never moves an existing maturity. Admin-mutable
+    /// via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
     /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
     /// `borrow` and `liquidate` to measure a timelock against it (6 hours by

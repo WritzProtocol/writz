@@ -212,6 +212,7 @@ describe("WritzLendClient", () => {
         status: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Active")]),
         user_pubkey: scBytes("02" + H("cc")),
         collateral_vout: nativeToScVal(1, { type: "u32" }),
+        maturity_height: nativeToScVal(395_680, { type: "u32" }),
       }),
     });
     const p = await new WritzLendClient({ network: testnet, server }).getPosition({ txid: H("aa"), vout: 1 });
@@ -219,6 +220,7 @@ describe("WritzLendClient", () => {
     expect(p!.depositor).toBe(lender);
     expect(p!.btcSatoshis).toBe(100_000n);
     expect(p!.collateralVout).toBe(1);
+    expect(p!.maturityHeight).toBe(395_680);
     expect(calls[0]!.contract).toBe(testnet.contracts.writzLend);
   });
 

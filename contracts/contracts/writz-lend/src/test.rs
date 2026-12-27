@@ -44,7 +44,11 @@ impl MockSpv {
         SpvVerificationResult {
             txid,
             block_hash: BytesN::from_array(&env, &[0xadu8; 32]),
-            block_height: 2_900_000,
+            block_height: env
+                .storage()
+                .instance()
+                .get(&symbol_short!("block_h"))
+                .unwrap_or(MOCK_BLOCK_HEIGHT),
             confirmations: 6,
         }
     }
@@ -52,6 +56,11 @@ impl MockSpv {
     /// The txid the next `verify_transaction` calls return.
     pub fn set_txid(env: Env, txid: BytesN<32>) {
         env.storage().instance().set(&symbol_short!("txid"), &txid);
+    }
+
+    /// The height of the block the next `verify_transaction` calls report.
+    pub fn set_block(env: Env, height: u32) {
+        env.storage().instance().set(&symbol_short!("block_h"), &height);
     }
 
     /// The `min_confirmations` the last `verify_transaction` call asked for.
@@ -3060,31 +3069,79 @@ fn timelock_rule_defaults() {
     assert_eq!(crate::LIQUIDATION_CUTOFF_BLOCKS, 288);
 }
 
-/// H exactly 4,320 blocks above the tip is enough to borrow.
-#[test]
-fn borrow_with_exactly_the_margin_succeeds() {
-    let s = setup();
-    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_320));
-    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
+/// Maturity of a position with `TEST_TIMELOCK` under the default margin.
+const TEST_MATURITY: u32 = TEST_TIMELOCK - 4_320;
+
+fn deposit_with_timelock(s: &Setup, timelock: u32) -> Outpoint {
+    try_deposit_with(s, &writz_spk(&s.env, timelock), timelock, &fake_user_pubkey(&s.env)).unwrap()
 }
 
-/// H 4,319 blocks above the tip is one block short.
 #[test]
-fn borrow_one_block_inside_the_margin_fails() {
+fn deposit_stores_maturity_at_timelock_minus_margin() {
+    let s = setup();
+    let outpoint = do_deposit(&s);
+    let pos = s.client.get_position(&outpoint).unwrap();
+    assert_eq!(pos.timelock_height, TEST_TIMELOCK);
+    assert_eq!(pos.maturity_height, TEST_TIMELOCK - 4_320);
+}
+
+#[test]
+fn deposit_event_carries_the_maturity() {
+    use crate::events::DepositEvent;
+    use soroban_sdk::Event as _;
+
+    let s = setup();
+    let outpoint = do_deposit(&s);
+    let expected = DepositEvent {
+        txid: outpoint.txid,
+        btc_satoshis: 500_000,
+        timelock_height: TEST_TIMELOCK,
+        vout: 0,
+        maturity_height: TEST_MATURITY,
+    };
+    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+}
+
+/// A timelock lower than the margin, possible on a short chain, matures at
+/// zero instead of trapping the deposit.
+#[test]
+fn deposit_with_a_timelock_below_the_margin_matures_at_zero() {
+    let s = setup();
+    spv_mock(&s).set_block(&100);
+    let outpoint = deposit_with_timelock(&s, 4_319);
+    assert_eq!(s.client.get_position(&outpoint).unwrap().maturity_height, 0);
+}
+
+#[test]
+fn borrow_one_block_before_maturity_succeeds() {
     let s = setup();
     let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_319));
+    spv_mock(&s).set_tip(&(TEST_MATURITY - 1));
+    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
+    let pos = s.client.get_position(&outpoint).unwrap();
+    assert_eq!(pos.usdc_debt, 1_000_000_000);
+    assert_eq!(pos.maturity_height, TEST_MATURITY);
+}
+
+#[test]
+fn borrow_at_maturity_is_refused() {
+    let s = setup();
+    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    let usdc = TokenClient::new(&s.env, &s.usdc);
+    let pool_before = usdc.balance(&s.client.address);
+    spv_mock(&s).set_tip(&TEST_MATURITY);
     assert_eq!(
         try_borrow(&s, &outpoint, 1_000_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
+    assert_eq!(usdc.balance(&s.client.address), pool_before);
+    assert_eq!(usdc.balance(&s.depositor), 0);
     assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, 0);
 }
 
-/// A tip at or past H is refused, without underflow.
+/// A tip past H is refused, without underflow.
 #[test]
-fn borrow_with_the_tip_past_the_timelock_fails() {
+fn borrow_after_maturity_is_refused() {
     let s = setup();
     let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     spv_mock(&s).set_tip(&(TEST_TIMELOCK + 10));
@@ -3095,18 +3152,42 @@ fn borrow_with_the_tip_past_the_timelock_fails() {
 }
 
 /// The rule applies to every borrow, so an existing loan cannot be topped up
-/// once the tip is inside the margin.
+/// once it is due.
 #[test]
-fn borrow_top_up_inside_the_margin_fails() {
+fn top_up_at_maturity_is_refused() {
     let s = setup();
     let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     assert_eq!(try_borrow(&s, &outpoint, 500_000_000), Ok(()));
-    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_319));
+    spv_mock(&s).set_tip(&TEST_MATURITY);
     assert_eq!(
         try_borrow(&s, &outpoint, 500_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
     assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, 500_000_000);
+}
+
+/// H 1,008 blocks above the deposit block, the nearest a deposit may choose:
+/// the maturity is already behind the tip, so the position opens, never
+/// borrows, and its depositor closes it with a zero `repay`.
+#[test]
+fn deposit_with_maturity_already_reached_is_accepted_but_cannot_borrow() {
+    let s = setup();
+    s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
+    let timelock = MOCK_BLOCK_HEIGHT + 1_008;
+    let outpoint = deposit_with_timelock(&s, timelock);
+    let pos = s.client.get_position(&outpoint).unwrap();
+    assert_eq!(pos.status, PositionStatus::Active);
+    assert_eq!(pos.maturity_height, timelock - 4_320);
+    assert_eq!(
+        try_borrow(&s, &outpoint, 1),
+        Err(WritzLendError::TimelockTooSoon)
+    );
+
+    s.client.repay(&s.depositor, &outpoint, &0_i128);
+    assert_eq!(
+        s.client.get_position(&outpoint).unwrap().status,
+        PositionStatus::Closed
+    );
 }
 
 #[test]
@@ -3293,16 +3374,27 @@ fn borrow_timelock_margin_can_be_raised_but_not_lowered() {
     );
     s.client.set_borrow_timelock_margin(&s.admin, &5_000);
     assert_eq!(s.client.get_borrow_timelock_margin(), 5_000);
+}
 
-    // TEST_TIMELOCK is 5,323 blocks above the default tip.
-    let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
-    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_999));
+/// A new margin applies to later deposits only: each position borrows up to
+/// the maturity it was created with.
+#[test]
+fn raising_the_margin_does_not_move_an_existing_maturity() {
+    let s = setup();
+    let existing = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
+    s.client.set_borrow_timelock_margin(&s.admin, &5_000);
+    let later = deposit_as(&s, &BytesN::from_array(&s.env, &[0xa1; 32]));
+    assert_eq!(s.client.get_position(&existing).unwrap().maturity_height, TEST_TIMELOCK - 4_320);
+    assert_eq!(s.client.get_position(&later).unwrap().maturity_height, TEST_TIMELOCK - 5_000);
+
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 5_000));
     assert_eq!(
-        try_borrow(&s, &outpoint, 1_000_000_000),
+        try_borrow(&s, &later, 1_000_000_000),
         Err(WritzLendError::TimelockTooSoon)
     );
-    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 5_000));
-    assert_eq!(try_borrow(&s, &outpoint, 1_000_000_000), Ok(()));
+    spv_mock(&s).set_tip(&(TEST_TIMELOCK - 4_321));
+    assert_eq!(try_borrow(&s, &existing, 1_000_000_000), Ok(()));
+    assert_eq!(s.client.get_position(&existing).unwrap().maturity_height, TEST_TIMELOCK - 4_320);
 }
 
 #[test]
@@ -5106,6 +5198,8 @@ fn assert_same_position(a: &Position, b: &Position) {
     assert_eq!(a.depositor, b.depositor);
     assert_eq!(a.status, b.status);
     assert_eq!(a.user_pubkey, b.user_pubkey);
+    assert_eq!(a.collateral_vout, b.collateral_vout);
+    assert_eq!(a.maturity_height, b.maturity_height);
 }
 
 /// A borrowed position at the default 75% pool utilization.

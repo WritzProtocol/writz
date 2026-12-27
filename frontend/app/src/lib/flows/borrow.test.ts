@@ -11,6 +11,7 @@ const chain = (over: Partial<ChainPosition> = {}): ChainPosition => ({
   debtStroops: 0n,
   storedDebtStroops: 0n,
   timelockHeight: 300_000,
+  maturityHeight: 295_680,
   userPubkey: "02" + "11".repeat(32),
   scriptPubKey: "",
   ledger: 1,

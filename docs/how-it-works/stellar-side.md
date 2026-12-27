@@ -38,7 +38,7 @@ pub fn deposit(depositor: Address, /* SPV proof args */, p2wsh_script_pubkey: By
 pub fn supply_usdc(supplier: Address, amount: i128) -> Result<(), WritzLendError>
 pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError>
 
-// Borrow: checks the timelock is at least 4,320 blocks above a fresh light-client tip, pool liquidity,
+// Borrow: checks a fresh light-client tip is below the position's maturity (timelock - 4,320 blocks), pool liquidity,
 // the total borrow cap and the 150% collateral ratio at the current oracle price.
 pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
 
@@ -188,7 +188,7 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `guardian_set` | writz-lend | Admin set, changed or cleared the guardian |
 | `guardian_paused` | writz-lend | Guardian paused new deposits/borrows/supply (not emitted when the pool was already paused) |
 | `max_total_borrowed_set` | writz-lend | Admin changed the exposure cap `max_total_borrowed` |
-| `borrow_timelock_margin_set` | writz-lend | Admin changed the borrow timelock margin, in Bitcoin blocks |
+| `borrow_timelock_margin_set` | writz-lend | Admin changed the borrow timelock margin of later deposits, in Bitcoin blocks |
 | `max_tip_age_set` | writz-lend | Admin changed how old the `bitcoin-spv` tip may be, in seconds |
 | `relayer_set` | writz-lend | Admin changed the relayer allowed to publish release PSBTs |
 | `spv_contract_set` | writz-lend | Admin changed the `bitcoin-spv` contract used for deposit verification |
@@ -216,7 +216,7 @@ Events are the primary mechanism for the Writz backend to detect loan repayments
 5. `bitcoin-spv.consume_writz_outpoint(writz-lend, depositor, raw_tx, vout, ...)` checks the output's script and the key proof again and records (`txid`, `vout`) in the Writz namespace, so one output backs one position.
 6. The amount paid to the P2WSH output in `raw_tx` is at least `min_deposit_satoshis`.
 
-It then stores `position[(txid, vout)] = { depositor, btc_satoshis, user_pubkey, collateral_vout, timelock_height, debt: 0 }`, emits `DepositEvent { txid, btc_satoshis, timelock_height, vout }` and returns the outpoint. A second deposit of the same outpoint is refused with `PositionAlreadyExists` before the registry is touched; another output of the same transaction opens its own position.
+It then stores `position[(txid, vout)] = { depositor, btc_satoshis, user_pubkey, collateral_vout, timelock_height, maturity_height, debt: 0 }`, emits `DepositEvent { txid, btc_satoshis, timelock_height, vout, maturity_height }` and returns the outpoint. A second deposit of the same outpoint is refused with `PositionAlreadyExists` before the registry is touched; another output of the same transaction opens its own position.
 
 On full repayment, `writz-lend.repay(...)` emits `RepayFullEvent { txid, repayer, p2wsh_script_pubkey, vout }`. The relayer's repay watcher builds and co-signs the Path A PSBT and calls `writz-lend.publish_release_psbt(outpoint, psbt)` for the outpoint the event names. The user reads it with `writz-lend.get_release_psbt(outpoint)`, signs it with the Bitcoin wallet and broadcasts it.
 

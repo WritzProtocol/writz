@@ -49,7 +49,8 @@ interface Due {
  * W12: unpaid loans before their write-off height, and the write-off of
  * those in default.
  *
- * writz-lend has no maturity on chain yet. The time that matters is the
+ * writz-lend records a loan's maturity but does not liquidate on it, so a
+ * healthy loan can stay unpaid past it. The time that matters is the
  * write-off height W = H - 287 of a position with timelock height H: up to
  * the block before it a keeper can still liquidate, from it the debt can no
  * longer be collected and anyone may call `write_off`. Measured on the

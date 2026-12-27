@@ -54,6 +54,7 @@ export function decodePosition(v: unknown): Position {
     status,
     userPubkey: hexOf(r.user_pubkey),
     collateralVout: Number(r.collateral_vout),
+    maturityHeight: Number(r.maturity_height),
   };
 }
 

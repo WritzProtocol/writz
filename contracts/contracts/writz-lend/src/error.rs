@@ -82,9 +82,9 @@ pub enum WritzLendError {
     /// Writz script must be distinct, or the holder of that one key could
     /// complete the cooperative path alone.
     UserKeyIsProtocolKey = 29,
-    /// The borrow would leave fewer than `borrow_timelock_margin_blocks`
-    /// (4,320 by default) between the `bitcoin-spv` tip and the position's
-    /// timelock height.
+    /// The `bitcoin-spv` tip has reached the position's `maturity_height`
+    /// (4,320 blocks before its timelock height by default), so not enough
+    /// time is left before the timelock to borrow.
     TimelockTooSoon = 30,
     /// The current Bitcoin height is not known well enough to measure a
     /// timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and

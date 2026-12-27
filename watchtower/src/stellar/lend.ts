@@ -16,6 +16,8 @@ export interface LendPosition {
   scriptPubKey: string;
   btcSatoshis: bigint;
   timelockHeight: number;
+  /** Light-client height at which the loan is due, fixed at deposit. */
+  maturityHeight: number;
   /** Debt in USDC stroops, with interest to the current ledger: `get_position` projects it. */
   usdcDebt: bigint;
   depositor: string;
@@ -70,6 +72,7 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
     scriptPubKey: Buffer.from(p.p2wsh_script_pubkey).toString("hex"),
     btcSatoshis: nonNegative(p.btc_satoshis, "position btc_satoshis"),
     timelockHeight: u32(p.timelock_height, "position timelock_height"),
+    maturityHeight: u32(p.maturity_height, "position maturity_height"),
     usdcDebt: nonNegative(p.usdc_debt, "position usdc_debt"),
     depositor: p.depositor,
     status,

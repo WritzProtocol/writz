@@ -33,7 +33,7 @@ function depositEvent(txid = TXID, opts: { ledger?: number; id?: string; vout?: 
     ledgerClosedAt: CREDIT_ISO,
     txHash: "ff".repeat(32),
     topics: ["deposit", Buffer.from(internalHash(txid))],
-    value: { btc_satoshis: SATS, timelock_height: 386_000, vout: opts.vout ?? VOUT },
+    value: { btc_satoshis: SATS, timelock_height: 386_000, vout: opts.vout ?? VOUT, maturity_height: 381_680 },
     inSuccessfulContractCall: true,
   };
 }
@@ -80,6 +80,7 @@ function stellarWith(opts: { minConfirmations?: number; position?: unknown; cano
           status: ["Active"],
           user_pubkey: Buffer.alloc(33, 2),
           collateral_vout: VOUT,
+          maturity_height: 381_680,
         },
   );
   const canonical = opts.canonical === undefined ? hashAt(HEIGHT) : opts.canonical;

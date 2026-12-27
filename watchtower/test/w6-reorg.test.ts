@@ -27,6 +27,7 @@ describe("W6 reorg", () => {
       depositor: RELAYER,
       status: ["Active"],
       collateral_vout: 1,
+      maturity_height: 381_680,
     });
     return stellar;
   }

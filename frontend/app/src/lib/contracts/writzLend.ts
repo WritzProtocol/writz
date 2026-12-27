@@ -112,6 +112,8 @@ export interface ChainPosition {
   /** `usdc_debt` as `get_position` returned it, accrued to the ledger the read ran at; the contract only accepts repayments up to the accrued figure. */
   storedDebtStroops: bigint;
   timelockHeight: number;
+  /** Bitcoin height the loan is due at, fixed at deposit; `borrow` is refused once the light client's tip reaches it. */
+  maturityHeight: number;
   /** The depositor's compressed Bitcoin public key, hex. */
   userPubkey: string;
   /** The deposit output's P2WSH scriptPubKey, hex. */
@@ -139,6 +141,7 @@ export function toChainPosition(raw: RawPosition, proto: RateState, ledger: numb
     debtStroops: debtAt(raw, borrowIndex),
     storedDebtStroops: raw.usdc_debt,
     timelockHeight: raw.timelock_height,
+    maturityHeight: raw.maturity_height,
     userPubkey: Buffer.from(raw.user_pubkey).toString("hex"),
     scriptPubKey: Buffer.from(raw.p2wsh_script_pubkey).toString("hex"),
     ledger,
