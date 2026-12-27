@@ -110,6 +110,7 @@ function configScVal(protocolKey: string, paused: boolean, spv: string): xdr.ScV
     ["borrow_timelock_margin_blocks", nativeToScVal(4_320, { type: "u32" })],
     ["entry_ttl_ledgers", nativeToScVal(3_110_400, { type: "u32" })],
     ["keeper", addr(contract(10))],
+    ["keeper_script_pubkey", xdr.ScVal.scvBytes(Buffer.from(`0014${"22".repeat(20)}`, "hex"))],
     ["keeper_stale_after_secs", nativeToScVal(86_400, { type: "u64" })],
     ["liquidation_bonus_bp", nativeToScVal(1_000, { type: "u32" })],
     ["liquidation_threshold_bp", nativeToScVal(12_000, { type: "u32" })],

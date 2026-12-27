@@ -9,7 +9,8 @@
  *                       set_checkpoint(...)            (callable once)
  *                       set_submitter(admin, relayer)  (mandatory on signet)
  *   2. writz-lend       __constructor(admin, spv, usdc, oracle, keeper,
- *                                     relayer, protocol_pubkey,
+ *                                     keeper_script_pubkey, relayer,
+ *                                     protocol_pubkey,
  *                                     min_confirmations, min_deposit_satoshis,
  *                                     entry_ttl_ledgers)
  *   3. set_max_total_borrowed on writz-lend, when MAX_TOTAL_BORROWED is set
@@ -34,8 +35,8 @@
  *   (cd contracts && stellar contract build --locked --package bitcoin-spv \
  *     && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
- *   RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... ORACLE=C... \
- *   PROTOCOL_PUBKEY=02... \
+ *   RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... KEEPER_SCRIPT_PUBKEY=0014... \
+ *   USDC_TOKEN=C... ORACLE=C... PROTOCOL_PUBKEY=02... \
  *   CHECKPOINT_HEIGHT=... CHECKPOINT_HASH=... \
  *   CHECKPOINT_BITS=0x... CHECKPOINT_TIME=... CHECKPOINT_PERIOD_START_TIME=... \
  *     node deploy_stack.mjs [--execute]
@@ -43,8 +44,8 @@
  *   # writz-lend alone, against the bitcoin-spv already deployed:
  *   (cd contracts && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
- *   SPV_CONTRACT=C... RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... \
- *   ORACLE=C... PROTOCOL_PUBKEY=02... \
+ *   SPV_CONTRACT=C... RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... \
+ *   KEEPER_SCRIPT_PUBKEY=0014... USDC_TOKEN=C... ORACLE=C... PROTOCOL_PUBKEY=02... \
  *     node deploy_stack.mjs --lend-only [--execute]
  *
  * After a testnet run, check it read-only with smoke_testnet.mjs.
@@ -115,6 +116,8 @@ if (stellarNetwork === 'mainnet' && bitcoinNetwork && bitcoinNetwork !== 'mainne
 const adminSecret = env('ADMIN_SECRET', (v) => StrKey.isValidEd25519SecretSeed(v), 'S... secret of the deployer and admin');
 const relayer = env('RELAYER_ADDRESS', isAccount, "G... account of the relayer's RELAYER_SECRET");
 const keeper = env('KEEPER_ADDRESS', isAccount, 'G... liquidation keeper');
+const keeperScript = env('KEEPER_SCRIPT_PUBKEY', (v) => /^(0014[0-9a-f]{40}|(0020|5120)[0-9a-f]{64})$/i.test(v),
+  "hex P2WPKH, P2WSH or P2TR scriptPubKey of the keeper's Bitcoin wallet");
 const usdc = env('USDC_TOKEN', isContract, 'C... USDC Stellar Asset Contract');
 const oracle = env('ORACLE', isContract, "C... Reflector oracle (docs/how-it-works/stellar-side.md)");
 const protocolPubkey = env('PROTOCOL_PUBKEY', (v) => /^0[23][0-9a-f]{64}$/i.test(v),
@@ -179,6 +182,7 @@ console.log(`  rpc               ${rpcUrl}`);
 console.log(`  admin / deployer  ${admin.publicKey()}`);
 console.log(`  relayer           ${relayer}  (writz-lend relayer${bitcoinNetwork === 'signet' && !LEND_ONLY ? ', bitcoin-spv submitter' : ''})`);
 console.log(`  keeper            ${keeper}`);
+console.log(`  keeper script     ${keeperScript}  (fixed for the contract's lifetime, like the keeper)`);
 console.log(`  usdc              ${usdc}`);
 console.log(`  oracle            ${oracle}`);
 console.log(`  protocol pubkey   ${protocolPubkey}`);
@@ -263,8 +267,8 @@ console.log('2. writz-lend');
 out.writzLend = await deployWithConstructor({
   ...deployer, wasm: wasm.writz_lend,
   constructorArgs: [
-    addr(admin.publicKey()), addr(out.bitcoinSpv), addr(usdc), addr(oracle), addr(keeper), addr(relayer),
-    bytes(protocolKey), u32(minConfirmations), u64(minDepositSats), u32(entryTtl),
+    addr(admin.publicKey()), addr(out.bitcoinSpv), addr(usdc), addr(oracle), addr(keeper),
+    bytes(Buffer.from(keeperScript, 'hex')), addr(relayer), bytes(protocolKey), u32(minConfirmations), u64(minDepositSats), u32(entryTtl),
   ],
 });
 console.log(`   ${out.writzLend}`);

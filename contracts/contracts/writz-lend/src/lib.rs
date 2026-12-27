@@ -27,7 +27,7 @@ use soroban_sdk::{
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
                set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
-use types::{Config, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
+use types::{Config, KeeperInfo, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
@@ -71,14 +71,19 @@ impl WritzLendContract {
     /// (GHSA-422m-f73x-fh58).
     ///
     /// # Parameters
-    /// - `admin`          - Address that can update the keeper.
+    /// - `admin`          - The only caller the admin setters accept.
     /// - `spv_contract`   - Deployed `bitcoin-spv` Soroban contract address.
     /// - `usdc_token`     - USDC Stellar Asset Contract address.
     /// - `oracle`         - Reflector's external-prices SEP-40 oracle address
     ///                       (see docs/research/oracle-design.md). Pyth
     ///                       cross-check not yet wired - single-source until
     ///                       it is.
-    /// - `keeper`         - Trusted liquidation keeper (Phase 1).
+    /// - `keeper`         - Trusted liquidation keeper (Phase 1). Fixed for the
+    ///                       contract's lifetime.
+    /// - `keeper_script_pubkey` - Bitcoin output script the keeper is paid to:
+    ///                       P2WPKH, P2WSH or P2TR, else
+    ///                       `InvalidKeeperScript`. Fixed like `keeper`,
+    ///                       because borrowers sign transactions that pay it.
     /// - `relayer`        - Auto-cosign relayer watcher address.
     /// - `protocol_pubkey`- The protocol's 33-byte compressed Bitcoin
     ///                       co-signing key; every deposit must be locked
@@ -107,6 +112,7 @@ impl WritzLendContract {
         usdc_token: Address,
         oracle: Address,
         keeper: Address,
+        keeper_script_pubkey: Bytes,
         relayer: Address,
         protocol_pubkey: BytesN<33>,
         min_confirmations: u32,
@@ -115,6 +121,9 @@ impl WritzLendContract {
     ) {
         if !script::is_compressed_pubkey(&protocol_pubkey) {
             panic_with_error!(&env, WritzLendError::InvalidProtocolPubkey);
+        }
+        if !script::is_keeper_script(&keeper_script_pubkey) {
+            panic_with_error!(&env, WritzLendError::InvalidKeeperScript);
         }
         if min_confirmations == 0
             || min_confirmations > MAX_MIN_CONFIRMATIONS
@@ -133,6 +142,7 @@ impl WritzLendContract {
                 usdc_token,
                 oracle,
                 keeper,
+                keeper_script_pubkey,
                 relayer,
                 protocol_pubkey,
                 min_deposit_satoshis,
@@ -925,21 +935,6 @@ impl WritzLendContract {
         Ok(())
     }
 
-    pub fn set_keeper(
-        env: Env,
-        caller: Address,
-        new_keeper: Address,
-    ) -> Result<(), WritzLendError> {
-        caller.require_auth();
-        let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
-        if caller != config.admin {
-            return Err(WritzLendError::Unauthorized);
-        }
-        config.keeper = new_keeper;
-        set_config(&env, &config);
-        Ok(())
-    }
-
     /// Explicit liveness signal from the designated keeper.
     ///
     /// Lets the keeper reset the stale-window clock even when there is
@@ -1273,6 +1268,12 @@ impl WritzLendContract {
         let collateral = collateral_value_stroops(pos.btc_satoshis, price)
             .ok_or(WritzLendError::Overflow)?;
         Ok(health_ratio_bp(collateral, pos.usdc_debt))
+    }
+
+    /// The registered keeper's Stellar address and Bitcoin output script.
+    pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        Ok(KeeperInfo { address: config.keeper, script_pubkey: config.keeper_script_pubkey })
     }
 
     /// Blocks a borrow must leave between the `bitcoin-spv` tip and the

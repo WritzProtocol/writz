@@ -12,7 +12,7 @@ use spv_types::{Outpoint, SpvVerificationResult, TipStatus};
 
 use crate::{
     error::WritzLendError,
-    types::{Position, PositionStatus},
+    types::{KeeperInfo, Position, PositionStatus},
     WritzLendContract, WritzLendContractClient,
 };
 
@@ -337,6 +337,18 @@ fn fake_protocol_pubkey(env: &Env) -> BytesN<33> {
     BytesN::from_array(env, &buf)
 }
 
+/// The keeper's P2WPKH output script.
+fn fake_keeper_script(env: &Env) -> Bytes {
+    keeper_script(env, &[0x00, 0x14], 20)
+}
+
+/// `prefix` followed by `len` filler bytes.
+fn keeper_script(env: &Env, prefix: &[u8], len: usize) -> Bytes {
+    let mut spk = Bytes::from_slice(env, prefix);
+    spk.extend_from_slice(&std::vec![0x22u8; len]);
+    spk
+}
+
 /// The scriptPubKey a correct Writz deposit output carries for `timelock`.
 fn writz_spk(env: &Env, timelock: u32) -> Bytes {
     spv_types::script::p2wsh_script_pubkey(
@@ -416,6 +428,7 @@ fn setup_full(min_confirmations: u32, min_deposit_satoshis: u64, entry_ttl_ledge
             usdc.clone(),
             oracle.clone(),
             keeper.clone(),
+            fake_keeper_script(&env),
             relayer.clone(),
             fake_protocol_pubkey(&env),
             min_confirmations,
@@ -886,7 +899,7 @@ fn constructor_rejects_protocol_pubkey_that_is_not_compressed() {
     buf[0] = 0x05;
     env.register(
         WritzLendContract,
-        (a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), BytesN::<33>::from_array(&env, &buf), 6u32, 100_000u64, MAINNET_ENTRY_TTL),
+        (a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), fake_keeper_script(&env), a.clone(), BytesN::<33>::from_array(&env, &buf), 6u32, 100_000u64, MAINNET_ENTRY_TTL),
     );
 }
 
@@ -899,7 +912,7 @@ fn register_with_params(min_confirmations: u32, min_deposit_satoshis: u64, entry
     let a = Address::generate(&env);
     env.register(
         WritzLendContract,
-        (a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), fake_protocol_pubkey(&env), min_confirmations, min_deposit_satoshis, entry_ttl_ledgers),
+        (a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), fake_keeper_script(&env), a.clone(), fake_protocol_pubkey(&env), min_confirmations, min_deposit_satoshis, entry_ttl_ledgers),
     );
 }
 
@@ -925,6 +938,59 @@ fn constructor_rejects_a_minimum_deposit_below_the_floor() {
 fn constructor_accepts_the_bounds() {
     register_with_deposit_params(1, crate::MIN_DEPOSIT_FLOOR_SATS);
     register_with_deposit_params(crate::MAX_MIN_CONFIRMATIONS, 100_000);
+}
+
+fn register_with_keeper(env: &Env, keeper: &Address, script: &Bytes) -> WritzLendContractClient<'static> {
+    let a = Address::generate(env);
+    let id = env.register(
+        WritzLendContract,
+        (a.clone(), a.clone(), a.clone(), a.clone(), keeper.clone(), script.clone(), a.clone(), fake_protocol_pubkey(env), 6u32, 100_000u64, MAINNET_ENTRY_TTL),
+    );
+    WritzLendContractClient::new(env, &id)
+}
+
+#[test]
+fn constructor_stores_the_keeper_script() {
+    let env = Env::default();
+    let keeper = Address::generate(&env);
+    let script = fake_keeper_script(&env);
+    let client = register_with_keeper(&env, &keeper, &script);
+    assert_eq!(client.get_keeper(), KeeperInfo { address: keeper, script_pubkey: script });
+}
+
+#[test]
+fn constructor_accepts_p2wpkh_p2wsh_and_p2tr_keeper_scripts() {
+    let env = Env::default();
+    let keeper = Address::generate(&env);
+    for (prefix, len) in [([0x00, 0x14], 20), ([0x00, 0x20], 32), ([0x51, 0x20], 32)] {
+        let script = keeper_script(&env, &prefix, len);
+        assert_eq!(register_with_keeper(&env, &keeper, &script).get_keeper().script_pubkey, script);
+    }
+}
+
+#[test]
+fn constructor_rejects_a_keeper_script_that_is_not_a_witness_program() {
+    let p2pkh = [&[0x76, 0xa9, 0x14][..], &[0x22; 20], &[0x88, 0xac]].concat();
+    let p2sh = [&[0xa9, 0x14][..], &[0x22; 20], &[0x87]].concat();
+    let short_p2wpkh = [&[0x00, 0x14][..], &[0x22; 19]].concat();
+    let short_p2tr = [&[0x51, 0x20][..], &[0x22; 31]].concat();
+    for (name, script) in [
+        ("P2PKH", p2pkh),
+        ("P2SH", p2sh),
+        ("empty", std::vec![]),
+        ("21-byte P2WPKH", short_p2wpkh),
+        ("P2TR with a 31-byte program", short_p2tr),
+    ] {
+        let env = Env::default();
+        let keeper = Address::generate(&env);
+        let script = Bytes::from_slice(&env, &script);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            register_with_keeper(&env, &keeper, &script);
+        }))
+        .expect_err(name);
+        let message = panic.downcast_ref::<std::string::String>().expect(name);
+        assert!(message.contains("Error(Contract, #45)"), "{name}: {message}");
+    }
 }
 
 fn hex(env: &Env, s: &str) -> Bytes {
@@ -1516,12 +1582,6 @@ fn the_guardian_cannot_set_the_guardian() {
 fn the_guardian_cannot_set_max_total_borrowed() {
     let (s, guardian) = setup_with_guardian();
     assert_eq!(s.client.try_set_max_total_borrowed(&guardian, &0_i128), Err(Ok(WritzLendError::Unauthorized)));
-}
-
-#[test]
-fn the_guardian_cannot_set_the_keeper() {
-    let (s, guardian) = setup_with_guardian();
-    assert_eq!(s.client.try_set_keeper(&guardian, &guardian), Err(Ok(WritzLendError::Unauthorized)));
 }
 
 #[test]
@@ -2207,30 +2267,9 @@ fn liquidate_by_designated_keeper_refreshes_heartbeat() {
 }
 
 #[test]
-fn set_keeper_by_admin_reassigns_keeper_authority() {
+fn keeper_heartbeat_by_another_account_is_unauthorized() {
     let s = setup();
-    let new_keeper = Address::generate(&s.env);
-    s.client.set_keeper(&s.admin, &new_keeper);
-
-    // The old keeper is no longer the designated keeper: a heartbeat from
-    // them should not count as the designated-keeper's liveness signal.
-    // `keeper_heartbeat` itself checks `keeper == config.keeper`, so calling
-    // it as the old keeper now fails auth.
-    let old_result = s.client.try_keeper_heartbeat(&s.keeper);
-    assert!(old_result.is_err(), "old keeper must lose heartbeat authority after set_keeper");
-
-    // The new keeper can heartbeat successfully.
-    s.client.keeper_heartbeat(&new_keeper);
-    let state = s.client.get_protocol_state();
-    assert_eq!(state.last_keeper_heartbeat, s.env.ledger().timestamp());
-}
-
-#[test]
-#[should_panic]
-fn set_keeper_by_non_admin_panics() {
-    let s = setup();
-    let rando = Address::generate(&s.env);
-    s.client.set_keeper(&rando, &rando);
+    assert_eq!(s.client.try_keeper_heartbeat(&s.admin), Err(Ok(WritzLendError::Unauthorized)));
 }
 
 #[test]
@@ -3311,6 +3350,7 @@ fn deposit_rejects_user_key_equal_to_the_protocol_key() {
             s.usdc.clone(),
             s.oracle.clone(),
             s.keeper.clone(),
+            fake_keeper_script(&s.env),
             s.relayer.clone(),
             key.clone(),
             MAINNET_MIN_CONFIRMATIONS,
