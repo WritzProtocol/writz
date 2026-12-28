@@ -3,44 +3,48 @@ import type { LendEventRow } from "../lend-events/store.js";
 
 export type ExpectedStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
 
-/**
- * A position's identity: `txid:vout`, the txid in internal byte order. An
- * event of a contract that did not publish the output index gives the txid
- * alone.
- */
-export type PositionKey = string;
+/** A position's collateral outpoint, txid in internal byte order, hex. */
+export interface PositionOutpoint {
+  txid: string;
+  vout: number;
+}
+
+export interface ReplayedPosition extends PositionOutpoint {
+  status: ExpectedStatus;
+}
+
+export const outpointKey = ({ txid, vout }: PositionOutpoint): string => `${txid}:${vout}`;
 
 export interface ReplayedState {
-  positions: Map<PositionKey, ExpectedStatus>;
+  /** By `outpointKey`. */
+  positions: Map<string, ReplayedPosition>;
   /** Scaled supply by supplier address. */
   scaledBySupplier: Map<string, bigint>;
   totalScaled: bigint;
   /** Positions repaid in full, which are owed a release. */
-  repaidInFull: PositionKey[];
-  /** The rung whose co-signature was published, by position. */
-  cosignedRungs: Map<PositionKey, number>;
-  /** Positions whose liquidation escrow is neither settled nor refunded. */
-  openEscrows: Set<PositionKey>;
+  repaidInFull: PositionOutpoint[];
+  /** The rung whose co-signature was published, by `outpointKey`. */
+  cosignedRungs: Map<string, number>;
+  /** Positions whose liquidation escrow is neither settled nor refunded, by `outpointKey`. */
+  openEscrows: Set<string>;
   /**
    * Positions both repaid in full and co-signed for liquidation: the same
    * Bitcoin output promised twice. Must stay empty.
    */
-  conflicts: PositionKey[];
+  conflicts: PositionOutpoint[];
 }
 
-export function positionKey(row: Pick<LendEventRow, "subject" | "data">): PositionKey {
-  const vout = (JSON.parse(row.data) as { vout?: number } | null)?.vout;
-  return vout === undefined ? row.subject : `${row.subject}:${vout}`;
-}
-
-/** The Bitcoin txid of a position, internal byte order. */
-export function txidOfKey(key: PositionKey): string {
-  return key.split(":")[0]!;
+function outpointOf(row: LendEventRow): PositionOutpoint {
+  const { vout } = JSON.parse(row.data) as { vout?: unknown };
+  if (typeof vout !== "number" || !Number.isInteger(vout) || vout < 0) {
+    throw new Error(`${row.name} event ${row.id} has no vout`);
+  }
+  return { txid: row.subject, vout };
 }
 
 function cosignedRung(row: LendEventRow): number {
-  const { rung } = JSON.parse(row.data) as { rung?: number };
-  if (rung === undefined) throw new Error(`${row.name} event ${row.id} has no rung`);
+  const { rung } = JSON.parse(row.data) as { rung?: unknown };
+  if (typeof rung !== "number") throw new Error(`${row.name} event ${row.id} has no rung`);
   return rung;
 }
 
@@ -51,41 +55,42 @@ function scaledAmount(row: LendEventRow): bigint {
 }
 
 export function replay(rows: LendEventRow[]): ReplayedState {
-  const positions = new Map<PositionKey, ExpectedStatus>();
+  const positions = new Map<string, ReplayedPosition>();
+  const setStatus = (row: LendEventRow, status: ExpectedStatus): PositionOutpoint => {
+    const outpoint = outpointOf(row);
+    positions.set(outpointKey(outpoint), { ...outpoint, status });
+    return outpoint;
+  };
   const scaledBySupplier = new Map<string, bigint>();
-  const repaidInFull: PositionKey[] = [];
-  const cosignedRungs = new Map<PositionKey, number>();
-  const openEscrows = new Set<PositionKey>();
+  const repaidInFull: PositionOutpoint[] = [];
+  const cosignedRungs = new Map<string, number>();
+  const openEscrows = new Set<string>();
 
   for (const row of rows) {
     switch (row.name) {
       case "deposit":
-        positions.set(positionKey(row), "Active");
+        setStatus(row, "Active");
         break;
       case "repay_full":
-        positions.set(positionKey(row), "Closed");
-        repaidInFull.push(positionKey(row));
+        repaidInFull.push(setStatus(row, "Closed"));
         break;
       case "liquidate":
-        positions.set(positionKey(row), "Liquidated");
+        setStatus(row, "Liquidated");
         break;
       case "liquidation_opened":
-        positions.set(positionKey(row), "Liquidating");
-        openEscrows.add(positionKey(row));
+        openEscrows.add(outpointKey(setStatus(row, "Liquidating")));
         break;
       case "rung_cosigned":
-        cosignedRungs.set(positionKey(row), cosignedRung(row));
+        cosignedRungs.set(outpointKey(outpointOf(row)), cosignedRung(row));
         break;
       case "liquidation_settled":
-        positions.set(positionKey(row), "Liquidated");
-        openEscrows.delete(positionKey(row));
+        openEscrows.delete(outpointKey(setStatus(row, "Liquidated")));
         break;
       case "liquidation_refunded":
-        positions.set(positionKey(row), "Active");
-        openEscrows.delete(positionKey(row));
+        openEscrows.delete(outpointKey(setStatus(row, "Active")));
         break;
       case "written_off":
-        positions.set(positionKey(row), "Defaulted");
+        setStatus(row, "Defaulted");
         break;
       case "supply":
         scaledBySupplier.set(row.subject, (scaledBySupplier.get(row.subject) ?? 0n) + scaledAmount(row));
@@ -98,6 +103,6 @@ export function replay(rows: LendEventRow[]): ReplayedState {
 
   let totalScaled = 0n;
   for (const scaled of scaledBySupplier.values()) totalScaled += scaled;
-  const conflicts = repaidInFull.filter((key) => cosignedRungs.has(key));
+  const conflicts = repaidInFull.filter((position) => cosignedRungs.has(outpointKey(position)));
   return { positions, scaledBySupplier, totalScaled, repaidInFull, cosignedRungs, openEscrows, conflicts };
 }

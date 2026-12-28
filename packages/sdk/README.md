@@ -75,8 +75,10 @@ Pool and borrower reads:
 | `getProtocolState()` | Total supply (scaled) and supply index, total borrowed, reserve, borrow index |
 | `getSupplyRateBp()`, `getBorrowRateBp()` | Annual rates in basis points |
 | `getSupplyBalance(lender)` | A lender's USDC including accrued interest |
-| `getPosition(txid)` | A loan by its BTC deposit txid (internal byte order), or `null`. An active loan's debt includes the interest accrued to the current ledger |
-| `getHealthRatioBp(txid)` | Collateral to debt, interest included, in basis points (liquidation below 12000) |
+| `getPosition({ txid, vout })` | A loan by its collateral outpoint (the BTC deposit txid in internal byte order and the output index), or `null`. An active loan's debt includes the interest accrued to the current ledger |
+| `getHealthRatioBp({ txid, vout })` | Collateral to debt, interest included, in basis points (liquidation below 12000, or at any ratio from the loan's maturity) |
+
+`getPosition` and `getHealthRatioBp` name a position by its collateral outpoint, as `writz-lend` built from this repository does. The testnet instance deployed on 2026-11-19 keys positions by txid, and `@writz/sdk` 0.2.0 on npm reads it with `getPosition(txid)` and `getHealthRatioBp(txid)`.
 
 A failed call throws `ContractError` with the contract's code and name, from `WRITZ_LEND_ERRORS` and `SPV_ERRORS`.
 

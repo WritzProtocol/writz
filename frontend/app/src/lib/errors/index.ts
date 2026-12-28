@@ -409,8 +409,8 @@ const RULES: Rule[] = [
   {
     match: /^PositionAlreadyExists$/,
     contract: "writz-lend",
-    // Positions are keyed by txid: a second depositor paid by the same
-    // Bitcoin transaction has no position to find.
+    // Positions are keyed by outpoint: the output this wallet proved already
+    // backs a position, its own or another depositor's.
     build: (_ctx, _s, error) =>
       error instanceof PositionAlreadyExistsError && error.depositor !== error.wallet
         ? {

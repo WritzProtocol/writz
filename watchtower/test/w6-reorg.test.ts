@@ -19,13 +19,15 @@ describe("W6 reorg", () => {
     const at = (h: number) => (branch && h >= branch.from ? branch.name : "a");
     stellar.reads.set(`${SPV_ID}.get_best_tip`, { hash: contractHash(hashAt(tip, at(tip))), height: tip, chainwork: 1n });
     for (let h = TIP - 30; h <= TIP + 10; h++) stellar.reads.set(`${SPV_ID}.get_canonical_hash(${h})`, h > tip ? null : contractHash(hashAt(h, at(h))));
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, {
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:1)`, {
       btc_satoshis: 20_000n,
       usdc_debt: 55_000_000n,
       p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"),
       timelock_height: 386_000,
       depositor: RELAYER,
       status: ["Active"],
+      collateral_vout: 1,
+      maturity_height: 381_680,
     });
     return stellar;
   }
@@ -33,7 +35,7 @@ describe("W6 reorg", () => {
   /** A store with one clean deposit in the block at `height` on branch "a". */
   function storeWithDeposit(height: number) {
     const store = new StateStore(":memory:");
-    store.recordDeposit({ txid: TXID, eventId: "ev", ledger: 1, closedAtMs: 0 });
+    store.recordDeposit({ txid: TXID, vout: 1, eventId: "ev", ledger: 1, closedAtMs: 0 });
     store.updateDeposit({ ...store.deposit(TXID)!, verdict: "clean" });
     store.setDepositBlock({ txid: TXID, blockHash: hashAt(height), height, vouts: [1] });
     return store;

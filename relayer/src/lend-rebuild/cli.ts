@@ -24,7 +24,7 @@ import type { LendEventsCycleDeps } from "../lend-events/poller.js";
 import { lendEventsDbPath } from "../lend-events/store.js";
 import { openReleaseStore, watcherDbPath } from "../repay-watcher/release-store.js";
 import { RebuildMismatch, rebuildLendState, type ArchiveSource, type RebuildServer } from "./rebuild.js";
-import type { PositionKey } from "./replay.js";
+import { outpointKey, type PositionOutpoint } from "./replay.js";
 import type { LendChainReader } from "./verify.js";
 
 const READ_ONLY_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -36,20 +36,18 @@ function required(name: string): string {
 }
 
 function chainReader(client: WritzLendClient): LendChainReader {
-  const outpoint = (position: PositionKey) => {
-    const [txid, vout] = position.split(":");
-    if (vout === undefined) {
-      throw new Error(`position ${txid} has no output index: its events come from a contract that did not publish one, which this version cannot read`);
-    }
-    return { txid: Buffer.from(txid!, "hex"), vout: Number(vout) };
-  };
+  const outpoint = ({ txid, vout }: PositionOutpoint) => ({ txid: Buffer.from(txid, "hex"), vout });
   return {
-    positionStatus: async (p) => (await client.get_position({ outpoint: outpoint(p) })).result?.status.tag ?? null,
+    positionStatus: async (position) =>
+      (await client.get_position({ outpoint: outpoint(position) })).result?.status.tag ?? null,
     scaledSupply: async (lender) => (await client.get_supply_position({ lender })).result.scaled,
     totalScaledSupply: async () => (await client.get_protocol_state()).result.total_scaled_supply,
-    hasRelease: async (p) => Boolean((await client.get_release_psbt({ outpoint: outpoint(p) })).result),
-    escrowStatus: async (p) => (await client.get_escrow({ outpoint: outpoint(p) })).result?.status.tag ?? null,
-    rungCosigned: async (p) => (await client.is_rung_cosigned({ outpoint: outpoint(p) })).result,
+    hasRelease: async (position) =>
+      Boolean((await client.get_release_psbt({ outpoint: outpoint(position) })).result),
+    escrowStatus: async (position) =>
+      (await client.get_escrow({ outpoint: outpoint(position) })).result?.status.tag ?? null,
+    rungCosigned: async (position) =>
+      (await client.is_rung_cosigned({ outpoint: outpoint(position) })).result,
   };
 }
 
@@ -124,7 +122,7 @@ async function main(): Promise<void> {
   console.log(`Total scaled supply:  ${report.totalScaled}`);
   console.log(`Repaid in full:       ${report.repaidInFull}`);
   console.log(`Missing releases:     ${report.missingReleases.length}`);
-  for (const txid of report.missingReleases) console.log(`  ${txid}`);
+  for (const position of report.missingReleases) console.log(`  ${outpointKey(position)}`);
   console.log(report.swapped ? "Verified against the chain and swapped in." : "Verified against the chain. Dry run: nothing changed.");
 }
 

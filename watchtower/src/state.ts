@@ -91,6 +91,8 @@ export type DepositVerdict = "pending" | "clean" | "failed";
 /** A writz-lend deposit W9 has seen, keyed by its Bitcoin txid (display order). */
 export interface DepositRecord {
   txid: string;
+  /** Index of the position's collateral output, from the deposit event. */
+  vout: number;
   eventId: string;
   ledger: number;
   /** Close time of the deposit's ledger. */
@@ -123,6 +125,16 @@ export interface CollateralRecord {
   /** JSON of the finding while the collateral is spent and the loan open. */
   failure: string | null;
   lastCheckedMs: number | null;
+}
+
+/** A deposit event for another output of a transaction that already has a recorded deposit: no check follows it. */
+export interface UntrackedDeposit {
+  txid: string;
+  vout: number;
+  /** The output of the same transaction the checks do follow. */
+  trackedVout: number;
+  eventId: string;
+  ledger: number;
 }
 
 /** What W12 keeps about a position: its timelock height, fixed for its life, once read. */
@@ -166,6 +178,7 @@ export interface ActivityRecord {
 
 interface DepositRow {
   txid: string;
+  vout: number;
   event_id: string;
   ledger: number;
   closed_at_ms: number;
@@ -184,6 +197,13 @@ export class StateStore {
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { create: true, strict: true });
     this.db.exec("PRAGMA journal_mode = WAL");
+    const depositColumns = this.db.query<{ name: string }, []>("PRAGMA table_info(deposits)").all();
+    if (depositColumns.length > 0 && !depositColumns.some((c) => c.name === "vout")) {
+      throw new Error(
+        `state file ${file} was written for a writz-lend that keyed positions by txid: its deposits carry no output index. ` +
+          "Start the watchtower with a new state file after writz-lend is redeployed",
+      );
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS cursors (
         name TEXT PRIMARY KEY,
@@ -211,6 +231,7 @@ export class StateStore {
       );
       CREATE TABLE IF NOT EXISTS deposits (
         txid TEXT PRIMARY KEY,
+        vout INTEGER NOT NULL,
         event_id TEXT NOT NULL UNIQUE,
         ledger INTEGER NOT NULL,
         closed_at_ms INTEGER NOT NULL,
@@ -218,6 +239,13 @@ export class StateStore {
         verdict TEXT NOT NULL,
         failure TEXT,
         last_checked_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS untracked_deposits (
+        event_id TEXT PRIMARY KEY,
+        txid TEXT NOT NULL,
+        vout INTEGER NOT NULL,
+        tracked_vout INTEGER NOT NULL,
+        ledger INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS lend_activity (
         event_id TEXT PRIMARY KEY,
@@ -357,11 +385,32 @@ export class StateStore {
     this.db.query("DELETE FROM findings WHERE source = ? AND key = ?").run(source, key);
   }
 
-  /** Record a deposit once; a deposit already recorded (by txid or event) is left as it is. */
-  recordDeposit(d: { txid: string; eventId: string; ledger: number; closedAtMs: number }): void {
-    this.db
-      .query("INSERT OR IGNORE INTO deposits (txid, event_id, ledger, closed_at_ms, depositor, verdict, failure, last_checked_ms) VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL)")
-      .run(d.txid, d.eventId, d.ledger, d.closedAtMs);
+  /**
+   * Record a deposit once; a deposit already recorded (by txid or event) is
+   * left as it is. A deposit of another output of a recorded transaction is
+   * kept apart as untracked: the checks follow one position per transaction.
+   */
+  recordDeposit(d: { txid: string; vout: number; eventId: string; ledger: number; closedAtMs: number }): void {
+    this.db.transaction(() => {
+      const recorded = this.db.query<{ vout: number }, [string]>("SELECT vout FROM deposits WHERE txid = ?").get(d.txid);
+      if (recorded !== null && recorded.vout !== d.vout) {
+        this.db
+          .query("INSERT OR IGNORE INTO untracked_deposits (event_id, txid, vout, tracked_vout, ledger) VALUES (?, ?, ?, ?, ?)")
+          .run(d.eventId, d.txid, d.vout, recorded.vout, d.ledger);
+        return;
+      }
+      this.db
+        .query("INSERT OR IGNORE INTO deposits (txid, vout, event_id, ledger, closed_at_ms, depositor, verdict, failure, last_checked_ms) VALUES (?, ?, ?, ?, ?, NULL, 'pending', NULL, NULL)")
+        .run(d.txid, d.vout, d.eventId, d.ledger, d.closedAtMs);
+    })();
+  }
+
+  /** Deposits of a second output of a recorded transaction, oldest first. */
+  untrackedDeposits(): UntrackedDeposit[] {
+    return this.db
+      .query<{ event_id: string; txid: string; vout: number; tracked_vout: number; ledger: number }, []>("SELECT * FROM untracked_deposits ORDER BY ledger, event_id")
+      .all()
+      .map((r) => ({ txid: r.txid, vout: r.vout, trackedVout: r.tracked_vout, eventId: r.event_id, ledger: r.ledger }));
   }
 
   updateDeposit(d: DepositRecord): void {
@@ -394,15 +443,15 @@ export class StateStore {
       .run(b.txid, b.blockHash, b.height, JSON.stringify(b.vouts));
   }
 
-  /** Clean deposits W9 found in one of these blocks, oldest deposit first. */
-  depositsInBlocks(blockHashes: readonly string[]): DepositBlock[] {
+  /** Clean deposits W9 found in one of these blocks, each with its position's output index, oldest deposit first. */
+  depositsInBlocks(blockHashes: readonly string[]): (DepositBlock & { vout: number })[] {
     if (blockHashes.length === 0) return [];
     return this.db
-      .query<{ txid: string; block_hash: string; height: number; vouts: string }, string[]>(
-        `SELECT b.* FROM deposit_blocks b JOIN deposits d ON d.txid = b.txid WHERE b.block_hash IN (${blockHashes.map(() => "?").join(", ")}) ORDER BY d.ledger, d.event_id`,
+      .query<{ txid: string; block_hash: string; height: number; vouts: string; vout: number }, string[]>(
+        `SELECT b.*, d.vout FROM deposit_blocks b JOIN deposits d ON d.txid = b.txid WHERE b.block_hash IN (${blockHashes.map(() => "?").join(", ")}) ORDER BY d.ledger, d.event_id`,
       )
       .all(...blockHashes)
-      .map((r) => ({ txid: r.txid, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[] }));
+      .map((r) => ({ txid: r.txid, vout: r.vout, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[] }));
   }
 
   /** Send deposits back to W9: their verdict is pending again until it re-verifies them. */
@@ -475,20 +524,20 @@ export class StateStore {
   }
 
   /**
-   * Clean deposits W11 watches, with their block and outputs: those not
-   * known to be closed, liquidated, or written off with the time lock reached,
-   * least recently checked first.
+   * Clean deposits W11 watches, with their block, outputs and position
+   * output index: those not known to be closed, liquidated, or written off
+   * with the time lock reached, least recently checked first.
    */
-  watchedCollateral(limit: number): (DepositBlock & CollateralRecord)[] {
+  watchedCollateral(limit: number): (DepositBlock & CollateralRecord & { vout: number })[] {
     return this.db
-      .query<{ txid: string; block_hash: string; height: number; vouts: string; failure: string | null; last_checked_ms: number | null }, [number]>(
-        `SELECT b.txid, b.block_hash, b.height, b.vouts, c.failure, c.last_checked_ms
+      .query<{ txid: string; vout: number; block_hash: string; height: number; vouts: string; failure: string | null; last_checked_ms: number | null }, [number]>(
+        `SELECT b.txid, d.vout, b.block_hash, b.height, b.vouts, c.failure, c.last_checked_ms
          FROM deposit_blocks b JOIN deposits d ON d.txid = b.txid LEFT JOIN collateral c ON c.txid = b.txid
          WHERE d.verdict = 'clean' AND c.final_status IS NULL
          ORDER BY COALESCE(c.last_checked_ms, -1), d.ledger, d.event_id LIMIT ?`,
       )
       .all(limit)
-      .map((r) => ({ txid: r.txid, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[], finalStatus: null, failure: r.failure, lastCheckedMs: r.last_checked_ms }));
+      .map((r) => ({ txid: r.txid, vout: r.vout, blockHash: r.block_hash, height: r.height, vouts: JSON.parse(r.vouts) as number[], finalStatus: null, failure: r.failure, lastCheckedMs: r.last_checked_ms }));
   }
 
   setCollateral(c: CollateralRecord & { txid: string }): void {
@@ -516,15 +565,15 @@ export class StateStore {
   /**
    * Every position W12 still follows: each deposit recorded, whatever its
    * W9 verdict, not yet read as closed, liquidated or written off, oldest
-   * deposit first, with its timelock height once read.
+   * deposit first, with its output index and its timelock height once read.
    */
-  openLoans(): LoanRecord[] {
+  openLoans(): (LoanRecord & { vout: number })[] {
     return this.db
-      .query<{ txid: string; timelock_height: number | null; final_status: string | null }, []>(
-        "SELECT d.txid, l.timelock_height, l.final_status FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
+      .query<{ txid: string; vout: number; timelock_height: number | null; final_status: string | null }, []>(
+        "SELECT d.txid, d.vout, l.timelock_height, l.final_status FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
       )
       .all()
-      .map((r) => ({ txid: r.txid, timelockHeight: r.timelock_height, finalStatus: r.final_status }));
+      .map((r) => ({ txid: r.txid, vout: r.vout, timelockHeight: r.timelock_height, finalStatus: r.final_status }));
   }
 
   setLoan(l: LoanRecord): void {
@@ -652,6 +701,7 @@ function incidentRecord(r: IncidentRow): Incident {
 function depositRecord(r: DepositRow): DepositRecord {
   return {
     txid: r.txid,
+    vout: r.vout,
     eventId: r.event_id,
     ledger: r.ledger,
     closedAtMs: r.closed_at_ms,

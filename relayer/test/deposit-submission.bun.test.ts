@@ -85,6 +85,16 @@ describe("depositTxidOfEnvelope", () => {
     expect(depositTxidOfEnvelope(bump.toEnvelope(), LEND)).toBe(TXID_INTERNAL);
   });
 
+  it("deposit submission reads raw_tx at argument 4 with the appended arguments", () => {
+    const args = [
+      ...depositArgs(RAW_TX),
+      xdr.ScVal.scvBytes(Buffer.alloc(22, 5)),
+      xdr.ScVal.scvVec([xdr.ScVal.scvBytes(Buffer.alloc(65, 6)), xdr.ScVal.scvBytes(Buffer.alloc(65, 7))]),
+    ];
+    expect(args).toHaveLength(11);
+    expect(depositTxidOfEnvelope(invoke(LEND, "deposit", args).toEnvelope(), LEND)).toBe(TXID_INTERNAL);
+  });
+
   it("is undefined for another contract, another function, or a call without raw_tx bytes", () => {
     expect(depositTxidOfEnvelope(depositEnvelope(RAW_TX, OTHER), LEND)).toBeUndefined();
     expect(depositTxidOfEnvelope(invoke(LEND, "borrow", depositArgs(RAW_TX)).toEnvelope(), LEND)).toBeUndefined();

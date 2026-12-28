@@ -53,6 +53,16 @@ pub fn is_compressed_pubkey(key: &BytesN<33>) -> bool {
     prefix == 0x02 || prefix == 0x03
 }
 
+/// True for an output script a pre-signed liquidation transaction can pay the
+/// keeper to: P2WPKH (`OP_0`, 20 bytes), P2WSH (`OP_0`, 32 bytes) or P2TR
+/// (`OP_1`, 32 bytes).
+pub fn is_keeper_script(script_pubkey: &Bytes) -> bool {
+    matches!(
+        (script_pubkey.len(), script_pubkey.get(0), script_pubkey.get(1)),
+        (22, Some(0x00), Some(0x14)) | (34, Some(0x00 | 0x51), Some(0x20))
+    )
+}
+
 /// Appends `n` as a minimally-encoded Bitcoin script number push (little
 /// endian, with a zero pad byte when the top bit would read as a sign bit).
 /// `n` must be non-zero: zero encodes as `OP_0`, not a data push, and a
@@ -116,4 +126,51 @@ pub fn p2wsh_script_pubkey(
     spk.push_back(0x20);
     spk.append(&script_hash.into());
     spk
+}
+
+#[cfg(test)]
+mod test {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    fn is_keeper(prefix: &[u8], program_len: usize) -> bool {
+        let mut spk: Vec<u8> = prefix.to_vec();
+        spk.resize(prefix.len() + program_len, 0xab);
+        is_keeper_script(&Bytes::from_slice(&Env::default(), &spk))
+    }
+
+    #[test]
+    fn keeper_script_accepts_p2wpkh_p2wsh_and_p2tr() {
+        assert!(is_keeper(&[0x00, 0x14], 20), "P2WPKH");
+        assert!(is_keeper(&[0x00, 0x20], 32), "P2WSH");
+        assert!(is_keeper(&[0x51, 0x20], 32), "P2TR");
+    }
+
+    #[test]
+    fn keeper_script_rejects_a_wrong_length() {
+        for (prefix, program_len) in [([0x00, 0x14], 20), ([0x00, 0x20], 32), ([0x51, 0x20], 32)] {
+            assert!(!is_keeper(&prefix, program_len - 1), "{prefix:02x?} one byte short");
+            assert!(!is_keeper(&prefix, program_len + 1), "{prefix:02x?} one byte long");
+        }
+        assert!(!is_keeper(&[], 0), "empty");
+        assert!(!is_keeper(&[0x00], 0), "one byte");
+    }
+
+    #[test]
+    fn keeper_script_rejects_other_versions_and_pushes() {
+        assert!(!is_keeper(&[0x51, 0x14], 20), "version 1 with 20 bytes");
+        assert!(!is_keeper(&[0x52, 0x20], 32), "version 2");
+        assert!(!is_keeper(&[0x60, 0x20], 32), "version 16");
+        assert!(!is_keeper(&[0x01, 0x20], 32), "a data push, not a version");
+        assert!(!is_keeper(&[0x00, 0x20], 20), "22 bytes that push 32");
+        assert!(!is_keeper(&[0x00, 0x14], 32), "34 bytes that push 20");
+        assert!(!is_keeper(&[0x51, 0x21], 32), "34 bytes that push 33");
+    }
+
+    #[test]
+    fn keeper_script_rejects_legacy_scripts() {
+        assert!(!is_keeper(&[0x76, 0xa9, 0x14], 22), "P2PKH");
+        assert!(!is_keeper(&[0xa9, 0x14], 21), "P2SH");
+    }
 }

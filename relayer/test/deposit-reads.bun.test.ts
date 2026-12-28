@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import {
+  POSITION_PROBE_OUTPUTS,
   decodeDepositTxid,
   POSITION_EVENT_KINDS,
   PositionEventIndex,
@@ -8,6 +9,7 @@ import {
   positionExists,
   positionFactsOf,
   readMinConfirmations,
+  readPositionFacts,
   type DepositEventFilter,
 } from "../src/lend/deposit-reads";
 import { cursorForLedger } from "../src/rpc-cursor";
@@ -24,7 +26,9 @@ function ledger(entries: Map<string, xdr.ScVal>) {
   const requested: string[] = [];
   return {
     requested,
-    getLedgerEntries: async (...keys: unknown[]) => {
+    /** Answers in the opposite order to the request, as an RPC may. */
+    reversed: false,
+    async getLedgerEntries(...keys: unknown[]) {
       const out = [];
       for (const k of keys as xdr.LedgerKey[]) {
         const data = k.contractData();
@@ -45,7 +49,7 @@ function ledger(entries: Map<string, xdr.ScVal>) {
           ),
         });
       }
-      return { entries: out };
+      return { entries: this.reversed ? out.reverse() : out };
     },
   };
 }
@@ -124,7 +128,19 @@ describe("positionFactsOf", () => {
 
 describe("writz-lend storage reads", () => {
   const configKey = xdr.ScVal.scvVec([sym("Config")]).toXDR("base64");
-  const positionKey = xdr.ScVal.scvVec([sym("Position"), bytes(TXID_INTERNAL)]).toXDR("base64");
+  const positionKey = (vout: number, txid = TXID_INTERNAL) =>
+    xdr.ScVal.scvVec([
+      sym("Position"),
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({ key: sym("txid"), val: bytes(txid) }),
+        new xdr.ScMapEntry({ key: sym("vout"), val: xdr.ScVal.scvU32(vout) }),
+      ]),
+    ]).toXDR("base64");
+  const position = (vout: number, depositor: string) =>
+    nativeToScVal(
+      { collateral_vout: vout, depositor, status: [sym("Active")], usdc_debt: 0n },
+      { type: { collateral_vout: ["symbol", "u32"], depositor: ["symbol", "string"], status: ["symbol", null], usdc_debt: ["symbol", "i128"] } },
+    );
 
   it("reads min_confirmations from Config", async () => {
     const config = nativeToScVal(
@@ -139,10 +155,27 @@ describe("writz-lend storage reads", () => {
     await expect(readMinConfirmations(ledger(new Map()), LEND)).rejects.toThrow("min_confirmations");
   });
 
-  it("finds a Position by its internal-order txid", async () => {
-    const server = ledger(new Map([[positionKey, nativeToScVal({ btc_satoshis: 10000n })]]));
+  it("finds a Position by its internal-order txid, at any of the outputs one request can ask for", async () => {
+    const last = POSITION_PROBE_OUTPUTS - 1;
+    const server = ledger(new Map([[positionKey(last), position(last, "a")]]));
     expect(await positionExists(server, LEND, TXID_INTERNAL)).toBe(true);
-    expect(server.requested).toEqual([positionKey]);
+    expect(server.requested).toEqual(Array.from({ length: POSITION_PROBE_OUTPUTS }, (_, i) => positionKey(i)));
     expect(await positionExists(server, LEND, "00".repeat(32))).toBe(false);
+  });
+
+  it("does not look past the outputs one request can ask for", async () => {
+    const server = ledger(new Map([[positionKey(POSITION_PROBE_OUTPUTS), position(POSITION_PROBE_OUTPUTS, "a")]]));
+    expect(await positionExists(server, LEND, TXID_INTERNAL)).toBe(false);
+  });
+
+  it("with several positions on one transaction, reads the one at the lowest output", async () => {
+    const server = ledger(new Map([[positionKey(7), position(7, "seven")], [positionKey(2), position(2, "two")]]));
+    server.reversed = true;
+    expect((await readPositionFacts(server, LEND, TXID_INTERNAL))?.depositor).toBe("two");
+  });
+
+  it("refuses a Position that records no output", async () => {
+    const noVout = ledger(new Map([[positionKey(2), nativeToScVal({ btc_satoshis: 10000n })]]));
+    await expect(positionExists(noVout, LEND, TXID_INTERNAL)).rejects.toThrow("unexpected shape");
   });
 });

@@ -230,6 +230,8 @@ Only transactions that exist are listed: a step not taken yet has no event. `own
 
 **Partial answers.** `writz-lend` must be readable; Bitcoin and Horizon only add steps. When either cannot be read, or the position is older than Stellar RPC's event window (about 7 days on testnet), the answer is still `200` with `complete: false` and a line per gap in `gaps`.
 
+**Position lookup.** `writz-lend` keys a position by its collateral outpoint (txid and output index), and this route takes a txid. The position is read at the output its events name; with no event in the RPC window it is the one at the lowest of the transaction's first 200 outputs that has a position. `/deposit-status` and `/onboarding/event` find a position for a txid the same way. The repay watcher never looks a position up: it co-signs for the outpoint the `repay_full` event names.
+
 **Errors**
 
 | Status | `error` | Meaning |

@@ -16,7 +16,13 @@ import {
 import { addr, authEntry, CALLER, callTx, ENV, feeBumped, i128, IDS, NOW, other, type Inv } from "./testTx";
 
 const TXID = "a1".repeat(32);
+const VOUT = 3;
 const internal = () => nativeToScVal(Buffer.from(TXID, "hex").reverse());
+const outpoint = (vout = VOUT) =>
+  xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: internal() }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(vout) }),
+  ]);
 const RAW = Buffer.from("0200000001" + "ab".repeat(60), "hex");
 const bytes = (n: number) => nativeToScVal(Buffer.alloc(n, 7));
 const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
@@ -42,18 +48,18 @@ const transfer = (token: string, to: string, amount: bigint): Inv => ({
 const CASES: Case[] = [
   {
     name: "writz-lend.borrow",
-    intent: { kind: "writz-lend.borrow", txid: TXID, amount: 200_0000000n },
-    call: { contract: IDS.writzLend, fn: "borrow", args: [addr(CALLER), internal(), i128(200_0000000n)] },
+    intent: { kind: "writz-lend.borrow", txid: TXID, vout: VOUT, amount: 200_0000000n },
+    call: { contract: IDS.writzLend, fn: "borrow", args: [addr(CALLER), outpoint(), i128(200_0000000n)] },
     amountAt: 2,
     maxFee: MAX_CALL_FEE,
   },
   {
     name: "writz-lend.repay",
-    intent: { kind: "writz-lend.repay", txid: TXID, amount: 50_0000000n },
+    intent: { kind: "writz-lend.repay", txid: TXID, vout: VOUT, amount: 50_0000000n },
     call: {
       contract: IDS.writzLend,
       fn: "repay",
-      args: [addr(CALLER), internal(), i128(50_0000000n)],
+      args: [addr(CALLER), outpoint(), i128(50_0000000n)],
       subs: [transfer(IDS.usdc, IDS.writzLend, 50_0000000n)],
     },
     amountAt: 2,
@@ -61,11 +67,11 @@ const CASES: Case[] = [
   },
   {
     name: "writz-lend.repay (close)",
-    intent: { kind: "writz-lend.repay", txid: TXID, amount: 0n },
+    intent: { kind: "writz-lend.repay", txid: TXID, vout: VOUT, amount: 0n },
     call: {
       contract: IDS.writzLend,
       fn: "repay",
-      args: [addr(CALLER), internal(), i128(0n)],
+      args: [addr(CALLER), outpoint(), i128(0n)],
       subs: [transfer(IDS.usdc, IDS.writzLend, 0n)],
     },
     amountAt: 2,
@@ -167,6 +173,35 @@ function bumpAmount(v: xdr.ScVal): xdr.ScVal {
   if (v.switch().name === "scvI128") return i128(scValToBigInt(v) + 1n);
   return nativeToScVal(Buffer.from("0100000001" + "cd".repeat(60), "hex"));
 }
+
+describe.each(CASES.filter((c) => c.intent.kind === "writz-lend.borrow" || c.intent.kind === "writz-lend.repay"))(
+  "checkIntent: $name names its position",
+  (c: Case) => {
+    const refused = (position: xdr.ScVal) => {
+      const v = check(callTx({ call: withArg(c.call, 1, position) }), c.intent);
+      expect(v.status).toBe("mismatch");
+      if (v.status === "mismatch") expect(v.reason).toBe("wrong_arguments");
+    };
+    test("refuses another output of the same Bitcoin transaction", () => {
+      refused(outpoint(VOUT + 1));
+      refused(outpoint(0));
+    });
+    test("refuses the call when the request is for another output", () => {
+      const v = check(callTx({ call: c.call }), { ...c.intent, vout: VOUT + 1 } as SigningIntent);
+      expect(v.status).toBe("mismatch");
+    });
+    test("refuses the bare txid", () => refused(internal()));
+    test("refuses another Bitcoin transaction at the same output", () => {
+      const txid = nativeToScVal(Buffer.from("b2".repeat(32), "hex"));
+      refused(
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: txid }),
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(VOUT) }),
+        ]),
+      );
+    });
+  },
+);
 
 describe.each(CASES)("checkIntent: $name", (c: Case) => {
   test("accepts exactly the requested call, with source-account or caller-address authorization", () => {
@@ -352,9 +387,9 @@ describe("describeTx", () => {
 
 describe("describeRequest", () => {
   test("puts the outcome first with the amount", () => {
-    expect(describeRequest({ kind: "writz-lend.borrow", txid: TXID, amount: 200_0000000n }, ENV)).toBe("Borrow 200.00 USDC against your loan");
-    expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, amount: 0n }, ENV)).toBe("Close your loan so your BTC can be released");
-    expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, amount: 5n }, ENV)).toBe("Repay 0.0000005 USDC on your loan");
+    expect(describeRequest({ kind: "writz-lend.borrow", txid: TXID, vout: VOUT, amount: 200_0000000n }, ENV)).toBe("Borrow 200.00 USDC against your loan");
+    expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, vout: VOUT, amount: 0n }, ENV)).toBe("Close your loan so your BTC can be released");
+    expect(describeRequest({ kind: "writz-lend.repay", txid: TXID, vout: VOUT, amount: 5n }, ENV)).toBe("Repay 0.0000005 USDC on your loan");
     expect(describeRequest(CASES.find((c) => c.name === "swap.exact-in")!.intent, ENV)).toBe("Swap 50.00 USDC for at least 45.00 EURC");
     expect(describeRequest({ kind: "trustline", asset: { code: "USDC", issuer: CALLER } }, ENV)).toBe("Add USDC to your wallet");
   });

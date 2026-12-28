@@ -10,8 +10,8 @@
  *     is the only writer of that field, so one read per process is enough.
  *
  *   - Which Stellar transactions acted on this position? The events in
- *     `POSITION_EVENT_KINDS` are published only by a successful call, each with the Bitcoin txid (internal byte order) as its
- *     second topic. Stellar RPC keeps events for a rolling window (about 7
+ *     `POSITION_EVENT_KINDS` are published only by a successful call, each
+ *     with the Bitcoin txid (internal byte order) as its second topic. Stellar RPC keeps events for a rolling window (about 7
  *     days on testnet), so a position older than that has no events left; its
  *     `Position` entry still proves it was registered, and that is reported
  *     without a hash rather than not at all.
@@ -53,6 +53,8 @@ export interface DecodedPositionEvent {
   kind: PositionEventKind;
   /** Bitcoin txid, internal byte order. */
   txid: string;
+  /** Index of the collateral output in `txid`; absent when the event data was not read. */
+  vout?: number;
   /** `borrower` of a borrow, `repayer` of a full repay, `keeper` of a liquidation. */
   account?: string;
   /** USDC stroops of a borrow or a partial repay. */
@@ -124,6 +126,7 @@ export function decodePositionEvent(event: { topic: unknown[]; value?: unknown }
   if (event.value === undefined) return out;
   const data = scValToNative(event.value as never) as Record<string, unknown> | null;
   if (!data || typeof data !== "object") return out;
+  if (typeof data.vout === "number") out.vout = data.vout;
   // The keeper is a third topic in the events that settle by proof.
   const keeper = topic.length > 2 ? (scValToNative(topic[2] as never) as unknown) : data.keeper;
   const account = data.borrower ?? data.repayer ?? keeper;
@@ -257,7 +260,7 @@ export class PositionEventIndex {
         const list = this.records.get(decoded.txid) ?? [];
         // A restart from the oldest retained ledger walks events it already
         // holds; a transaction emits at most one event per position.
-        if (list.some((e) => e.kind === decoded.kind && e.stellarTxHash === event.txHash)) continue;
+        if (list.some((e) => e.kind === decoded.kind && e.vout === decoded.vout && e.stellarTxHash === event.txHash)) continue;
         list.push({ ...decoded, stellarTxHash: event.txHash, ledger: event.ledger, ledgerClosedAt: event.ledgerClosedAt });
         this.records.set(decoded.txid, list);
       }
@@ -309,16 +312,55 @@ export async function readMinConfirmations(server: LedgerEntriesServer, contract
   return value;
 }
 
+// Outputs probed for a position known only by its txid: the most keys one
+// `getLedgerEntries` request takes. A later issue removes the probe.
+export const POSITION_PROBE_OUTPUTS = 200;
+
+/**
+ * The decoded `Position` at `vout` of this txid (internal byte order). Without
+ * a `vout`, the one at the lowest of the first `POSITION_PROBE_OUTPUTS`
+ * outputs: for display only, never to pick the position a transaction acts on.
+ */
+async function readPositionEntry(
+  server: LedgerEntriesServer,
+  contractId: string,
+  txidInternal: string,
+  vout?: number,
+): Promise<Record<string, unknown> | undefined> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { scValToNative, xdr } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
+  const txid = Buffer.from(txidInternal, "hex");
+  const key = (index: number) =>
+    persistentKey(
+      contractId,
+      xdr.ScVal.scvVec([
+        xdr.ScVal.scvSymbol("Position"),
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: xdr.ScVal.scvBytes(txid) }),
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(index) }),
+        ]),
+      ]),
+    );
+  const keys = vout === undefined ? Array.from({ length: POSITION_PROBE_OUTPUTS }, (_, i) => key(i)) : [key(vout)];
+  const res = await server.getLedgerEntries(...keys);
+  const positions = res.entries.map((entry) => {
+    const { val } = entry as { val: import("@stellar/stellar-sdk").xdr.LedgerEntryData };
+    const position = scValToNative(val.contractData().val()) as Record<string, unknown>;
+    if (typeof position.collateral_vout !== "number" || (vout !== undefined && position.collateral_vout !== vout)) {
+      throw new Error(`writz-lend ${contractId} holds a Position for ${txidInternal} in an unexpected shape`);
+    }
+    return position;
+  });
+  return positions.sort((a, b) => (a.collateral_vout as number) - (b.collateral_vout as number))[0];
+}
+
 /** True when `writz-lend` holds a `Position` for this txid (internal byte order). */
 export async function positionExists(
   server: LedgerEntriesServer,
   contractId: string,
   txidInternal: string,
 ): Promise<boolean> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { xdr } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
-  const key = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Position"), xdr.ScVal.scvBytes(Buffer.from(txidInternal, "hex"))]);
-  return (await readPersistent(server, contractId, key)) !== undefined;
+  return (await readPositionEntry(server, contractId, txidInternal)) !== undefined;
 }
 
 /** The fields of a writz-lend `Position` the timeline reads. */
@@ -329,19 +371,22 @@ export interface PositionSummary {
   status: string;
   /** The deposit's 34-byte P2WSH scriptPubKey, hex: the output a release spends. */
   p2wshScriptPubkey: string;
+  /** Index of that output in the Bitcoin transaction. */
+  vout: number;
 }
 
-/** The `Position` for this txid (internal byte order), or undefined when writz-lend holds none. */
+/**
+ * The `Position` at `vout` of this txid (internal byte order), or undefined
+ * when writz-lend holds none. A caller that knows the output passes it.
+ */
 export async function readPosition(
   server: LedgerEntriesServer,
   contractId: string,
   txidInternal: string,
+  vout?: number,
 ): Promise<PositionSummary | undefined> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { xdr } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
-  const key = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Position"), xdr.ScVal.scvBytes(Buffer.from(txidInternal, "hex"))]);
-  const pos = (await readPersistent(server, contractId, key)) as
-    | { depositor?: unknown; status?: unknown; p2wsh_script_pubkey?: unknown }
+  const pos = (await readPositionEntry(server, contractId, txidInternal, vout)) as
+    | { depositor?: unknown; status?: unknown; p2wsh_script_pubkey?: unknown; collateral_vout: number }
     | undefined;
   if (!pos) return undefined;
   // A unit enum variant decodes as a one-element vector of its name.
@@ -353,6 +398,7 @@ export async function readPosition(
     depositor: pos.depositor,
     status: typeof status === "string" ? status : "unknown",
     p2wshScriptPubkey: Buffer.from(pos.p2wsh_script_pubkey).toString("hex"),
+    vout: pos.collateral_vout,
   };
 }
 
@@ -377,7 +423,7 @@ export interface PositionFacts {
 }
 
 /**
- * Reads a `Position` by txid (internal byte order); null when none exists.
+ * Reads the `Position` found for a txid (internal byte order); null when none exists.
  * `usdc_debt` is the stored debt, without the interest accrued since its
  * last update, which is enough to tell a borrowed position from one that
  * never was.
@@ -387,10 +433,7 @@ export async function readPositionFacts(
   contractId: string,
   txidInternal: string,
 ): Promise<PositionFacts | null> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { xdr } = require("@stellar/stellar-sdk") as typeof import("@stellar/stellar-sdk");
-  const key = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Position"), xdr.ScVal.scvBytes(Buffer.from(txidInternal, "hex"))]);
-  const raw = (await readPersistent(server, contractId, key)) as Record<string, unknown> | undefined;
+  const raw = await readPositionEntry(server, contractId, txidInternal);
   if (!raw) return null;
   return positionFactsOf(raw);
 }

@@ -13,19 +13,20 @@ const TIMELOCK = 300_500;
 /** The first light-client height at which writz-lend accepts `write_off`: H - 287. */
 const W = TIMELOCK - 287;
 const ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const VOUT = 1;
 const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
 
 type Status = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 function position(status: Status = "Active", debt = 55_000_000n, timelock = TIMELOCK) {
-  return { btc_satoshis: 20_000n, usdc_debt: debt, p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"), timelock_height: timelock, depositor: RELAYER, status: [status] };
+  return { btc_satoshis: 20_000n, usdc_debt: debt, p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"), timelock_height: timelock, depositor: RELAYER, status: [status], collateral_vout: VOUT, maturity_height: timelock - 4_320 };
 }
 
 /** writz-lend and bitcoin-spv answering for positions, with the light client at `lightTip`. */
 function chainState(lightTip: number | null, positions: Record<string, ReturnType<typeof position> | (() => ReturnType<typeof position>)> = { [TXID]: position() }) {
   const stellar = new FakeStellar();
   stellar.reads.set(`${SPV_ID}.get_best_tip`, () => (tip.height === null ? null : { hash: contractHash(hashAt(tip.height)), height: tip.height, chainwork: 1n }));
-  for (const [txid, p] of Object.entries(positions)) stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)})`, p);
+  for (const [txid, p] of Object.entries(positions)) stellar.reads.set(`${LEND_ID}.get_position(${internalHex(txid)}:${VOUT})`, p);
   const tip = { height: lightTip };
   return { stellar, tip };
 }
@@ -42,23 +43,25 @@ function sources(height: number | Error) {
 /** A write-off sender that records every call and answers with the outcomes given, the last from then on. */
 function fakeChain(...outcomes: (WriteOffOutcome | Error)[]) {
   const calls: string[] = [];
+  const vouts: number[] = [];
   const list: (WriteOffOutcome | Error)[] = outcomes.length > 0 ? outcomes : [{ kind: "sent", transaction: "ab".repeat(32), feeStroops: 150_000 }];
   const chain: WriteOffChain = {
     account: ACCOUNT,
     maxFeeStroops: 10_100_000,
-    async writeOff(txid) {
+    async writeOff(txid, vout) {
       const o = list[Math.min(calls.length, list.length - 1)]!;
       calls.push(txid);
+      vouts.push(vout);
       if (o instanceof Error) throw o;
       return o;
     },
   };
-  return { chain, calls };
+  return { chain, calls, vouts };
 }
 
 function storeWith(...txids: string[]) {
   const store = new StateStore(":memory:");
-  txids.forEach((txid, i) => store.recordDeposit({ txid, eventId: `ev${i}`, ledger: i + 1, closedAtMs: 0 }));
+  txids.forEach((txid, i) => store.recordDeposit({ txid, vout: VOUT, eventId: `ev${i}`, ledger: i + 1, closedAtMs: 0 }));
   return store;
 }
 
@@ -95,7 +98,7 @@ describe("W12 unpaid loans and write-off", () => {
   test("no write-off at the last liquidatable height, one at the first height after", async () => {
     const { stellar, tip } = chainState(W - 1);
     const store = storeWith(TXID);
-    const { chain, calls } = fakeChain();
+    const { chain, calls, vouts } = fakeChain();
     const before = await run(stellar, sources(W - 1), store, chain);
     expect(calls).toEqual([]);
     expect(before.findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "not-liquidated" } }]);
@@ -104,6 +107,7 @@ describe("W12 unpaid loans and write-off", () => {
     tip.height = W;
     const at = await run(stellar, sources(W), store, chain);
     expect(calls).toEqual([TXID]);
+    expect(vouts).toEqual([VOUT]);
     expect(at.inconclusive).toEqual([]);
     expect(at.findings).toHaveLength(1);
     expect(at.findings[0]).toMatchObject({
@@ -128,7 +132,7 @@ describe("W12 unpaid loans and write-off", () => {
     expect((await run(stellar, sources(W + 7), store, chain)).findings).toEqual([]);
     expect(calls).toHaveLength(1);
     // Written off: never read again.
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, new Error("must not be read"));
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("must not be read"));
     expect(await run(stellar, sources(W + 8), store, chain)).toEqual({ findings: [], inconclusive: [] });
   });
 
@@ -167,7 +171,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { stellar } = chainState(W + 10, { [TXID]: position("Closed", 0n) });
     const store = storeWith(TXID);
     await run(stellar, sources(W + 10), store);
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, new Error("must not be read"));
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("must not be read"));
     expect(await run(stellar, sources(W + 10), store)).toEqual({ findings: [], inconclusive: [] });
   });
 
@@ -237,13 +241,13 @@ describe("W12 unpaid loans and write-off", () => {
     expect(inconclusive).toEqual(["1 positions left unread: more than WATCHTOWER_W12_READS_PER_RUN need reading"]);
     // Both timelocks are now known and far from their write-off height: nothing needs reading.
     expect((await run(stellar, sources(W - 2_000), store, undefined, { WATCHTOWER_W12_READS_PER_RUN: "1" })).inconclusive).toEqual([]);
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, new Error("must not be read"));
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("must not be read"));
     expect((await run(stellar, sources(W - 2_000), store)).inconclusive).toEqual([]);
   });
 
   test("a position that cannot be read, or a light client without a tip, makes the run inconclusive", async () => {
     const { stellar, tip } = chainState(W);
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, new Error("rpc down"));
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("rpc down"));
     expect((await run(stellar, sources(W), storeWith(TXID))).inconclusive).toEqual(["positions not read: rpc down"]);
     tip.height = null;
     expect(await run(stellar, sources(W), storeWith(TXID))).toEqual({ findings: [], inconclusive: ["bitcoin-spv has no tip"] });

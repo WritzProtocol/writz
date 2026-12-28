@@ -1,7 +1,7 @@
 use soroban_sdk::contracterror;
 
-// Code ranges: 1 to 36 and 80 and above are general; 37 to 59 are maturity,
-// keeper and escrow; 60 to 79 are the ladder and its co-signature.
+// Code ranges: 1 to 36 are general; 37 to 59 are maturity, keeper and escrow;
+// 60 to 79 are the ladder and its co-signature; 80 and above are other work.
 
 #[contracterror]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,8 +11,7 @@ pub enum WritzLendError {
     /// Contract has not been initialized yet.
     NotInitialized = 2,
     /// Caller is not the account the entry point is restricted to: the
-    /// admin, the keeper, the relayer, the guardian or the position's
-    /// depositor.
+    /// admin, the relayer, the guardian or the position's depositor.
     Unauthorized = 3,
     /// The SPV verification call to the bitcoin-spv contract failed.
     SpvVerificationFailed = 4,
@@ -20,9 +19,9 @@ pub enum WritzLendError {
     OutputNotFound = 5,
     /// The BTC deposit is below the minimum required amount.
     DepositTooSmall = 6,
-    /// A position already exists for this Bitcoin txid.
+    /// A position already exists for this collateral outpoint.
     PositionAlreadyExists = 7,
-    /// No position found for the given Bitcoin txid.
+    /// No position found for the given collateral outpoint.
     PositionNotFound = 8,
     /// The position is not in Active status (closed, liquidated or written
     /// off as defaulted).
@@ -35,7 +34,8 @@ pub enum WritzLendError {
     RepayExceedsDebt = 12,
     /// Withdrawal would reduce pool below the borrowed amount.
     InsufficientSupply = 13,
-    /// The position is healthy and cannot be liquidated yet.
+    /// The loan is not due yet and its health ratio is at or above the
+    /// liquidation threshold, so it cannot be liquidated.
     PositionHealthy = 14,
     /// An integer overflow or underflow was detected.
     Overflow = 15,
@@ -82,9 +82,9 @@ pub enum WritzLendError {
     /// Writz script must be distinct, or the holder of that one key could
     /// complete the cooperative path alone.
     UserKeyIsProtocolKey = 29,
-    /// The borrow would leave fewer than `borrow_timelock_margin_blocks`
-    /// (4,320 by default) between the `bitcoin-spv` tip and the position's
-    /// timelock height.
+    /// The `bitcoin-spv` tip has reached the position's `maturity_height`
+    /// (4,320 blocks before its timelock height by default), so not enough
+    /// time is left before the timelock to borrow.
     TimelockTooSoon = 30,
     /// The current Bitcoin height is not known well enough to measure a
     /// timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and
@@ -123,7 +123,8 @@ pub enum WritzLendError {
     SettlementDeadlineNotReached = 43,
     /// The selected rung is co-signed, so the escrow can no longer be refunded.
     RungCosigned = 44,
-    /// The keeper's Bitcoin output script is not P2WPKH, P2WSH or P2TR.
+    /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
+    /// scriptPubKey.
     InvalidKeeperScript = 45,
     /// The position has no stored ladder.
     LadderMissing = 60,

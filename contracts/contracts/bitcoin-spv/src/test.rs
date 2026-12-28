@@ -1804,6 +1804,7 @@ fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLend
             d.usdc.clone(),
             Address::generate(env),
             Address::generate(env),
+            Bytes::from_slice(env, &[&[0x00, 0x14][..], &[0x22; 20]].concat()),
             Address::generate(env),
             d.protocol.clone(),
             1u32,
@@ -1816,7 +1817,7 @@ fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLend
 
 /// Runs `deposit` on `pool` for the proven output, signed for that pool.
 /// Returns the error code the call failed with, if it failed.
-fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendContractClient<'_>) -> Result<BytesN<32>, u32> {
+fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendContractClient<'_>) -> Result<spv_types::Outpoint, u32> {
     let sig = key_sig(env, &d.key, &pool.address, &d.depositor, &d.raw_tx);
     match pool.try_deposit(
         &d.depositor,
@@ -1829,7 +1830,7 @@ fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendCo
         &d.user,
         &sig,
     ) {
-        Ok(Ok(txid)) => Ok(txid),
+        Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err as u32),
         Err(Err(soroban_sdk::InvokeError::Contract(code))) => Err(code),
         other => panic!("unexpected deposit result: {:?}", other.is_ok()),
@@ -1843,10 +1844,11 @@ fn the_same_outpoint_from_two_writz_lend_pools_is_refused_the_second_time() {
     let first = deploy_pool(&env, &d);
     let second = deploy_pool(&env, &d);
 
-    let txid = deposit_into(&env, &d, &first).unwrap();
-    assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    let outpoint = deposit_into(&env, &d, &first).unwrap();
+    assert_eq!(outpoint.vout, 0);
+    assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &outpoint.vout));
     assert_eq!(deposit_into(&env, &d, &second), Err(SPVError::OutpointAlreadyConsumed as u32));
-    assert!(second.get_position(&txid).is_none());
+    assert!(second.get_position(&outpoint).is_none());
 }
 
 #[test]
@@ -1854,11 +1856,11 @@ fn a_pool_deployed_after_the_first_deposit_is_refused_with_no_setup_call() {
     let env = Env::default();
     let d = proven_deposit(&env);
     let first = deploy_pool(&env, &d);
-    let txid = deposit_into(&env, &d, &first).unwrap();
+    let outpoint = deposit_into(&env, &d, &first).unwrap();
 
     let later = deploy_pool(&env, &d);
     assert_eq!(deposit_into(&env, &d, &later), Err(SPVError::OutpointAlreadyConsumed as u32));
-    assert!(later.get_position(&txid).is_none());
+    assert!(later.get_position(&outpoint).is_none());
 }
 
 /// Prints the resources of one real `writz-lend` deposit on a real light

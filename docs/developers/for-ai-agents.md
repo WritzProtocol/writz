@@ -94,13 +94,16 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 ```rust
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
-    //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64,
-    //   unabsorbed_loss: i128, recovery_index: i128 }  // both: contracts built from this repo; deployed testnet instances predate them
+    //   borrow_index: i128, index_ledger: u32, unabsorbed_loss: i128, recovery_index: i128 }
+    // The last two: contracts built from this repo; deployed testnet instances predate them
+    // and return last_keeper_heartbeat: u64 instead
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
-fn get_position(txid: BytesN<32>) -> Option<Position>;   // txid of the BTC deposit, internal order
-fn get_health_ratio_bp(txid: BytesN<32>) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
+// Outpoint { txid: BytesN<32>, vout: u32 }: the BTC deposit txid in internal order and the index of
+// its collateral output. The deployed testnet instance predates it and takes the txid alone.
+fn get_position(outpoint: Outpoint) -> Option<Position>;
+fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
 ```
 
 ```rust
@@ -109,7 +112,7 @@ fn supply_usdc(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
 fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
 // Anyone, no signature: writes off a loan still owing USDC once the tip reaches its timelock
 // height minus 287. Reserve first, then every lender's balance through supply_index.
-fn write_off(txid: BytesN<32>) -> Result<(), WritzLendError>;
+fn write_off(outpoint: Outpoint) -> Result<(), WritzLendError>;
 // The payer signs: brings USDC into an impaired pool, unabsorbed loss first, then every lender
 // back to its value before the loss. All or nothing: amount below get_recovery_need() fails with
 // #88 CoverBelowNeed. Pulls amount, refunds amount - used in the same call, returns used.

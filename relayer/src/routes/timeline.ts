@@ -76,7 +76,7 @@ export interface TimelineEvent {
 export interface Timeline {
   /** Display byte order, as requested. */
   btcTxid: string;
-  /** writz-lend's key for the position: the txid in internal byte order. */
+  /** The txid of the position's collateral, in internal byte order. */
   positionId: string;
   /** The depositor's Stellar address; null only if neither the position nor a borrow names it. */
   owner: string | null;
@@ -105,7 +105,8 @@ export interface MintRecord {
 export interface TimelineRouterDeps {
   /** Every indexed writz-lend event of the position (internal byte order), in ledger order. */
   history: (positionId: string) => Promise<PositionEventRecord[]>;
-  position: (positionId: string) => Promise<PositionSummary | undefined>;
+  /** The position at `vout` when an event gave it; otherwise the one the reader finds for the txid. */
+  position: (positionId: string, vout?: number) => Promise<PositionSummary | undefined>;
   /** Esplora's view of the deposit; null when the indexer has never seen it. */
   bitcoinTx: (txid: string) => Promise<TxWithOutputs | null>;
   outspends: (txid: string) => Promise<Outspend[]>;
@@ -220,7 +221,7 @@ function defaultDeps(): TimelineRouterDeps {
 
   return {
     history: (positionId) => positionEventIndex().history(positionId),
-    position: (positionId) => readPosition(lendRpcServer(), contractId, positionId),
+    position: (positionId, vout) => readPosition(lendRpcServer(), contractId, positionId, vout),
     bitcoinTx: async (txid) => {
       try {
         return await esplora.getTxWithOutputs(txid);
@@ -285,11 +286,15 @@ const blockTimeMs = (status: { confirmed: boolean; block_time: number | null } |
  */
 async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promise<Timeline> {
   const positionId = toInternalTxid(btcTxid);
-  const [history, position] = await Promise.all([deps.history(positionId), deps.position(positionId)]).catch(
-    (err: unknown) => {
+  const [history, position] = await deps
+    .history(positionId)
+    .then(async (events) => {
+      const vout = events.find((e) => e.vout !== undefined)?.vout;
+      return [events, await deps.position(positionId, vout)] as const;
+    })
+    .catch((err: unknown) => {
       throw new StellarUnavailableError(err);
-    },
-  );
+    });
   if (history.length === 0 && !position) throw new PositionNotFoundError();
 
   const gaps: string[] = [];
@@ -302,21 +307,23 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     gaps.push("stellar: this position is older than the Stellar RPC event window; its earlier steps are not shown");
   }
 
+  // Another output of the same transaction can be a position of its own.
+  const ownHistory = history.filter((e) => e.vout === undefined || position?.vout === undefined || e.vout === position.vout);
   // The rung of the latest liquidation. The contract keeps txids in internal
   // byte order, and reversing the bytes is its own inverse.
-  const rungTxid = history.filter((e) => e.rungTxid).at(-1)?.rungTxid;
+  const rungTxid = ownHistory.filter((e) => e.rungTxid).at(-1)?.rungTxid;
   const selectedRung = rungTxid && toInternalTxid(rungTxid);
   // Without its events, a spend of a liquidated position could be either one.
   const rungUnknown =
     (position?.status === "Liquidating" || position?.status === "Liquidated") &&
-    !history.some((e) => e.kind === "liquidate" || e.kind === "liquidation_opened" || e.rungTxid);
+    !ownHistory.some((e) => e.kind === "liquidate" || e.kind === "liquidation_opened" || e.rungTxid);
 
   // Bitcoin: the lock, then the transaction that spent the locked output.
   try {
     const tx = await deps.bitcoinTx(btcTxid);
     events.push({ kind: "btc_lock", chain: "bitcoin", hash: btcTxid, at: blockTimeMs(tx?.status) });
-    const vout = tx && position ? tx.vout.findIndex((o) => o.scriptpubkey === position.p2wshScriptPubkey) : -1;
-    if (tx && vout >= 0) {
+    const vout = position?.vout;
+    if (tx && position && vout !== undefined && tx.vout[vout]?.scriptpubkey === position.p2wshScriptPubkey) {
       const spend = (await deps.outspends(btcTxid))[vout];
       if (spend?.spent && spend.txid && rungUnknown) {
         gaps.push(`bitcoin: ${spend.txid} spent the deposit, but the liquidation's events are no longer available to tell whether it is the liquidation transaction`);
@@ -325,7 +332,7 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
         events.push({ kind, chain: "bitcoin", hash: spend.txid, at: blockTimeMs(spend.status) });
       }
     } else if (tx && position) {
-      gaps.push("bitcoin: no output of this transaction carries the position's script, so its release cannot be looked up");
+      gaps.push("bitcoin: the position's output of this transaction does not carry its script, so its release cannot be looked up");
     }
   } catch (err) {
     // writz-lend holds the position, so the lock exists; only its time and

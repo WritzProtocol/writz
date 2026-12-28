@@ -28,6 +28,8 @@ function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Ac
     timelock_height: TIMELOCK,
     depositor: RELAYER,
     status: [status],
+    collateral_vout: VOUT,
+    maturity_height: TIMELOCK - 4_320,
   };
 }
 
@@ -36,7 +38,7 @@ function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | "Default
   const stellar = new FakeStellar();
   let read = 0;
   const list = statuses.length > 0 ? statuses : ["Active" as const];
-  stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)})`, () => {
+  stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, () => {
     const s = list[Math.min(read++, list.length - 1)]!;
     return s === null ? null : position(s);
   });
@@ -54,7 +56,7 @@ function source(label: string, answer: Outspend | Error, tip = TIMELOCK + 10) {
 /** A store with one clean deposit, paid to the position in output 1 of a block at DEPOSIT_HEIGHT. */
 function storeWithDeposit() {
   const store = new StateStore(":memory:");
-  store.recordDeposit({ txid: TXID, eventId: "ev", ledger: 1, closedAtMs: 0 });
+  store.recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev", ledger: 1, closedAtMs: 0 });
   store.updateDeposit({ ...store.deposit(TXID)!, verdict: "clean" });
   store.setDepositBlock({ txid: TXID, blockHash: hashAt(DEPOSIT_HEIGHT), height: DEPOSIT_HEIGHT, vouts: [VOUT] });
   return store;
@@ -197,11 +199,11 @@ describe("W11 collateral spent while its loan is open", () => {
   test("checks at most the per-run budget, least recently checked first", async () => {
     const store = storeWithDeposit();
     const other = "c1".repeat(32);
-    store.recordDeposit({ txid: other, eventId: "ev2", ledger: 2, closedAtMs: 0 });
+    store.recordDeposit({ txid: other, vout: VOUT, eventId: "ev2", ledger: 2, closedAtMs: 0 });
     store.updateDeposit({ ...store.deposit(other)!, verdict: "clean" });
     store.setDepositBlock({ txid: other, blockHash: hashAt(DEPOSIT_HEIGHT), height: DEPOSIT_HEIGHT, vouts: [0] });
     const stellar = stellarWith();
-    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(other)})`, position());
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(other)}:${VOUT})`, position());
     const sources = [source("a", unspent), source("b", unspent), source("c", unspent)].map((s) => (s.outspends.set(`${other}:0`, unspent), s));
     await run(stellar, sources, store, 1);
     expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([other, TXID]);

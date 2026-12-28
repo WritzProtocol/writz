@@ -35,7 +35,8 @@ bun run lint     # eslint
 
 Borrowing runs on the `writz-lend` contract: deposit, borrow, repay and
 release are plain contract calls, with no proving in the browser. Positions are
-public on chain and keyed by their Bitcoin deposit txid; the app finds a
+public on chain and keyed by their collateral outpoint (the Bitcoin deposit
+txid and output index); the app finds a
 wallet's loans from its own `deposit` calls in Horizon's history (see
 `src/lib/position/README.md`). A full repay closes the position, and the
 relayer's repay watcher publishes the co-signed release PSBT on chain

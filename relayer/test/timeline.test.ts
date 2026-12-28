@@ -23,6 +23,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const record = (kind: PositionEventRecord['kind'], hash: string, offsetS: number, extra: Partial<PositionEventRecord> = {}): PositionEventRecord => ({
   kind,
   txid: POSITION_ID,
+  vout: 1,
   stellarTxHash: hash,
   ledger: 1_000 + offsetS,
   ledgerClosedAt: iso(T0 + offsetS * 1000),
@@ -45,7 +46,7 @@ const OPS = [ownerOp('borrow', h('2'), 10), ownerOp('swap', h('3'), 20), ownerOp
 function deps(overrides: Partial<TimelineRouterDeps> = {}): Partial<TimelineRouterDeps> {
   return {
     history: jest.fn().mockResolvedValue(HISTORY),
-    position: jest.fn().mockResolvedValue({ depositor: OWNER, status: 'Closed', p2wshScriptPubkey: SCRIPT }),
+    position: jest.fn().mockResolvedValue({ depositor: OWNER, status: 'Closed', p2wshScriptPubkey: SCRIPT, vout: 1 }),
     bitcoinTx: jest.fn().mockResolvedValue({
       txid: TXID,
       status: { confirmed: true, block_height: 10, block_hash: 'b', block_time: (T0 - 60_000) / 1000 },
@@ -113,7 +114,7 @@ describe('GET /timeline/:btcTxid - the full cycle', () => {
     const res = await get(
       deps({
         history: jest.fn().mockResolvedValue([record('deposit', h('1'), 0)]),
-        position: jest.fn().mockResolvedValue({ depositor: OWNER, status: 'Active', p2wshScriptPubkey: SCRIPT }),
+        position: jest.fn().mockResolvedValue({ depositor: OWNER, status: 'Active', p2wshScriptPubkey: SCRIPT, vout: 1 }),
         outspends: jest.fn().mockResolvedValue([{ spent: false }, { spent: false }]),
       }),
     );
@@ -142,7 +143,7 @@ describe('GET /timeline/:btcTxid - the full cycle', () => {
   const inLiquidation = (status: string, history: PositionEventRecord[], spender: string) =>
     deps({
       history: jest.fn().mockResolvedValue(history),
-      position: jest.fn().mockResolvedValue({ depositor: OWNER, status, p2wshScriptPubkey: SCRIPT }),
+      position: jest.fn().mockResolvedValue({ depositor: OWNER, status, p2wshScriptPubkey: SCRIPT, vout: 1 }),
       outspends: spentBy(spender),
       ownerOperations: jest.fn().mockResolvedValue({ operations: [], truncated: false }),
     });
@@ -160,6 +161,18 @@ describe('GET /timeline/:btcTxid - the full cycle', () => {
     const res = await get(inLiquidation('Liquidating', LIQUIDATION.slice(0, 4), RELEASE));
     expect(res.body.events.at(-1)).toMatchObject({ kind: 'released', hash: RELEASE });
     expect(kinds(res)).not.toContain('liquidation_tx');
+  });
+
+  test('the rung of another output of the same transaction is not this position\'s', async () => {
+    const other = record('liquidation_opened', h('9'), 90, { vout: 0, rung: 1, rungTxid: 'bb'.repeat(32) });
+    const res = await get(inLiquidation('Liquidated', [...LIQUIDATION, other], RUNG));
+    expect(res.body.events).toContainEqual(expect.objectContaining({ kind: 'liquidation_tx', hash: RUNG }));
+    expect(kinds(res)).not.toContain('released');
+
+    // Only the other output's events are left: this position's rung is unknown.
+    const expired = await get(inLiquidation('Liquidated', [record('borrow', h('2'), 10), other], RUNG));
+    expect(kinds(expired)).not.toContain('released');
+    expect(expired.body.gaps.some((g: string) => g.includes(RUNG))).toBe(true);
   });
 
   test('a refunded liquidation, then a repayment and its release', async () => {
@@ -207,8 +220,42 @@ describe('GET /timeline/:btcTxid - partial answers', () => {
     expect(res.body.events.some((e: { kind: string }) => e.kind === 'received')).toBe(false);
   });
 
+  test('the position is read at the output its events name', async () => {
+    const d = deps();
+    await get(d);
+    expect(d.position).toHaveBeenCalledWith(POSITION_ID, 1);
+  });
+
+  test('the release is looked up at the output of the position, not at another one paying the same script', async () => {
+    const res = await get(
+      deps({
+        bitcoinTx: jest.fn().mockResolvedValue({
+          txid: TXID,
+          status: { confirmed: true, block_height: 10, block_hash: 'b', block_time: (T0 - 60_000) / 1000 },
+          vout: [{ scriptpubkey: SCRIPT, value: 10_000 }, { scriptpubkey: SCRIPT, value: 10_000 }],
+        }),
+        outspends: jest.fn().mockResolvedValue([
+          { spent: true, txid: 'dd'.repeat(32), vin: 0, status: { confirmed: true, block_height: 11, block_hash: 'c', block_time: (T0 + 100_000) / 1000 } },
+          { spent: true, txid: RELEASE, vin: 0, status: { confirmed: true, block_height: 11, block_hash: 'c', block_time: (T0 + 200_000) / 1000 } },
+        ]),
+      }),
+    );
+    expect(res.body.events.filter((e: { kind: string }) => e.kind === 'released').map((e: { hash: string }) => e.hash)).toEqual([RELEASE]);
+  });
+
+  test('an output that does not carry the script of the position leaves the release unchecked', async () => {
+    const res = await get(
+      deps({ position: jest.fn().mockResolvedValue({ depositor: OWNER, status: 'Closed', p2wshScriptPubkey: SCRIPT, vout: 0 }) }),
+    );
+    expect(res.body.complete).toBe(false);
+    expect(res.body.gaps).toContain("bitcoin: the position's output of this transaction does not carry its script, so its release cannot be looked up");
+    expect(res.body.events.some((e: { kind: string }) => e.kind === 'released')).toBe(false);
+  });
+
   test('a position older than the event window says so', async () => {
-    const res = await get(deps({ history: jest.fn().mockResolvedValue([]) }));
+    const d = deps({ history: jest.fn().mockResolvedValue([]) });
+    const res = await get(d);
+    expect(d.position).toHaveBeenCalledWith(POSITION_ID, undefined);
     expect(res.status).toBe(200);
     expect(res.body.complete).toBe(false);
     expect(res.body.gaps[0]).toMatch(/event window/);

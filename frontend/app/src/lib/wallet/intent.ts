@@ -11,8 +11,8 @@ import { fmtUsdc } from "@/lib/usdc/amount";
 export type SigningIntent =
   | { kind: "trustline"; asset: ClassicAsset }
   | { kind: "writz-lend.deposit"; btcTxid: string }
-  | { kind: "writz-lend.borrow"; txid: string; amount: bigint }
-  | { kind: "writz-lend.repay"; txid: string; amount: bigint }
+  | { kind: "writz-lend.borrow"; txid: string; vout: number; amount: bigint }
+  | { kind: "writz-lend.repay"; txid: string; vout: number; amount: bigint }
   | { kind: "writz-lend.supply"; amount: bigint }
   | { kind: "writz-lend.withdraw"; amount: bigint }
   | { kind: "swap.exact-in"; amountIn: bigint; minOut: bigint; path: string[] }

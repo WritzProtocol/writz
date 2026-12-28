@@ -1,0 +1,4 @@
+[
+  { "rule": "first rule", "crate": "demo-crate", "test": "test::first" },
+  { "rule": "second rule", "crate": "demo-crate", "test": "test::second" }
+]

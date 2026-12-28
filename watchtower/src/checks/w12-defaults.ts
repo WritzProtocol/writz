@@ -40,6 +40,7 @@ export interface DefaultCheckDeps {
 
 interface Due {
   txid: string;
+  vout: number;
   position: LendPosition;
   writeOffAt: number;
 }
@@ -48,11 +49,12 @@ interface Due {
  * W12: unpaid loans before their write-off height, and the write-off of
  * those in default.
  *
- * writz-lend has no maturity on chain yet. The time that matters is the
- * write-off height W = H - 287 of a position with timelock height H: up to
- * the block before it a keeper can still liquidate, from it the debt can no
- * longer be collected and anyone may call `write_off`. Measured on the
- * light client's tip (`get_best_tip`), which is what the contract measures:
+ * writz-lend lets its keeper liquidate an unpaid loan from its maturity,
+ * whatever its health. The time that matters here is the write-off height
+ * W = H - 287 of a position with timelock height H: up to the block before
+ * it the keeper can still liquidate, from it the debt can no longer be
+ * collected and anyone may call `write_off`. Measured on the light client's
+ * tip (`get_best_tip`), which is what the contract measures:
  *
  * - An `Active` position with debt, `unpaidBlocks` or fewer before W, is a
  *   `page`; `noLiquidationBlocks` or fewer before W, `critical`.
@@ -113,10 +115,10 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
       const findings: Finding[] = [];
       const due: Due[] = [];
       const reasons = new Set<string>();
-      for (const { txid } of reads) {
+      for (const { txid, vout } of reads) {
         let position: LendPosition | null;
         try {
-          position = await readPosition(ctx.stellar, ctx.contracts.writzLend, txid);
+          position = await readPosition(ctx.stellar, ctx.contracts.writzLend, txid, vout);
         } catch (err) {
           reasons.add(errorMessage(err));
           continue;
@@ -129,7 +131,7 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
         const writeOffAt = writeOffHeight(position.timelockHeight);
         const left = writeOffAt - lightTip;
         if (left <= 0) {
-          due.push({ txid, position, writeOffAt });
+          due.push({ txid, vout, position, writeOffAt });
         } else if (left <= config.unpaidBlocks) {
           const notLiquidated = left <= config.noLiquidationBlocks;
           findings.push({
@@ -172,7 +174,7 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
   let attempts = 0;
   let capped = false;
   // Oldest default first: the closest to the borrower's own exit.
-  for (const { txid, position, writeOffAt } of [...due].sort((a, b) => a.writeOffAt - b.writeOffAt)) {
+  for (const { txid, vout, position, writeOffAt } of [...due].sort((a, b) => a.writeOffAt - b.writeOffAt)) {
     const values = { txid, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt };
     const what = `Position ${txid} is in default with debt ${usdc(position.usdcDebt)} (write-off from height ${writeOffAt}, timelock ${position.timelockHeight})`;
     const report = (state: string, detail: string): void =>
@@ -215,7 +217,7 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
     }
     attempts += 1;
     try {
-      const outcome = await deps.writeOff.writeOff(txid);
+      const outcome = await deps.writeOff.writeOff(txid, vout);
       if (outcome.kind === "sent") {
         store.addWriteOffFee(now, outcome.feeStroops);
         store.recordWriteOff({ txid, transaction: outcome.transaction, sentAt: now });

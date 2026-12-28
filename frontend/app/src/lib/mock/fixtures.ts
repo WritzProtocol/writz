@@ -86,12 +86,14 @@ export function chainPosition(n: number, over: Partial<ChainPosition> = {}): Cha
   const debt = over.debtStroops ?? 0n;
   return {
     txid: btcTxid(n),
+    vout: 0,
     status: "active",
     depositor: STELLAR_ADDRESS,
     collateralSats: COLLATERAL_SATS,
     debtStroops: debt,
     storedDebtStroops: debt,
     timelockHeight: TIMELOCK,
+    maturityHeight: (over.timelockHeight ?? TIMELOCK) - 4_320,
     userPubkey: BTC_PUBKEY,
     scriptPubKey: "0020" + "11".repeat(32),
     ledger: 1_000,
