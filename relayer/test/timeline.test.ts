@@ -168,6 +168,7 @@ describe('GET /timeline/:btcTxid - the full cycle', () => {
     const res = await get(inLiquidation('Liquidated', [...LIQUIDATION, other], RUNG));
     expect(res.body.events).toContainEqual(expect.objectContaining({ kind: 'liquidation_tx', hash: RUNG }));
     expect(kinds(res)).not.toContain('released');
+    expect(res.body.events.some((e: { hash: string }) => e.hash === h('9'))).toBe(false);
 
     // Only the other output's events are left: this position's rung is unknown.
     const expired = await get(inLiquidation('Liquidated', [record('borrow', h('2'), 10), other], RUNG));

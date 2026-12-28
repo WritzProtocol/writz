@@ -286,7 +286,7 @@ const blockTimeMs = (status: { confirmed: boolean; block_time: number | null } |
  */
 async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promise<Timeline> {
   const positionId = toInternalTxid(btcTxid);
-  const [history, position] = await deps
+  const [txHistory, position] = await deps
     .history(positionId)
     .then(async (events) => {
       const vout = events.find((e) => e.vout !== undefined)?.vout;
@@ -295,7 +295,9 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     .catch((err: unknown) => {
       throw new StellarUnavailableError(err);
     });
-  if (history.length === 0 && !position) throw new PositionNotFoundError();
+  if (txHistory.length === 0 && !position) throw new PositionNotFoundError();
+  // Another output of the same transaction can be a position of its own.
+  const history = txHistory.filter((e) => e.vout === undefined || position?.vout === undefined || e.vout === position.vout);
 
   const gaps: string[] = [];
   const events: Omit<TimelineEvent, "url">[] = [];
@@ -307,16 +309,14 @@ async function computeTimeline(deps: TimelineRouterDeps, btcTxid: string): Promi
     gaps.push("stellar: this position is older than the Stellar RPC event window; its earlier steps are not shown");
   }
 
-  // Another output of the same transaction can be a position of its own.
-  const ownHistory = history.filter((e) => e.vout === undefined || position?.vout === undefined || e.vout === position.vout);
   // The rung of the latest liquidation. The contract keeps txids in internal
   // byte order, and reversing the bytes is its own inverse.
-  const rungTxid = ownHistory.filter((e) => e.rungTxid).at(-1)?.rungTxid;
+  const rungTxid = history.filter((e) => e.rungTxid).at(-1)?.rungTxid;
   const selectedRung = rungTxid && toInternalTxid(rungTxid);
   // Without its events, a spend of a liquidated position could be either one.
   const rungUnknown =
     (position?.status === "Liquidating" || position?.status === "Liquidated") &&
-    !ownHistory.some((e) => e.kind === "liquidate" || e.kind === "liquidation_opened" || e.rungTxid);
+    !history.some((e) => e.kind === "liquidate" || e.kind === "liquidation_opened" || e.rungTxid);
 
   // Bitcoin: the lock, then the transaction that spent the locked output.
   try {
