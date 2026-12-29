@@ -417,8 +417,6 @@ jobs:
       # bitcoincore.org release (amd64 and arm64) and is the same file. The
       # relay fee is the 1 sat/vbyte the rung fee must cover, ten times the
       # default of this release.
-      # `timeout` and not `timeout-minutes`: a job stopped by the latter counts
-      # as cancelled, which the CI summary does not treat as a failure.
       - name: Start a Bitcoin Core regtest node
         run: |
           password="$(openssl rand -hex 16)"
@@ -593,6 +591,8 @@ jobs:
         if: failure()
         run: docker logs stellar-local | tail -100
 
+  # The aggregate check `main` requires. `always()` and not `!cancelled()`: a
+  # skipped check counts as passed, so on a cancelled run it has to run and fail.
   ci-summary:
     name: CI summary
     if: always()
@@ -614,13 +614,17 @@ jobs:
       - watchtower
       - watchtower-docker-build
     runs-on: ubuntu-latest
-    permissions: {}
+    # Bounded because a job with `always()` is not stopped with the run.
+    timeout-minutes: 5
     steps:
-      - name: Fail if any non-skipped job failed
-        if: contains(needs.*.result, 'failure')
-        run: |
-          echo "One or more CI jobs failed."
-          exit 1
-      - name: All good
-        if: "!contains(needs.*.result, 'failure')"
-        run: echo "No required job failed."
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-ci-results.mjs
+          sparse-checkout-cone-mode: false
+      - name: Self-test the result check
+        run: node scripts/check-ci-results.mjs --self-test
+      - name: Every needed job succeeded or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/check-ci-results.mjs
