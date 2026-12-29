@@ -630,7 +630,7 @@ Every admin setter emits its `_set` event with the new value. The testnet instan
 | 22 | `InvalidTimelock` | `timelock_height` is not within the allowed window above the deposit block: too soon (an instant exit for a fresh position) or too far. |
 | 23 | `InvalidProtocolPubkey` | The configured protocol public key is not a compressed secp256k1 public key encoding. |
 | 24 | `ExposureCapExceeded` | The borrow would take the pool past its total exposure cap (see `Config::max_total_borrowed`). |
-| 25 | `InvalidKeyProof` | `key_sig` is not a Bitcoin signed message by `user_pubkey` over this contract, the depositor and the deposit txid (GHSA-862g-739q-x6h8). |
+| 25 | `InvalidKeyProof` | `key_sig` is not a Bitcoin signed message by `user_pubkey` over this contract, the depositor and the deposit txid (GHSA-862g-739q-x6h8), or it is malformed, which includes an s above half the curve order. A signature that no key could have made can still abort the call instead (`spv_types::key_proof::signed_by`). |
 | 26 | `ZeroShareAmount` | The amount is too small to mint or burn a single scaled unit at the current supply index, or is not positive. |
 | 27 | `InvalidDepositParams` | A constructor `min_confirmations` is 0 or above `MAX_MIN_CONFIRMATIONS`, or `min_deposit_satoshis` is below `MIN_DEPOSIT_FLOOR_SATS`. |
 | 28 | `InvalidEntryTtl` | A constructor or `set_entry_ttl` `entry_ttl_ledgers` is outside `MIN_ENTRY_TTL_LEDGERS..=MAX_ENTRY_TTL_LEDGERS`. |
