@@ -32,7 +32,7 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install
 ```
 
-All 1030 tests should pass on a clean checkout.
+All 1063 tests should pass on a clean checkout.
 
 ---
 

@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 use soroban_sdk::Event as _;
-use std::{format, string::String};
+use std::{format, println, string::String};
 
 use super::*;
 use crate::{
@@ -735,4 +735,46 @@ fn the_ladder_stays_after_the_position_closes() {
     s.client.repay(&s.depositor, &outpoint, &0_i128);
     assert!(ladder.is_some());
     assert_eq!(s.client.get_ladder(&outpoint), ladder);
+}
+
+// ── Resources ────────────────────────────────────────────────────────────────
+
+/// Half of each per-transaction network limit (`stellar network settings`,
+/// the same on testnet and mainnet). Every call of the liquidation path stays
+/// under these, so there is room for what each network upgrade reprices.
+const MAX_INSTRUCTIONS: i64 = 200_000_000;
+const MAX_FOOTPRINT: u32 = 200;
+const MAX_WRITE_BYTES: u32 = 66_048;
+const MAX_EVENT_BYTES: u32 = 8_192;
+
+/// Prints the resources of the last call and requires each to be under its
+/// ceiling. The contracts run natively here, so the figures cover host
+/// functions and storage, not Wasm execution: `scripts/deploy/e2e_local.mjs`
+/// measures the deposit with the Wasm build.
+pub(super) fn assert_call_resources(env: &Env, name: &str) {
+    let r = env.cost_estimate().resources();
+    let footprint = r.disk_read_entries + r.memory_read_entries + r.write_entries;
+    println!(
+        "{name:<34} cpu {:>10}  mem {:>9}  writes {:>2}  footprint {footprint:>3}  write bytes {:>5}  event bytes {:>5}",
+        r.instructions, r.mem_bytes, r.write_entries, r.write_bytes, r.contract_events_size_bytes
+    );
+    assert!(r.instructions <= MAX_INSTRUCTIONS, "{name}: instructions");
+    assert!(footprint <= MAX_FOOTPRINT, "{name}: footprint");
+    assert!(r.write_bytes <= MAX_WRITE_BYTES, "{name}: write bytes");
+    assert!(r.contract_events_size_bytes <= MAX_EVENT_BYTES, "{name}: event bytes");
+}
+
+/// Prints the figures with
+/// `cargo test -p writz-lend deposit_with_ladder_resources -- --nocapture`.
+#[test]
+fn deposit_with_ladder_resources() {
+    let case = Case::main();
+    let s = &case.s;
+    s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
+    let outpoint = case.deposit().unwrap();
+    assert_call_resources(&s.env, "deposit with a 10-rung ladder");
+    s.client.borrow(&s.depositor, &outpoint, &100_000_000_i128);
+    assert_call_resources(&s.env, "borrow");
+    s.client.get_ladder(&outpoint).unwrap();
+    assert_call_resources(&s.env, "get_ladder");
 }

@@ -15,6 +15,9 @@
  *   - a deposit without its pre-signed liquidation transactions, or with one
  *     signature in the place of another
  *
+ * The deposit's instructions, bytes, transaction size and resource fee are
+ * printed from the simulation, which meters the Wasm build.
+ *
  * Unit tests run with mocked auth; this runs with real auth, including the
  * lending contract calling bitcoin-spv's outpoint registry on its own
  * behalf, with no registration step. Borrow and repay read the oracle, so they are covered by
@@ -136,6 +139,26 @@ async function invokeTx(source, contractId, method, args) {
   const prepared = SorobanRpc.assembleTransaction(tx, sim).build();
   prepared.sign(source);
   return sendAndWait(prepared);
+}
+
+/** Prints what the simulation says a call costs, and the size of its signed transaction. */
+async function printResources(source, contractId, method, args) {
+  const tx = await build(source, contractId, method, args);
+  const sim = await server.simulateTransaction(tx);
+  if (SorobanRpc.Api.isSimulationError(sim)) throw new Error(`${method} simulation failed: ${sim.error}`);
+  const resources = sim.transactionData.build().resources();
+  const footprint = resources.footprint();
+  const signed = SorobanRpc.assembleTransaction(tx, sim).build();
+  signed.sign(source);
+  const figures = {
+    instructions: resources.instructions(),
+    'disk read bytes': resources.diskReadBytes(),
+    'write bytes': resources.writeBytes(),
+    'footprint entries': footprint.readOnly().length + footprint.readWrite().length,
+    'transaction bytes': signed.toEnvelope().toXDR().length,
+    'resource fee (stroops)': Number(sim.minResourceFee),
+  };
+  for (const [name, value] of Object.entries(figures)) console.log(`    ${name.padEnd(24)}${value.toLocaleString('en-US')}`);
 }
 
 /** Asserts a call is rejected with the given contract error number. */
@@ -399,6 +422,8 @@ async function main() {
     'a deposit without its pre-signed liquidation transactions');
   await expectError(borrower, lendId, 'deposit', depositArgs(lendId, { ladder: [depositLadder[1], ...depositLadder.slice(1)] }), ERR.LadderSignatureInvalid,
     'a liquidation transaction with the signature of another');
+  console.log(`  cost of the deposit (writz-lend is ${WASM('writz_lend').length.toLocaleString('en-US')} bytes, bitcoin-spv ${WASM('bitcoin_spv').length.toLocaleString('en-US')}):`);
+  await printResources(borrower, lendId, 'deposit', depositArgs(lendId));
   await invoke(borrower, lendId, 'deposit', depositArgs(lendId));
   ok('deposit to the depositor\'s own Writz script accepted');
   const writzNamespace = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Writz')]);
