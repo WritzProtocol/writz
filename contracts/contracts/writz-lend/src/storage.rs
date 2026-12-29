@@ -1,7 +1,7 @@
 use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Val};
 use spv_types::Outpoint;
 
-use crate::types::{Config, Position, ProtocolState};
+use crate::types::{Config, Ladder, Position, ProtocolState};
 
 /// Storage keys - each variant but `Guardian` maps to an isolated persistent
 /// storage entry; `Guardian` is the one entry in instance storage.
@@ -17,6 +17,9 @@ pub enum DataKey {
     Protocol,
     /// Per-deposit position, keyed by the collateral outpoint.
     Position(Outpoint),
+    /// The position's pre-signed liquidation transactions, keyed by the
+    /// collateral outpoint. Written with the position and extended with it.
+    Ladder(Outpoint),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
@@ -199,6 +202,7 @@ pub fn get_position(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Position
     let result: Option<Position> = env.storage().persistent().get(&key);
     if result.is_some() {
         touch(env, &key, ttl);
+        extend_ladder(env, outpoint, ttl, touch);
     }
     result
 }
@@ -209,7 +213,8 @@ pub fn set_position(env: &Env, outpoint: &Outpoint, pos: &Position, ttl: u32) {
     touch(env, &key, ttl);
 }
 
-/// Extend the TTL of a position entry to the full configured window.
+/// Extend the TTL of a position entry, and of its ladder, to the full
+/// configured window.
 ///
 /// Permissionless: any keeper or the borrower themselves can call this.
 /// Returns false if no position exists for the given outpoint.
@@ -219,7 +224,41 @@ pub fn refresh_position_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
         return false;
     }
     refresh(env, &key, ttl);
+    extend_ladder(env, outpoint, ttl, refresh);
     true
+}
+
+// ── Ladder ────────────────────────────────────────────────────────────────────
+//
+// A ladder is created in the same call as its position and extended whenever
+// the position is, by the same rule, so no call of this contract lets one
+// expire before the other. If someone extends or restores only one of them
+// with a Stellar operation, nothing is lost: a call that needs an archived
+// entry restores it first, and never reads it as absent.
+
+/// Applies `extend` to the ladder of a position, if it has one. `set_position`
+/// does not need it: each caller reads the position first, or is `deposit`,
+/// which writes the ladder next.
+fn extend_ladder(env: &Env, outpoint: &Outpoint, ttl: u32, extend: fn(&Env, &DataKey, u32)) {
+    let key = DataKey::Ladder(outpoint.clone());
+    if env.storage().persistent().has(&key) {
+        extend(env, &key, ttl);
+    }
+}
+
+/// The ladder of a position. Reading the position is what extends it.
+pub fn get_ladder(env: &Env, outpoint: &Outpoint) -> Option<Ladder> {
+    env.storage().persistent().get(&DataKey::Ladder(outpoint.clone()))
+}
+
+pub fn has_ladder(env: &Env, outpoint: &Outpoint) -> bool {
+    env.storage().persistent().has(&DataKey::Ladder(outpoint.clone()))
+}
+
+pub fn set_ladder(env: &Env, outpoint: &Outpoint, ladder: &Ladder, ttl: u32) {
+    let key = DataKey::Ladder(outpoint.clone());
+    env.storage().persistent().set(&key, ladder);
+    touch(env, &key, ttl);
 }
 
 // ── Supply balance ────────────────────────────────────────────────────────────

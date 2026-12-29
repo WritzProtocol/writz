@@ -50,8 +50,8 @@
  *
  * After a testnet run, check it read-only with smoke_testnet.mjs.
  *
- * Optional: MIN_CONFIRMATIONS (default 6), MIN_DEPOSIT_SATS (writz-lend,
- * default 100000; testnet runs 1 and 5000), MAX_TOTAL_BORROWED.
+ * Optional: MIN_CONFIRMATIONS (default 6; testnet runs 1), MIN_DEPOSIT_SATS
+ * (writz-lend, default 100000, at least 6581), MAX_TOTAL_BORROWED.
  *
  * Storage TTL windows, in ledgers (17,280 a day). The transaction that creates
  * an entry pays rent for its whole window, so where rent is priced high
@@ -135,6 +135,9 @@ const checkpoint = LEND_ONLY ? undefined : {
 const minConfirmations = toUint(process.env.MIN_CONFIRMATIONS ?? '6');
 // writz-lend's smallest deposit. Signet runs lower so one faucet payout covers a deposit.
 const minDepositSats = BigInt(process.env.MIN_DEPOSIT_SATS ?? '100000');
+// The contract's MIN_DEPOSIT_FLOOR_SATS: below it, some liquidation transaction
+// of a deposit would have an output under the dust limit.
+if (minDepositSats < 6_581n) errors.push('MIN_DEPOSIT_SATS must be at least 6581');
 // Storage TTL windows (see the header). Mainnet keeps the long defaults.
 const DAY = 17_280;
 const ttl = (name, fallback) => {
