@@ -60,7 +60,7 @@ export interface ReviewModel {
   lockAddress: string | null;
   /** Null until the Bitcoin tip is read; a new deposit's timelock is chosen from it. */
   timelockHeight: number | null;
-  /** The tip read failed, so no lock address can be built yet. */
+  /** No lock address could be built: the tip was not read or is not a block height, or the wallet key is not usable. */
   lockFailed: boolean;
   retryLock(): void;
   exitDate: string | null;

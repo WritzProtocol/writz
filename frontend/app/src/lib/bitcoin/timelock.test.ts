@@ -40,6 +40,13 @@ describe("chooseDepositTimelock with the checked builder", () => {
       expect(() => deriveDepositP2WSH(PROTOCOL, USER, t, tip)).not.toThrow();
     }
   });
+
+  it("gives no address for a tip no block has, though the timelock is inside that tip's window", () => {
+    for (const tip of [499_947_441, 600_000_000, 1_800_000_000]) {
+      const t = chooseDepositTimelock(tip);
+      expect(() => deriveDepositP2WSH(PROTOCOL, USER, t, tip)).toThrow("timelockHeight must be a block height");
+    }
+  });
 });
 
 describe("findDepositOutput", () => {

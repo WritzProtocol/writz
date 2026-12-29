@@ -60,7 +60,7 @@ bun install
 bun test
 ```
 
-Expected output: 105 tests pass.
+Expected output: 123 tests pass.
 
 ### Relayer service (TypeScript, Bun install + Jest)
 
@@ -77,7 +77,7 @@ cd ../../relayer && bun install && bun run test
 
 Expected output: 441 tests pass.
 
-### All together: 1063 tests, all passing.
+### All together: 1081 tests, all passing.
 
 ---
 
