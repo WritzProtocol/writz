@@ -18,6 +18,8 @@
 
 use soroban_sdk::{Bytes, BytesN, Env};
 
+use crate::ladder::output_script_kind;
+
 /// A deposit's CLTV escape hatch must unlock at least this many Bitcoin blocks
 /// (~7 days) after the block that confirmed the deposit, so it is never an
 /// instant exit for a freshly-deposited position. Matches the safety buffer
@@ -57,10 +59,7 @@ pub fn is_compressed_pubkey(key: &BytesN<33>) -> bool {
 /// keeper to: P2WPKH (`OP_0`, 20 bytes), P2WSH (`OP_0`, 32 bytes) or P2TR
 /// (`OP_1`, 32 bytes).
 pub fn is_keeper_script(script_pubkey: &Bytes) -> bool {
-    matches!(
-        (script_pubkey.len(), script_pubkey.get(0), script_pubkey.get(1)),
-        (22, Some(0x00), Some(0x14)) | (34, Some(0x00 | 0x51), Some(0x20))
-    )
+    output_script_kind(script_pubkey).is_some()
 }
 
 /// Appends `n` as a minimally-encoded Bitcoin script number push (little

@@ -54,6 +54,7 @@ jobs:
               - '.github/workflows/ci.yml'
             contracts:
               - 'contracts/**'
+              - 'test-vectors/**'
               - 'scripts/check-rule-tests.mjs'
               - 'scripts/check-wasm-size.mjs'
               - 'scripts/fixtures/rule-tests/**'

@@ -1717,6 +1717,9 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 name = "spv-types"
 version = "0.1.0"
 dependencies = [
+ "k256",
+ "serde",
+ "serde_json",
  "soroban-sdk",
 ]
 

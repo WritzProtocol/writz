@@ -50,7 +50,7 @@ cd contracts
 cargo test
 ```
 
-Expected output: 455 tests pass across `bitcoin-spv` (133), `writz-lend` (303), and `spv-types` (19).
+Expected output: 484 tests pass across `bitcoin-spv` (133), `writz-lend` (303), and `spv-types` (48).
 
 ### Bitcoin script toolkit (TypeScript, Bun)
 
@@ -77,7 +77,7 @@ cd ../../relayer && bun install && bun run test
 
 Expected output: 441 tests pass.
 
-### All together: 1001 tests, all passing.
+### All together: 1030 tests, all passing.
 
 ---
 
@@ -167,7 +167,7 @@ contracts/
       merkle.rs     - Merkle proof verification
       crypto.rs     - SHA256d implementation in Soroban Wasm
       types.rs      - Config, Checkpoint, BestTip, HeaderEntry
-    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof
+    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof, the liquidation ladder
     writz-lend/src/
       lib.rs        - lending contract
       oracle.rs     - Reflector BTC price read
