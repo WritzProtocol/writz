@@ -341,7 +341,10 @@ writz/
 │       ├── script.ts         # P2WSH builder
 │       ├── address.ts        # Address derivation (testnet / mainnet)
 │       ├── spend.ts          # Path A/B PSBT signing
+│       ├── ladder.ts         # Pre-signed liquidation transactions (not used by the live contracts yet)
 │       └── keys.ts           # Key management
+│
+├── test-vectors/ladder/      # Ladder vectors, checked against Bitcoin Core in CI
 │
 ├── frontend/
 │   ├── app/                  # Next.js testnet app (testnet.writz.xyz)
@@ -392,6 +395,7 @@ Each module has its own toolchain and there is no root build. The relayer import
 
 # Bitcoin script toolkit, then the packages the relayer imports
 (cd bitcoin-script && bun install && bun test && bun run build)
+(cd bitcoin-script && bun run vectors --check)   # test-vectors/ladder/v1.json matches the builder
 (cd packages/writz-lend && bun install)
 
 # Relayer: Jest suite, then the Bun suite

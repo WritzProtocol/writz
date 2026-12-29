@@ -12,7 +12,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "e2e:testnet": "bun run scripts/e2e_testnet.mjs",
-    "e2e:dryrun": "bun run scripts/e2e_testnet.mjs --dry-run"
+    "e2e:dryrun": "bun run scripts/e2e_testnet.mjs --dry-run",
+    "vectors": "bun run scripts/ladder_vectors.ts",
+    "vectors:regtest": "bun run scripts/ladder_regtest.ts"
   },
   "dependencies": {
     "@aws-sdk/client-kms": "^3.699.0",

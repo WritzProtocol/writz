@@ -60,7 +60,7 @@ bun install
 bun test
 ```
 
-Expected output: 85 tests pass.
+Expected output: 105 tests pass.
 
 ### Relayer service (TypeScript, Bun install + Jest)
 
@@ -77,7 +77,7 @@ cd ../../relayer && bun install && bun run test
 
 Expected output: 441 tests pass.
 
-### All together: 981 tests, all passing.
+### All together: 1001 tests, all passing.
 
 ---
 
@@ -185,6 +185,7 @@ bitcoin-script/src/
   script.ts     - P2WSH redeem script builder
   address.ts    - Deposit address derivation
   spend.ts      - Path A/B PSBT signing
+  ladder.ts     - Pre-signed liquidation transactions (not used by the live contracts yet)
   keys.ts       - Key management utilities
 
 packages/sdk/   - @writz/sdk, the published TypeScript SDK
