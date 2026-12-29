@@ -189,10 +189,9 @@ impl WritzLendContract {
     /// After this call succeeds the user can borrow USDC against the position.
     ///
     /// The stored signatures are public, and each needs only the protocol key's
-    /// signature to spend the output. So from this call until the Bitcoin is
-    /// spent, also after the position is closed, whoever holds that key can
-    /// send the output to the keeper and `payout_spk`, in the shares of any
-    /// rung, up to all of it to the keeper on the last one. Nowhere else.
+    /// signature to spend the output, from this call until the Bitcoin is
+    /// spent, also after the position is closed. A rung pays only the keeper
+    /// and `payout_spk`, in its own shares.
     ///
     /// # Parameters
     /// - `depositor`          - Stellar address of the depositor (must authorize).
