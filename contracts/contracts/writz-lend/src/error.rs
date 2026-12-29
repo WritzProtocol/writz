@@ -114,6 +114,27 @@ pub enum WritzLendError {
     /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
     /// scriptPubKey.
     InvalidKeeperScript = 45,
+    /// `deposit` was called with no ladder signatures, or `borrow` for a
+    /// position with no stored ladder.
+    LadderMissing = 60,
+    /// The ladder does not have exactly one signature for each of the 10
+    /// rungs.
+    LadderLength = 61,
+    /// A ladder signature is not by `user_pubkey` over the rung the contract
+    /// rebuilds.
+    LadderSignatureInvalid = 62,
+    /// A ladder signature has an s value in the upper half of the curve
+    /// order, which Bitcoin nodes do not relay.
+    LadderSignatureHighS = 63,
+    /// The deposit is too small: an output of some rung would be below the
+    /// Bitcoin dust limit.
+    LadderAmountTooSmall = 64,
+    /// `payout_spk` is not a P2WPKH, P2WSH or P2TR scriptPubKey, or is the
+    /// deposit's own script or the keeper's.
+    InvalidPayoutScript = 65,
+    /// The transaction pays the deposit script in more than one output, so
+    /// the output to use as collateral is ambiguous.
+    VaultOutputAmbiguous = 66,
     /// `publish_release_psbt` was called for a position that is not
     /// `Closed`: it still owes debt, was never closed, or was liquidated or
     /// written off.

@@ -2,6 +2,7 @@ import { Buffer } from "buffer";
 import { depositKeyMessage, parseMessageSignature } from "@/lib/bitcoin/keyProof";
 import { config } from "@/config";
 import { readPosition, writzLendClient, writzLendId } from "@/lib/contracts/writzLend";
+import { depositWithoutLadder } from "@/lib/contracts/writzLendDeposit";
 import { simulateWritzLend } from "./submit";
 import { syncPosition } from "./discover";
 import type { Position } from "@/lib/position";
@@ -159,7 +160,7 @@ async function realRegister(input: RegisterInput): Promise<{ hash: string }> {
   const client = writzLendClient(pd.stellarAddress, contractId);
   emit({ type: "preparing", step: "building" });
   const args = depositArgs({ pd, bundle, scriptPubKey, timelockHeight: output.timelockHeight, keySig });
-  const tx = await simulateWritzLend(() => client.deposit(args));
+  const tx = await simulateWritzLend(() => depositWithoutLadder(client, args));
   const { hash } = await signAndSubmit(tx, {
     signTransaction,
     intent: { kind: "writz-lend.deposit", btcTxid: pd.btcTxid },

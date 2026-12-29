@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, Vec};
 
 /// Position lifecycle states.
 #[contracttype]
@@ -62,6 +62,38 @@ pub struct Position {
     /// the margin is larger. Never changes; from this height on `borrow` is
     /// refused and an unpaid loan can be liquidated whatever its health.
     pub maturity_height: u32,
+}
+
+/// The pre-signed liquidation transactions of a position, stored beside it
+/// for as long as it is.
+///
+/// With the position, enough to rebuild every rung (`spv_types::ladder`) and
+/// check its signature again.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// Bitcoin output script that receives the borrower's remainder.
+    pub payout_spk: Bytes,
+    /// `Config::keeper_script_pubkey`, which every rung pays the keeper to.
+    pub keeper_spk: Bytes,
+    /// The borrower's signature for each rung, `r || s || recovery_id`, in
+    /// rung order.
+    pub sigs: Vec<BytesN<65>>,
+}
+
+/// A stored ladder with what its rungs are built from (`get_ladder`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LadderView {
+    /// Index of the output every rung spends.
+    pub collateral_vout: u32,
+    /// Value of that output.
+    pub collateral_sats: u64,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub sigs: Vec<BytesN<65>>,
+    /// Txid of each rung, internal byte order, in rung order.
+    pub rung_txids: Vec<BytesN<32>>,
 }
 
 /// Global protocol accounting.

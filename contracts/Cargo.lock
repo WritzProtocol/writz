@@ -2035,6 +2035,7 @@ name = "writz-lend"
 version = "0.1.0"
 dependencies = [
  "k256",
+ "serde_json",
  "soroban-sdk",
  "spv-types",
 ]

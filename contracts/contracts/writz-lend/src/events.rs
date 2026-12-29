@@ -1,4 +1,4 @@
-use soroban_sdk::{contractevent, Address, Bytes, BytesN};
+use soroban_sdk::{contractevent, Address, Bytes, BytesN, Vec};
 
 use crate::types::LiquidationTrigger;
 
@@ -11,6 +11,20 @@ pub struct DepositEvent {
     pub timelock_height:  u32,
     pub vout:             u32,
     pub maturity_height:  u32,
+}
+
+/// Emitted after `deposit` with the position's pre-signed liquidation
+/// transactions. With the position and the protocol key, enough to rebuild
+/// each rung and check its signature.
+#[contractevent(topics = ["ladder_stored"])]
+pub struct LadderStoredEvent {
+    #[topic]
+    pub txid:       BytesN<32>,
+    pub vout:       u32,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub rung_txids: Vec<BytesN<32>>,
+    pub sigs:       Vec<BytesN<65>>,
 }
 
 /// Emitted when a borrower draws USDC against a BTC position.

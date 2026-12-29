@@ -1793,6 +1793,32 @@ fn proven_deposit(env: &Env) -> ProvenDeposit<'_> {
     }
 }
 
+/// A P2WPKH scriptPubKey for a key hash of `byte`s. The pools' keeper is paid
+/// to `0x22` and the depositor's remainder to `0x77`.
+fn p2wpkh_spk(env: &Env, byte: u8) -> Bytes {
+    Bytes::from_slice(env, &[&[0x00, 0x14][..], &[byte; 20]].concat())
+}
+
+/// The depositor's signatures over the 10 liquidation transactions of the
+/// proven output.
+fn sign_ladder(env: &Env, d: &ProvenDeposit<'_>) -> Vec<BytesN<65>> {
+    let digests = spv_types::ladder::rung_sighashes(env, &spv_types::ladder::LadderInput {
+        outpoint_txid: &BytesN::from_array(env, &sha256d_bytes(env, &d.raw_tx)),
+        vout: 0,
+        collateral_sats: 500_000,
+        witness_script: &spv_types::script::redeem_script(env, &d.protocol, &d.user, WRITZ_TIMELOCK),
+        keeper_spk: &p2wpkh_spk(env, 0x22),
+        payout_spk: &p2wpkh_spk(env, 0x77),
+    });
+    Vec::from_iter(env, digests.unwrap().iter().map(|digest| {
+        let (signature, recovery_id) = d.key.sign_prehash_recoverable(&digest.to_array()).unwrap();
+        let mut sig = [0u8; 65];
+        sig[..64].copy_from_slice(&signature.to_bytes());
+        sig[64] = recovery_id.to_byte();
+        BytesN::from_array(env, &sig)
+    }))
+}
+
 /// Deploys a `writz-lend` pool on the deposit's light client, with the same
 /// protocol key, and nothing else: no registration with the light client.
 fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLendContractClient<'a> {
@@ -1804,11 +1830,11 @@ fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLend
             d.usdc.clone(),
             Address::generate(env),
             Address::generate(env),
-            Bytes::from_slice(env, &[&[0x00, 0x14][..], &[0x22; 20]].concat()),
+            p2wpkh_spk(env, 0x22),
             Address::generate(env),
             d.protocol.clone(),
             1u32,
-            1_000u64,
+            writz_lend::MIN_DEPOSIT_FLOOR_SATS,
             MAINNET_TTL,
         ),
     );
@@ -1818,6 +1844,16 @@ fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLend
 /// Runs `deposit` on `pool` for the proven output, signed for that pool.
 /// Returns the error code the call failed with, if it failed.
 fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendContractClient<'_>) -> Result<spv_types::Outpoint, u32> {
+    deposit_with_ladder(env, d, pool, &sign_ladder(env, d))
+}
+
+/// `deposit_into` with the given ladder signatures.
+fn deposit_with_ladder(
+    env: &Env,
+    d: &ProvenDeposit<'_>,
+    pool: &writz_lend::WritzLendContractClient<'_>,
+    ladder: &Vec<BytesN<65>>,
+) -> Result<spv_types::Outpoint, u32> {
     let sig = key_sig(env, &d.key, &pool.address, &d.depositor, &d.raw_tx);
     match pool.try_deposit(
         &d.depositor,
@@ -1829,6 +1865,8 @@ fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendCo
         &WRITZ_TIMELOCK,
         &d.user,
         &sig,
+        &p2wpkh_spk(env, 0x77),
+        ladder,
     ) {
         Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err as u32),
@@ -1861,6 +1899,27 @@ fn a_pool_deployed_after_the_first_deposit_is_refused_with_no_setup_call() {
     let later = deploy_pool(&env, &d);
     assert_eq!(deposit_into(&env, &d, &later), Err(SPVError::OutpointAlreadyConsumed as u32));
     assert!(later.get_position(&outpoint).is_none());
+}
+
+#[test]
+fn a_refused_ladder_leaves_the_outpoint_free_for_a_valid_one() {
+    let env = Env::default();
+    let d = proven_deposit(&env);
+    let pool = deploy_pool(&env, &d);
+    let ladder = sign_ladder(&env, &d);
+    let outpoint = spv_types::Outpoint { txid: BytesN::from_array(&env, &sha256d_bytes(&env, &d.raw_tx)), vout: 0 };
+
+    let mut swapped = ladder.clone();
+    swapped.set(0, ladder.get(1).unwrap());
+    // LadderMissing, LadderLength and LadderSignatureInvalid of `writz-lend`.
+    for (refused, code) in [(Vec::new(&env), 60), (ladder.slice(..9), 61), (swapped, 62)] {
+        assert_eq!(deposit_with_ladder(&env, &d, &pool, &refused), Err(code));
+        assert!(!d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &0));
+        assert!(pool.get_position(&outpoint).is_none());
+    }
+
+    assert_eq!(deposit_with_ladder(&env, &d, &pool, &ladder), Ok(outpoint.clone()));
+    assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &0));
 }
 
 /// Prints the resources of one real `writz-lend` deposit on a real light

@@ -16,6 +16,8 @@ use crate::{
     WritzLendContract, WritzLendContractClient,
 };
 
+mod ladder;
+
 // ── Mock SPV contract ─────────────────────────────────────────────────────────
 // Returns the SHA256d of the raw_tx as the txid (mirroring the real contract),
 // using a fixed fake value so tests don't need real Bitcoin transactions.
@@ -83,11 +85,19 @@ impl MockSpv {
         _key_sig: BytesN<65>,
     ) -> BytesN<32> {
         let store = env.storage().instance();
+        assert!(!store.get(&symbol_short!("no_consum")).unwrap_or(false), "consume_writz_outpoint was called");
         let verified: bool = store.get(&symbol_short!("verified")).unwrap_or(false);
         store.set(&symbol_short!("verified"), &false);
         store.set(&symbol_short!("ver_first"), &verified);
         store.set(&symbol_short!("vout"), &vout);
         store.get(&symbol_short!("txid")).unwrap_or(BytesN::from_array(&env, &[0xdeu8; 32]))
+    }
+
+    /// Makes every later `consume_writz_outpoint` call panic. A refused deposit
+    /// undoes what the call recorded, so this is how a test sees that it was
+    /// never made.
+    pub fn refuse_consume(env: Env) {
+        env.storage().instance().set(&symbol_short!("no_consum"), &true);
     }
 
     /// The `vout` the last `consume_writz_outpoint` call recorded, and
@@ -308,6 +318,59 @@ impl MockReflectorSettable {
 
 // ── Test fixtures ─────────────────────────────────────────────────────────────
 
+/// The script the borrower's remainder is paid to: P2WPKH.
+fn payout_spk(env: &Env) -> Bytes {
+    let mut spk = Bytes::from_slice(env, &[0x00, 0x14]);
+    spk.extend_from_slice(&[0x77; 20]);
+    spk
+}
+
+/// A signature by `key` over `digest`, in the form a ladder is submitted in.
+fn sign_rung(env: &Env, key: &k256::ecdsa::SigningKey, digest: &soroban_sdk::crypto::Hash<32>) -> BytesN<65> {
+    let (signature, recovery_id) = key.sign_prehash_recoverable(&digest.to_array()).unwrap();
+    let mut sig = [0u8; 65];
+    sig[..64].copy_from_slice(&signature.to_bytes());
+    sig[64] = recovery_id.to_byte();
+    BytesN::from_array(env, &sig)
+}
+
+/// `key`'s signature over every rung of the output of `raw_tx` that pays
+/// `spk`, the Writz script of `key` and `timelock`. Signatures that are not
+/// valid when no ladder exists for it, so a deposit refused for another reason
+/// is refused for that reason.
+fn sign_ladder(
+    s: &Setup,
+    key: &k256::ecdsa::SigningKey,
+    txid: &BytesN<32>,
+    raw_tx: &Bytes,
+    spk: &Bytes,
+    timelock: u32,
+) -> Vec<BytesN<65>> {
+    let (vout, collateral_sats) = spv_types::btc_parser::find_output(raw_tx, spk).unwrap_or_default();
+    let digests = spv_types::ladder::rung_sighashes(
+        &s.env,
+        &spv_types::ladder::LadderInput {
+            outpoint_txid: txid,
+            vout,
+            collateral_sats,
+            witness_script: &spv_types::script::redeem_script(
+                &s.env, &fake_protocol_pubkey(&s.env), &pubkey_of(&s.env, key), timelock,
+            ),
+            keeper_spk: &fake_keeper_script(&s.env),
+            payout_spk: &payout_spk(&s.env),
+        },
+    );
+    match digests {
+        Ok(digests) => Vec::from_iter(&s.env, digests.iter().map(|digest| sign_rung(&s.env, key, digest))),
+        Err(_) => Vec::from_array(&s.env, core::array::from_fn::<_, 10, _>(|_| BytesN::from_array(&s.env, &[1; 65]))),
+    }
+}
+
+/// The setup depositor's ladder for a deposit made with `raw_tx`.
+fn deposit_ladder(s: &Setup, raw_tx: &Bytes) -> Vec<BytesN<65>> {
+    sign_ladder(s, &user_signing_key(), &mock_txid(&s.env), raw_tx, &s.spk, TEST_TIMELOCK)
+}
+
 /// Builds a minimal legacy Bitcoin transaction with a single output paying
 /// `value_sat` to the given scriptPubKey.
 fn build_deposit_tx(value_sat: u64, spk: &Bytes) -> std::vec::Vec<u8> {
@@ -513,6 +576,7 @@ fn deposit_as(s: &Setup, txid: &BytesN<32>) -> Outpoint {
     s.client.deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &s.raw_tx, &s.spk,
         &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sig,
+        &payout_spk(&s.env), &sign_ladder(s, &user_signing_key(), txid, &s.raw_tx, &s.spk, TEST_TIMELOCK),
     )
 }
 
@@ -527,6 +591,8 @@ fn do_deposit(s: &Setup) -> Outpoint {
         &TEST_TIMELOCK,
         &fake_user_pubkey(&s.env),
         &sign_deposit(s),
+        &payout_spk(&s.env),
+        &deposit_ladder(s, &s.raw_tx),
     )
 }
 
@@ -566,6 +632,7 @@ fn deposit_consumes_the_vout_of_the_matching_output() {
     let outpoint = s.client.deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &raw_tx, &s.spk,
         &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sign_deposit(&s),
+        &payout_spk(&s.env), &deposit_ladder(&s, &raw_tx),
     );
     assert_eq!(MockSpvClient::new(&s.env, &s.spv).last_consumed(), Some((1, true)));
     assert_eq!(s.client.get_position(&outpoint).unwrap().btc_satoshis, 500_000);
@@ -628,6 +695,7 @@ fn try_deposit_output(
     match s.client.try_deposit(
         depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, raw_tx, &spk,
         &TEST_TIMELOCK, &pubkey, &sig,
+        &payout_spk(&s.env), &sign_ladder(s, key, &mock_txid(&s.env), raw_tx, &spk, TEST_TIMELOCK),
     ) {
         Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(e)) => Err(e),
@@ -758,6 +826,7 @@ fn position_events_carry_the_vout() {
         s.client.deposit(
             &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32, &raw_tx, &s.spk,
             &TEST_TIMELOCK, &fake_user_pubkey(&s.env), &sig,
+            &payout_spk(&s.env), &sign_ladder(&s, &user_signing_key(), &txid, &raw_tx, &s.spk, TEST_TIMELOCK),
         )
     };
     let expect = |name: &str, outpoint: &Outpoint| {
@@ -767,7 +836,9 @@ fn position_events_carry_the_vout() {
 
     let repaid = deposit(0xa1);
     assert_eq!(repaid.vout, 1);
-    expect("deposit", &repaid);
+    let topics: Vec<soroban_sdk::Val> = (Symbol::new(&s.env, "deposit"), repaid.txid.clone()).into_val(&s.env);
+    assert_eq!(topics_and_vout(&s, &pool_events(&s)[0]), (topics, 1));
+    expect("ladder_stored", &repaid);
     s.client.borrow(&s.depositor, &repaid, &1_000_000_000_i128);
     expect("borrow", &repaid);
     s.client.repay(&s.depositor, &repaid, &400_000_000_i128);
@@ -823,6 +894,8 @@ fn try_deposit_with(
         &timelock,
         user_pubkey,
         &sign_deposit(s),
+        &payout_spk(&s.env),
+        &sign_ladder(s, &user_signing_key(), &mock_txid(&s.env), &raw_tx, spk, timelock),
     ) {
         Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err),
@@ -1099,6 +1172,8 @@ fn deposit_too_small_panics() {
         &TEST_TIMELOCK,
         &fake_user_pubkey(&s.env),
         &sign_deposit(&s),
+        &payout_spk(&s.env),
+        &deposit_ladder(&s, &raw_tx),
     );
 }
 
@@ -1116,17 +1191,19 @@ fn deposit_sats(s: &Setup, sats: u64) -> Result<Outpoint, Result<WritzLendError,
             &TEST_TIMELOCK,
             &fake_user_pubkey(&s.env),
             &sign_deposit(s),
+            &payout_spk(&s.env),
+            &deposit_ladder(s, &raw_tx),
         )
         .map(|r| r.unwrap())
 }
 
 #[test]
 fn deposit_minimum_comes_from_the_constructor() {
-    let s = setup_with(1, 5_000);
-    assert_eq!(deposit_sats(&s, 4_999), Err(Ok(WritzLendError::DepositTooSmall)));
-    let s = setup_with(1, 5_000);
-    let outpoint = deposit_sats(&s, 5_000).unwrap();
-    assert_eq!(s.client.get_position(&outpoint).unwrap().btc_satoshis, 5_000);
+    let s = setup_with(1, 10_000);
+    assert_eq!(deposit_sats(&s, 9_999), Err(Ok(WritzLendError::DepositTooSmall)));
+    let s = setup_with(1, 10_000);
+    let outpoint = deposit_sats(&s, 10_000).unwrap();
+    assert_eq!(s.client.get_position(&outpoint).unwrap().btc_satoshis, 10_000);
 }
 
 #[test]
@@ -1851,17 +1928,7 @@ fn health_ratio_at_150_pct_after_max_borrow() {
 #[test]
 fn borrow_fails_when_oracle_has_no_price() {
     let s = setup();
-    let outpoint = s.client.deposit(
-        &s.depositor,
-        &fake_block_hash(&s.env),
-        &fake_proof(&s.env),
-        &0,
-        &s.raw_tx,
-        &s.spk,
-        &TEST_TIMELOCK,
-        &fake_user_pubkey(&s.env),
-        &sign_deposit(&s),
-    );
+    let outpoint = do_deposit(&s);
     s.client.supply_usdc(&s.supplier, &1_000_000_000_000_i128);
 
     let no_price_oracle = s.env.register(MockReflectorNoPrice, ());
@@ -1877,17 +1944,7 @@ fn borrow_fails_when_oracle_has_no_price() {
 #[test]
 fn borrow_fails_when_oracle_price_is_stale() {
     let s = setup();
-    let outpoint = s.client.deposit(
-        &s.depositor,
-        &fake_block_hash(&s.env),
-        &fake_proof(&s.env),
-        &0,
-        &s.raw_tx,
-        &s.spk,
-        &TEST_TIMELOCK,
-        &fake_user_pubkey(&s.env),
-        &sign_deposit(&s),
-    );
+    let outpoint = do_deposit(&s);
     s.client.supply_usdc(&s.supplier, &1_000_000_000_000_i128);
 
     let stale_oracle = s.env.register(MockReflectorStale, ());
@@ -1903,17 +1960,7 @@ fn borrow_fails_when_oracle_price_is_stale() {
 #[test]
 fn borrow_succeeds_with_a_seven_decimal_oracle() {
     let s = setup();
-    let outpoint = s.client.deposit(
-        &s.depositor,
-        &fake_block_hash(&s.env),
-        &fake_proof(&s.env),
-        &0,
-        &s.raw_tx,
-        &s.spk,
-        &TEST_TIMELOCK,
-        &fake_user_pubkey(&s.env),
-        &sign_deposit(&s),
-    );
+    let outpoint = do_deposit(&s);
     s.client.supply_usdc(&s.supplier, &1_000_000_000_000_i128);
 
     let seven_decimal_oracle = s.env.register(MockReflectorSevenDecimals, ());
@@ -1932,17 +1979,7 @@ fn borrow_succeeds_with_a_seven_decimal_oracle() {
 #[test]
 fn borrow_succeeds_with_a_two_decimal_oracle() {
     let s = setup();
-    let outpoint = s.client.deposit(
-        &s.depositor,
-        &fake_block_hash(&s.env),
-        &fake_proof(&s.env),
-        &0,
-        &s.raw_tx,
-        &s.spk,
-        &TEST_TIMELOCK,
-        &fake_user_pubkey(&s.env),
-        &sign_deposit(&s),
-    );
+    let outpoint = do_deposit(&s);
     s.client.supply_usdc(&s.supplier, &1_000_000_000_000_i128);
 
     let two_decimal_oracle = s.env.register(MockReflectorTwoDecimals, ());
@@ -2384,6 +2421,7 @@ fn try_deposit_signed(s: &Setup, key_sig: &BytesN<65>) -> Result<Outpoint, Writz
     match s.client.try_deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32,
         &s.raw_tx, &s.spk, &TEST_TIMELOCK, &fake_user_pubkey(&s.env), key_sig,
+        &payout_spk(&s.env), &deposit_ladder(s, &s.raw_tx),
     ) {
         Ok(Ok(outpoint)) => Ok(outpoint),
         Err(Ok(err)) => Err(err),
@@ -2732,7 +2770,7 @@ const TESTNET_MAX_ENTRY_TTL: u32 = 3_110_400;
 const TESTNET_ENTRY_TTL: u32 = 7 * crate::LEDGERS_PER_DAY;
 
 fn setup_testnet_ttl() -> Setup {
-    let s = setup_full(1, 5_000, TESTNET_ENTRY_TTL);
+    let s = setup_full(1, 10_000, TESTNET_ENTRY_TTL);
     s.env.ledger().with_mut(|li| {
         li.min_persistent_entry_ttl = TESTNET_MIN_PERSISTENT_TTL;
         li.max_entry_ttl = TESTNET_MAX_ENTRY_TTL;
@@ -2887,6 +2925,8 @@ fn an_archived_position_is_restored_never_read_as_absent() {
         &TEST_TIMELOCK,
         &fake_user_pubkey(&s.env),
         &sign_deposit(&s),
+        &payout_spk(&s.env),
+        &deposit_ladder(&s, &s.raw_tx),
     );
     assert_eq!(again, Err(Ok(WritzLendError::PositionAlreadyExists)));
 
@@ -2930,7 +2970,7 @@ fn an_archived_supply_balance_is_withdrawn_in_full() {
 fn testnet_40_day_window_extends_a_new_position_to_40_days() {
     // 691,200 ledgers is above the network minimum, so creating a position
     // extends it to the full window.
-    let s = setup_full(1, 5_000, 40 * crate::LEDGERS_PER_DAY);
+    let s = setup_full(1, 10_000, 40 * crate::LEDGERS_PER_DAY);
     s.env.ledger().with_mut(|li| {
         li.min_persistent_entry_ttl = TESTNET_MIN_PERSISTENT_TTL;
         li.max_entry_ttl = TESTNET_MAX_ENTRY_TTL;
@@ -3054,7 +3094,10 @@ fn deposit_event_carries_the_maturity() {
         vout: 0,
         maturity_height: TEST_MATURITY,
     };
-    assert_eq!(last_pool_event(&s), expected.to_xdr(&s.env, &s.client.address));
+    // `ladder_stored` follows it.
+    let events = pool_events(&s);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], expected.to_xdr(&s.env, &s.client.address));
 }
 
 /// A timelock lower than the margin, possible on a short chain, matures at
@@ -3586,6 +3629,8 @@ fn deposit_rejects_user_key_equal_to_the_protocol_key() {
             &TEST_TIMELOCK,
             &key,
             &sig,
+            &payout_spk(&s.env),
+            &deposit_ladder(&s, &raw_tx),
         ),
         Err(Ok(WritzLendError::UserKeyIsProtocolKey)),
     );
@@ -3604,8 +3649,13 @@ fn deposit_accepts_a_user_key_distinct_from_the_protocol_key() {
 /// The last event this pool published. The test environment keeps only the
 /// events of the most recent invocation, so read it before any other call.
 fn last_pool_event(s: &Setup) -> soroban_sdk::xdr::ContractEvent {
+    pool_events(s).last().unwrap().clone()
+}
+
+/// Every event this pool published in the most recent invocation, in order.
+fn pool_events(s: &Setup) -> std::vec::Vec<soroban_sdk::xdr::ContractEvent> {
     use soroban_sdk::testutils::Events as _;
-    s.env.events().all().filter_by_contract(&s.client.address).events().last().unwrap().clone()
+    s.env.events().all().filter_by_contract(&s.client.address).events().to_vec()
 }
 
 /// The supplier's stored scaled balance, read from storage rather than through

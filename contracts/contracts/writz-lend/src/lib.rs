@@ -2,6 +2,7 @@
 
 mod error;
 mod events;
+mod ladder;
 mod loss;
 mod oracle;
 mod rates;
@@ -14,7 +15,7 @@ mod test;
 use error::WritzLendError;
 use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
-    GuardianSetEvent, LiquidateEvent, LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent,
+    GuardianSetEvent, LadderStoredEvent, LiquidateEvent, LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent,
     OracleSetEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent,
     SupplyEvent, WithdrawEvent, WrittenOffEvent,
 };
@@ -25,16 +26,19 @@ use soroban_sdk::{
     Vec,
 };
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
-use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
-               set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
-use types::{Config, KeeperInfo, LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState,
+use storage::{get_config, get_ladder, get_position, get_protocol, get_release_psbt, get_supply_balance,
+               has_ladder, set_config, set_ladder, set_position, set_protocol, set_release_psbt, set_supply_balance};
+use types::{Config, KeeperInfo, Ladder, LadderView, LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState,
             SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
 pub const MAX_MIN_CONFIRMATIONS: u32 = 20;
-/// Lowest `min_deposit_satoshis` the constructor accepts.
-pub const MIN_DEPOSIT_FLOOR_SATS: u64 = 1_000;
+/// Lowest `min_deposit_satoshis` the constructor accepts: the smallest deposit
+/// whose 10 liquidation transactions keep every output above the dust limit,
+/// whatever script the borrower is paid to. A lower minimum would accept
+/// Bitcoin into a script that `deposit` then refuses.
+pub const MIN_DEPOSIT_FLOOR_SATS: u64 = 6_581;
 pub use storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS};
 
 // Time ordering between a loan and its Bitcoin timelock H. The recovery path
@@ -95,7 +99,7 @@ impl WritzLendContract {
     ///                       1..=`MAX_MIN_CONFIRMATIONS`.
     /// - `min_deposit_satoshis` - Smallest deposit output accepted (100,000
     ///                       on mainnet). At least `MIN_DEPOSIT_FLOOR_SATS`,
-    ///                       so a release fee cannot consume the deposit.
+    ///                       so every liquidation transaction can be built.
     /// - `entry_ttl_ledgers` - How long each per-user entry (a deposit's
     ///                       `Position`, a lender's supply balance, a release
     ///                       PSBT) is kept live, in ledgers, from when it is
@@ -173,13 +177,22 @@ impl WritzLendContract {
     /// 2. Calls the `bitcoin-spv` contract to verify the transaction inclusion,
     ///    and requires the timelock to lie 1,008..=105,000 blocks above the
     ///    block that confirmed the deposit.
-    /// 3. Parses the raw transaction on-chain to find the P2WSH output matching
-    ///    `p2wsh_script_pubkey` and read the deposited satoshi amount, then
-    ///    records that output in the `bitcoin-spv` replay registry, so it can
+    /// 3. Parses the raw transaction on-chain to find the one P2WSH output
+    ///    matching `p2wsh_script_pubkey` and read the deposited satoshi
+    ///    amount.
+    /// 4. Rebuilds the 10 liquidation transactions of that output and requires
+    ///    `ladder` to hold the depositor's signature over each.
+    /// 5. Records the output in the `bitcoin-spv` replay registry, so it can
     ///    never back a position in this or any other Writz pool again.
-    /// 4. Creates a `Position` entry in persistent storage.
+    /// 6. Creates the `Position` and `Ladder` entries in persistent storage.
     ///
     /// After this call succeeds the user can borrow USDC against the position.
+    ///
+    /// The stored signatures are public, and each needs only the protocol key's
+    /// signature to spend the output. So from this call until the Bitcoin is
+    /// spent, also after the position is closed, whoever holds that key can
+    /// send the output to the keeper and `payout_spk`, in the shares of any
+    /// rung, up to all of it to the keeper on the last one. Nowhere else.
     ///
     /// # Parameters
     /// - `depositor`          - Stellar address of the depositor (must authorize).
@@ -199,6 +212,18 @@ impl WritzLendContract {
     ///                          the redeem script and return address without
     ///                          a separate off-chain store. Must differ
     ///                          from the protocol key (`UserKeyIsProtocolKey`).
+    /// - `key_sig`            - Bitcoin signed message by `user_pubkey` over this
+    ///                          contract, `depositor` and the txid
+    ///                          (`spv_types::key_proof`).
+    /// - `payout_spk`         - Bitcoin output script the depositor's remainder
+    ///                          is paid to if the position is liquidated:
+    ///                          P2WPKH, P2WSH or P2TR, and neither the deposit
+    ///                          script nor the keeper's. The contract cannot
+    ///                          tell whether the depositor can spend it.
+    /// - `ladder`             - Signature by `user_pubkey` over each of the 10
+    ///                          liquidation transactions, in rung order, each
+    ///                          `r || s || recovery_id` with a low s
+    ///                          (`spv_types::ladder`).
     pub fn deposit(
         env: Env,
         depositor: Address,
@@ -210,6 +235,8 @@ impl WritzLendContract {
         timelock_height: u32,
         user_pubkey: BytesN<33>,
         key_sig: BytesN<65>,
+        payout_spk: Bytes,
+        ladder: Vec<BytesN<65>>,
     ) -> Result<Outpoint, WritzLendError> {
         depositor.require_auth();
 
@@ -280,41 +307,25 @@ impl WritzLendContract {
 
         // 2. Parse the raw transaction on-chain to find the P2WSH output, and
         //    reject an output that already backs a position here.
-        let (vout, btc_satoshis) =
-            btc_parser::find_output(&raw_tx, &p2wsh_script_pubkey)
+        let (vout, btc_satoshis, matches) =
+            btc_parser::find_p2wsh_output_indexed(&raw_tx, &p2wsh_script_pubkey)
                 .ok_or(WritzLendError::OutputNotFound)?;
+        if matches > 1 {
+            return Err(WritzLendError::VaultOutputAmbiguous);
+        }
         let outpoint = Outpoint { txid, vout };
         let ttl = config.entry_ttl_ledgers;
         if get_position(&env, &outpoint, ttl).is_some() {
             return Err(WritzLendError::PositionAlreadyExists);
         }
 
-        // 3. Record the output in the light client's Writz namespace, shared
-        //    by every Writz pool on it. The light client re-checks the script
-        //    and the key proof and refuses an output already recorded, so the
-        //    same output never backs two positions.
-        env.invoke_contract::<BytesN<32>>(
-            &config.spv_contract,
-            &Symbol::new(&env, "consume_writz_outpoint"),
-            (
-                env.current_contract_address(),
-                depositor.clone(),
-                raw_tx,
-                vout,
-                config.protocol_pubkey.clone(),
-                user_pubkey.clone(),
-                timelock_height,
-                key_sig,
-            )
-                .into_val(&env),
-        );
-
-        // 4. Enforce minimum deposit.
+        // 3. Enforce minimum deposit.
         if btc_satoshis < config.min_deposit_satoshis {
             return Err(WritzLendError::DepositTooSmall);
         }
 
-        // 5. Create the position.
+        // 4. Check the ladder against the position it would liquidate, before
+        //    the output is recorded anywhere.
         let pos = Position {
             btc_txid: outpoint.txid.clone(),
             btc_satoshis,
@@ -329,7 +340,32 @@ impl WritzLendContract {
             collateral_vout: vout,
             maturity_height: timelock_height.saturating_sub(config.borrow_timelock_margin_blocks),
         };
+        let ladder = Ladder { payout_spk, keeper_spk: config.keeper_script_pubkey, sigs: ladder };
+        let rung_txids = ladder::check(&env, &config.protocol_pubkey, &pos, &ladder)?;
+
+        // 5. Record the output in the light client's Writz namespace, shared
+        //    by every Writz pool on it. The light client re-checks the script
+        //    and the key proof and refuses an output already recorded, so the
+        //    same output never backs two positions.
+        env.invoke_contract::<BytesN<32>>(
+            &config.spv_contract,
+            &Symbol::new(&env, "consume_writz_outpoint"),
+            (
+                env.current_contract_address(),
+                pos.depositor.clone(),
+                raw_tx,
+                vout,
+                config.protocol_pubkey,
+                pos.user_pubkey.clone(),
+                timelock_height,
+                key_sig,
+            )
+                .into_val(&env),
+        );
+
+        // 6. Create the position and its ladder.
         set_position(&env, &outpoint, &pos, ttl);
+        set_ladder(&env, &outpoint, &ladder, ttl);
 
         DepositEvent {
             txid:            outpoint.txid.clone(),
@@ -337,6 +373,15 @@ impl WritzLendContract {
             timelock_height: pos.timelock_height,
             vout,
             maturity_height: pos.maturity_height,
+        }
+        .publish(&env);
+        LadderStoredEvent {
+            txid:       outpoint.txid.clone(),
+            vout,
+            payout_spk: ladder.payout_spk,
+            keeper_spk: ladder.keeper_spk,
+            rung_txids,
+            sigs:       ladder.sigs,
         }
         .publish(&env);
 
@@ -467,7 +512,8 @@ impl WritzLendContract {
     /// The resulting debt must keep the position's collateral ratio at or above
     /// `min_collateral_ratio_bp` (150%).  Interest starts accruing immediately.
     ///
-    /// Only the depositor who created the position can borrow against it.
+    /// Only the depositor who created the position can borrow against it, and
+    /// only while its ladder is stored (`LadderMissing`).
     ///
     /// Every borrow, including a top-up of an existing loan, also requires
     /// the `bitcoin-spv` tip to be below the position's `maturity_height`,
@@ -505,6 +551,10 @@ impl WritzLendContract {
         }
         if pos.depositor != borrower {
             return Err(WritzLendError::Unauthorized);
+        }
+        // No loan without the transactions that can liquidate it.
+        if !has_ladder(&env, &outpoint) {
+            return Err(WritzLendError::LadderMissing);
         }
 
         let tip = fresh_tip(&env, &config)?;
@@ -1197,6 +1247,26 @@ impl WritzLendContract {
         get_position(&env, &outpoint, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
     }
 
+    /// Returns the pre-signed liquidation transactions of a position, whatever
+    /// its status, or `None` if there is no such position.
+    ///
+    /// Holds what each rung is built from except the vault script, which is
+    /// `spv_types::script::redeem_script` of the protocol key and the
+    /// position's `user_pubkey` and `timelock_height`.
+    pub fn get_ladder(env: Env, outpoint: Outpoint) -> Option<LadderView> {
+        let config = get_config(&env)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers)?;
+        ladder::view(&env, &config.protocol_pubkey, pos, get_ladder(&env, &outpoint)?)
+    }
+
+    /// Returns the unsigned serialization of rung `rung` (0 to 9) of a
+    /// position's ladder, or `None` if there is no such position or rung.
+    pub fn get_rung_tx(env: Env, outpoint: Outpoint, rung: u32) -> Option<Bytes> {
+        let config = get_config(&env)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers)?;
+        ladder::rung_tx(&env, &config.protocol_pubkey, &pos, &get_ladder(&env, &outpoint)?, rung)
+    }
+
     /// Returns the health ratio (in basis points) for a position, on its
     /// debt with interest accrued to the current ledger (see `get_position`).
     ///
@@ -1305,8 +1375,8 @@ impl WritzLendContract {
 
     // ── TTL refresh (permissionless) ──────────────────────────────────────────
 
-    /// Extend the TTL of a position entry to the full `entry_ttl_ledgers`
-    /// window (180 days on mainnet).
+    /// Extend the TTL of a position entry, and of its ladder, to the full
+    /// `entry_ttl_ledgers` window (180 days on mainnet).
     ///
     /// A position past its window is archived, not deleted: the duplicate
     /// guard still holds and the entry is restored, unchanged, before any

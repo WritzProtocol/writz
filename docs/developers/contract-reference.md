@@ -214,8 +214,16 @@ The position is keyed by its collateral outpoint, the deposit transaction's txid
 The position stores `maturity_height`, the Bitcoin height at which the loan is due: `timelock_height` minus the `borrow_timelock_margin_blocks` in force at the deposit (4,320 by default), or zero if the margin is larger. It never changes. A deposit whose maturity is already reached is accepted: it can never borrow, and its depositor closes it with a zero `repay`. The testnet instance deployed on 2026-11-19 predates `maturity_height`, in the position and in the `deposit` event.
 
 ```rust
-pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>) -> Result<Outpoint, WritzLendError>
+pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>, payout_spk: Bytes, ladder: Vec<BytesN<65>>) -> Result<Outpoint, WritzLendError>
 ```
+
+`ladder` holds the depositor's signature over each of the 10 pre-signed liquidation transactions of the deposited output, in order, as `r || s || recovery_id`. The contract rebuilds each transaction itself (`spv_types::ladder`, the same as `buildLadder` in `@writz/bitcoin-script`) and refuses the deposit unless every signature is by `user_pubkey` over that exact transaction with `SIGHASH_ALL` and a low s. `payout_spk` is the script that receives the depositor's remainder in those transactions: P2WPKH, P2WSH or P2TR, and neither the deposit script nor the keeper's. The contract cannot tell whether the depositor can spend it, so the client that builds the call must. Nothing is recorded, here or in `bitcoin-spv`, for a deposit it refuses.
+
+The stored signatures are public and each needs only the protocol key's signature to spend the output. From the deposit until the Bitcoin is spent, also after the position is closed, whoever holds the protocol key can send that output to the keeper and `payout_spk` in the shares of any of the 10 transactions, up to all of it to the keeper on the last one, and nowhere else. After a full repayment, broadcast the release promptly.
+
+The transaction must pay the deposit script in exactly one output, else `VaultOutputAmbiguous`. A transaction that pays it twice can never be registered, so that Bitcoin stays locked until its timelock: send each deposit as one output. The smallest deposit any pool can accept is 6,581 sats (`MIN_DEPOSIT_FLOOR_SATS`): below it, one of the 10 transactions would have an output under the Bitcoin dust limit.
+
+The raw transaction is carried twice in the Stellar transaction, once as an argument and once in the authorization, so the largest one a deposit can prove is about 64,000 bytes, which is about 2,060 P2WPKH outputs. The testnet instance deployed on 2026-11-19 predates `payout_spk`, `ladder`, `get_ladder`, `get_rung_tx` and the `ladder_stored` event.
 
 ### `supply_usdc`
 
@@ -235,7 +243,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 
 ### `borrow`
 
-Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the `bitcoin-spv` tip to be below the position's `maturity_height` (4,320 blocks before the timelock height by default), and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, and any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero.
+Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the `bitcoin-spv` tip to be below the position's `maturity_height` (4,320 blocks before the timelock height by default), and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero, and any borrow on a position with no stored ladder with `LadderMissing`.
 
 ```rust
 pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
@@ -422,6 +430,22 @@ Returns the position at the given collateral outpoint, or `None`. `Position::btc
 pub fn get_position(outpoint: Outpoint) -> Option<Position>
 ```
 
+### `get_ladder`
+
+Returns the pre-signed liquidation transactions of a position, whatever its status, or `None` if there is no such position: `LadderView { collateral_vout, collateral_sats, payout_spk, keeper_spk, sigs, rung_txids }`, with one signature and one txid (internal byte order) per rung, in rung order. With the position's `user_pubkey` and `timelock_height` and the protocol key, it is enough to rebuild each rung and check its signature.
+
+```rust
+pub fn get_ladder(outpoint: Outpoint) -> Option<LadderView>
+```
+
+### `get_rung_tx`
+
+Returns the unsigned serialization of rung `rung` (0 to 9) of a position's ladder, or `None` if there is no such position or rung.
+
+```rust
+pub fn get_rung_tx(outpoint: Outpoint, rung: u32) -> Option<Bytes>
+```
+
 ### `get_health_ratio_bp`
 
 Returns the health ratio (in basis points) for a position, on its debt with interest accrued to the current ledger (the same debt `get_position` returns). `15000` is 150%; below `12000` the position is under the liquidation threshold (from its maturity an unpaid position is liquidatable at any ratio); `i128::MAX` means no debt.
@@ -515,7 +539,7 @@ pub fn get_pool_totals() -> PoolTotals // { total_supply_assets, total_borrowed,
 
 ### `refresh_position_ttl`
 
-Extend the TTL of a position entry to the full `entry_ttl_ledgers` window (180 days on mainnet).
+Extend the TTL of a position entry, and of its ladder, to the full `entry_ttl_ledgers` window (180 days on mainnet).
 
 ```rust
 pub fn refresh_position_ttl(outpoint: Outpoint) -> bool
@@ -552,6 +576,7 @@ Topic fields are in **bold**.
 | Event | Topic | Fields |
 |---|---|---|
 | `DepositEvent` | `deposit` | **txid**, btc_satoshis, timelock_height, vout, maturity_height |
+| `LadderStoredEvent` | `ladder_stored` | **txid**, vout, payout_spk, keeper_spk, rung_txids, sigs |
 | `BorrowEvent` | `borrow` | **txid**, borrower, usdc_amount, vout |
 | `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey, vout |
 | `RepayEvent` | `repay` | **txid**, usdc_amount, vout |
@@ -620,6 +645,13 @@ Every admin setter emits its `_set` event with the new value. The testnet instan
 | 37 | `NotKeeper` | `liquidate` was called by an account other than the registered keeper. |
 | 38 | `NothingToLiquidate` | The position owes nothing, so there is nothing to liquidate. |
 | 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
+| 60 | `LadderMissing` | `deposit` was called with no ladder signatures, or `borrow` for a position with no stored ladder. |
+| 61 | `LadderLength` | The ladder does not have exactly one signature for each of the 10 rungs. |
+| 62 | `LadderSignatureInvalid` | A ladder signature is not by `user_pubkey` over the rung the contract rebuilds. |
+| 63 | `LadderSignatureHighS` | A ladder signature has an s value in the upper half of the curve order, which Bitcoin nodes do not relay. |
+| 64 | `LadderAmountTooSmall` | The deposit is too small: an output of some rung would be below the Bitcoin dust limit. |
+| 65 | `InvalidPayoutScript` | `payout_spk` is not a P2WPKH, P2WSH or P2TR scriptPubKey, or is the deposit's own script or the keeper's. |
+| 66 | `VaultOutputAmbiguous` | The transaction pays the deposit script in more than one output, so the output to use as collateral is ambiguous. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, or was liquidated or written off. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |
 | 82 | `BitcoinTipNotUpdated` | `borrow` was refused because the `bitcoin-spv` tip last changed more than `max_tip_age_secs` of ledger time ago: the light client has stopped receiving headers, whatever time its tip header claims. |
