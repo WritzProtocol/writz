@@ -35,6 +35,16 @@ pub mod script;
 /// (GHSA-862g-739q-x6h8), used by `writz-lend`.
 pub mod key_proof;
 
+/// The pre-signed liquidation transactions of a position: amounts,
+/// serialization and the digests both keys sign.
+pub mod ladder;
+
+/// Checks and DER encoding of the signatures of a ladder.
+pub mod sig;
+
+#[cfg(test)]
+mod vectors;
+
 /// A namespace of the `bitcoin-spv` replay registry, which records each
 /// Bitcoin output (`txid`, `vout`) at most once per namespace.
 ///

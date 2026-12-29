@@ -16,7 +16,7 @@ Lending contract: plaintext BTC-collateralized positions, USDC pool supply/withd
 
 ### `spv-types`
 
-Types and helpers shared by `bitcoin-spv` and the lending contracts that call it: `SpvVerificationResult`, the P2WSH deposit script and its parser, and the Bitcoin key-ownership proof. A library crate, not a deployed contract.
+Types and helpers shared by `bitcoin-spv` and the lending contracts that call it: `SpvVerificationResult`, the P2WSH deposit script and its parser, the Bitcoin key-ownership proof, and the liquidation ladder (amounts, serialization, sighashes and signature checks), tested against [`test-vectors/ladder/v1.json`](../test-vectors/ladder/v1.json). A library crate, not a deployed contract.
 
 ## Build
 

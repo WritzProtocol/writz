@@ -34,5 +34,14 @@
   {"rule": "A release is refused for a liquidated position", "crate": "writz-lend", "test": "test::publish_release_psbt_refused_for_a_liquidated_position"},
   {"rule": "The keeper address and its Bitcoin output script are readable as set at construction", "crate": "writz-lend", "test": "test::constructor_stores_the_keeper_script"},
   {"rule": "The keeper output script is P2WPKH, P2WSH or P2TR", "crate": "writz-lend", "test": "test::constructor_accepts_p2wpkh_p2wsh_and_p2tr_keeper_scripts"},
-  {"rule": "The keeper output script is P2WPKH, P2WSH or P2TR", "crate": "writz-lend", "test": "test::constructor_rejects_a_keeper_script_that_is_not_a_witness_program"}
+  {"rule": "The keeper output script is P2WPKH, P2WSH or P2TR", "crate": "writz-lend", "test": "test::constructor_rejects_a_keeper_script_that_is_not_a_witness_program"},
+  {"rule": "A rung is rebuilt byte for byte as the borrower signed it", "crate": "spv-types", "test": "vectors::vectors_ladder_tx_and_sighash"},
+  {"rule": "A co-signed rung is the transaction Bitcoin Core accepts", "crate": "spv-types", "test": "vectors::vectors_witness"},
+  {"rule": "A rung with an output below the dust limit is refused for any collateral", "crate": "spv-types", "test": "ladder::test::amounts_add_up_and_stop_at_the_dust_limit"},
+  {"rule": "A rung with an output below the dust limit is refused for any collateral", "crate": "spv-types", "test": "ladder::test::smallest_collateral_of_a_whole_ladder"},
+  {"rule": "A signature over anything but the exact rung is refused", "crate": "spv-types", "test": "vectors::vectors_negative"},
+  {"rule": "A high-S, zero, out-of-range or bad recovery id signature is refused without a host abort", "crate": "spv-types", "test": "sig::test::a_high_s_is_refused_before_the_host"},
+  {"rule": "A high-S, zero, out-of-range or bad recovery id signature is refused without a host abort", "crate": "spv-types", "test": "sig::test::zero_and_out_of_range_values_are_refused_before_the_host"},
+  {"rule": "A high-S, zero, out-of-range or bad recovery id signature is refused without a host abort", "crate": "spv-types", "test": "sig::test::a_wrong_recovery_id_is_refused"},
+  {"rule": "A deposit transaction with two vault outputs is counted as two", "crate": "spv-types", "test": "btc_parser::tests::indexed_parser_counts_two_vault_outputs"}
 ]

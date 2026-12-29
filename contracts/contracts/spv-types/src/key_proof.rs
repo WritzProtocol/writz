@@ -26,11 +26,13 @@
 
 use soroban_sdk::{crypto::Hash, Address, Bytes, BytesN, Env};
 
+use crate::sig::recovers_key;
+
 const MAGIC: &[u8] = b"Bitcoin Signed Message:\n";
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Appends a Bitcoin CompactSize length.
-fn push_varint(out: &mut Bytes, n: u32) {
+pub(crate) fn push_varint(out: &mut Bytes, n: u32) {
     if n < 0xfd {
         out.push_back(n as u8);
     } else if n <= 0xffff {
@@ -94,16 +96,7 @@ pub fn signed_by(env: &Env, msg: &Bytes, signature: &BytesN<65>, pubkey: &BytesN
     rs.copy_from_slice(&sig[1..65]);
 
     let digest = signed_message_digest(env, msg);
-    let recovered = env
-        .crypto()
-        .secp256k1_recover(&digest, &BytesN::from_array(env, &rs), recovery_id)
-        .to_array();
-
-    // Recovered key is uncompressed: 0x04 || x || y. Compress and compare.
-    let mut compressed = [0u8; 33];
-    compressed[0] = if recovered[64] & 1 == 0 { 0x02 } else { 0x03 };
-    compressed[1..].copy_from_slice(&recovered[1..33]);
-    compressed == pubkey.to_array()
+    recovers_key(env, &digest, &rs, recovery_id, pubkey)
 }
 
 #[cfg(test)]
