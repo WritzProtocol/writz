@@ -93,6 +93,14 @@ describe("contract codes route through the deployed variant", () => {
     expect(e.contract?.code).toBe(99);
   });
 
+  it("tells a depositor whose key proof is refused to connect the wallet that sent the deposit", () => {
+    const e = describeError(code(25), { flow: "deposit" });
+    expect(e.contract?.variant).toBe("InvalidKeyProof");
+    expect(text(e)).toBe(
+      "The Bitcoin signature doesn't match the key this deposit is locked to. Nothing changed. Your BTC is safe in its lock. Connect the Bitcoin wallet that sent this deposit, then try again.",
+    );
+  });
+
   it("names Paused on the borrower and the lender flows", () => {
     expect(describeError(code(17), { flow: "borrow" }).headline).toBe("Writz is paused for maintenance.");
     const lend = describeError(code(17), { flow: "lend" });

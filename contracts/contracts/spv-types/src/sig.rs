@@ -30,7 +30,11 @@ const FIELD_MINUS_ORDER: [u8; 32] = [
 /// True when s is at most n / 2. Bitcoin nodes do not relay a higher one, and
 /// the host aborts on it.
 pub fn is_low_s(sig: &BytesN<65>) -> bool {
-    sig.to_array()[32..64] <= HALF_ORDER[..]
+    low_s(&sig.to_array()[32..64])
+}
+
+fn low_s(s: &[u8]) -> bool {
+    s <= &HALF_ORDER[..]
 }
 
 /// True when `sig` over `digest` was made by the compressed key `pubkey`.
@@ -45,18 +49,9 @@ pub fn is_low_s(sig: &BytesN<65>) -> bool {
 /// produces either of them.
 pub fn recovers_to(env: &Env, digest: &Hash<32>, sig: &BytesN<65>, pubkey: &BytesN<33>) -> bool {
     let bytes = sig.to_array();
-    let (r, s, recovery_id) = (&bytes[..32], &bytes[32..64], bytes[64]);
-    let r_limit = match recovery_id {
-        0 | 1 => &CURVE_ORDER,
-        2 | 3 => &FIELD_MINUS_ORDER,
-        _ => return false,
-    };
-    if r == [0; 32] || r >= &r_limit[..] || s == [0; 32] || !is_low_s(sig) {
-        return false;
-    }
     let mut rs = [0u8; 64];
     rs.copy_from_slice(&bytes[..64]);
-    recovers_key(env, digest, &rs, recovery_id as u32, pubkey)
+    recovers_key(env, digest, &rs, bytes[64], pubkey)
 }
 
 /// Checks one ladder signature: a high s first, then [`recovers_to`].
@@ -79,18 +74,28 @@ pub fn check_signature(
     Ok(())
 }
 
-/// Recovers the signer of `digest` and compares it with the compressed
-/// `pubkey`. The host aborts the call on a signature it cannot recover from.
+/// [`recovers_to`] for a signature already split into `r || s` and its
+/// recovery id, also used for a deposit's key proof.
 pub(crate) fn recovers_key(
     env: &Env,
     digest: &Hash<32>,
     rs: &[u8; 64],
-    recovery_id: u32,
+    recovery_id: u8,
     pubkey: &BytesN<33>,
 ) -> bool {
+    let (r, s) = rs.split_at(32);
+    let r_limit = match recovery_id {
+        0 | 1 => &CURVE_ORDER,
+        2 | 3 => &FIELD_MINUS_ORDER,
+        _ => return false,
+    };
+    if r == [0; 32] || r >= &r_limit[..] || s == [0; 32] || !low_s(s) {
+        return false;
+    }
+
     let recovered = env
         .crypto()
-        .secp256k1_recover(digest, &BytesN::from_array(env, rs), recovery_id)
+        .secp256k1_recover(digest, &BytesN::from_array(env, rs), recovery_id as u32)
         .to_array();
 
     // Recovered key is uncompressed: 0x04 || x || y. Compress and compare.

@@ -2,7 +2,7 @@
 
 extern crate std;
 
-use soroban_sdk::{testutils::Address as _, testutils::Ledger as _, Address, Bytes, BytesN, Env, Vec, U256};
+use soroban_sdk::{testutils::Address as _, testutils::Ledger as _, Address, Bytes, BytesN, Env, InvokeError, Vec, U256};
 
 use crate::{BitcoinSpvContract, BitcoinSpvContractClient, SPVError, SpvVerificationResult};
 use crate::crypto::{hash_merkle_pair, sha256d};
@@ -1539,11 +1539,55 @@ fn try_consume(
     depositor: &Address,
     c: &Claim,
 ) -> Result<BytesN<32>, SPVError> {
+    consume_or_abort(client, pool, depositor, c).unwrap_or_else(|abort| panic!("unexpected abort: {abort:?}"))
+}
+
+/// The contract's own result, or the error of a call the host aborted.
+fn consume_or_abort(
+    client: &BitcoinSpvContractClient<'_>,
+    pool: &Address,
+    depositor: &Address,
+    c: &Claim,
+) -> Result<Result<BytesN<32>, SPVError>, InvokeError> {
     match client.try_consume_writz_outpoint(pool, depositor, &c.raw_tx, &c.vout, &c.protocol, &c.user, &c.timelock, &c.sig) {
-        Ok(Ok(txid)) => Ok(txid),
-        Err(Ok(err)) => Err(err),
+        Ok(Ok(txid)) => Ok(Ok(txid)),
+        Err(Ok(err)) => Ok(Err(err)),
+        Err(Err(abort)) => Err(abort),
         other => panic!("unexpected result: {:?}", other.is_ok()),
     }
+}
+
+/// Copies of `sig`, a valid key proof, each past one bound of
+/// `spv_types::key_proof::signed_by`.
+fn malformed_key_proofs(env: &Env, sig: &BytesN<65>) -> [(&'static str, BytesN<65>); 7] {
+    let hex = |s: &str| -> [u8; 32] { core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()) };
+    let order = hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+    let above_half_order = hex("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1");
+    let field_minus_order = hex("000000000000000000000000000000014551231950b75fc4402da1722fc9baee");
+    let (r, s) = (1..33, 33..65);
+    [
+        ("r is zero", r.clone(), [0; 32], None),
+        ("s is zero", s.clone(), [0; 32], None),
+        ("r is the curve order", r.clone(), order, None),
+        ("s is the curve order", s.clone(), order, None),
+        ("s is above half the order", s, above_half_order, None),
+        ("recovery id 2, r + n is the field prime", r.clone(), field_minus_order, Some(33)),
+        ("recovery id 3, r + n is the field prime", r, field_minus_order, Some(34)),
+    ]
+    .map(|(name, at, value, header)| {
+        let mut bytes = sig.to_array();
+        bytes[at].copy_from_slice(&value);
+        bytes[0] = header.unwrap_or(bytes[0]);
+        (name, BytesN::from_array(env, &bytes))
+    })
+}
+
+/// `sig` with r = 5, which no curve point has as its x coordinate.
+fn key_proof_off_the_curve(env: &Env, sig: &BytesN<65>) -> BytesN<65> {
+    let mut bytes = sig.to_array();
+    bytes[1..33].copy_from_slice(&[0; 32]);
+    bytes[32] = 5;
+    BytesN::from_array(env, &bytes)
 }
 
 /// A claim on output `vout` of `raw_tx`, signed by `signer` for `pool` and
@@ -1614,6 +1658,45 @@ fn key_proof_copied_from_another_contracts_call_is_refused() {
     let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
     assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
     assert!(try_consume(&client, &pool, &depositor, &c).is_ok());
+}
+
+#[test]
+fn consuming_with_a_malformed_key_proof_is_refused_with_invalid_key_proof() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let mut c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+
+    for (name, sig) in malformed_key_proofs(&env, &c.sig.clone()) {
+        c.sig = sig;
+        assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Ok(Err(SPVError::InvalidKeyProof)), "{name}");
+    }
+}
+
+/// Known limit, see `spv_types::key_proof::signed_by`.
+#[test]
+fn a_key_proof_off_the_curve_aborts_and_records_nothing() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
+    let mut c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+    let good = c.sig.clone();
+
+    c.sig = key_proof_off_the_curve(&env, &good);
+    assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Err(InvokeError::Abort));
+    assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    // The same claim goes through with the valid proof.
+    c.sig = good;
+    assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Ok(Ok(txid)));
 }
 
 #[test]

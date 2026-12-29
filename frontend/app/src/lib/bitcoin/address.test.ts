@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as bitcoin from "bitcoinjs-lib";
 import {
   deriveDepositP2WSH,
   deriveP2WSH,
@@ -62,6 +63,21 @@ describe("deriveP2WSH", () => {
 
   test("rejects a user key equal to the protocol key", () => {
     expect(() => deriveP2WSH(G, G, 900_000)).toThrow("userPubkey must differ from protocolPubkey");
+  });
+
+  // The same two lists are in bitcoin-script/test/script.test.ts.
+  test.each([NaN, Infinity, -Infinity, -1, 0, 99_999, 100_000.5, 899_999.99, 499_999_999.5, 500_000_000, 600_053_000, 2 ** 31, 2 ** 32])(
+    "rejects timelock %p, which is not a block height",
+    (timelock) => {
+      expect(() => deriveP2WSH(G, G2, timelock)).toThrow(
+        `timelockHeight must be a block height ≥ 100000 and < 500000000 (got ${timelock})`,
+      );
+    },
+  );
+
+  test.each([100_000, 100_001, 499_999_999])("accepts timelock %p and encodes it exactly", (timelock) => {
+    const push = bitcoin.script.decompile(deriveP2WSH(G, G2, timelock).redeemScript)![6] as Buffer;
+    expect(bitcoin.script.number.decode(push, 5)).toBe(timelock);
   });
 });
 

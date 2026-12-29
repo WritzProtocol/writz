@@ -5,7 +5,7 @@ extern crate std;
 use soroban_sdk::{
     contract, contractimpl, testutils::{Address as _, Ledger},
     token::{Client as TokenClient, StellarAssetClient},
-    symbol_short, Address, Bytes, BytesN, Env, Vec,
+    symbol_short, Address, Bytes, BytesN, Env, InvokeError, Vec,
 };
 
 use spv_types::{Outpoint, SpvVerificationResult, TipStatus};
@@ -2418,15 +2418,54 @@ fn sign_deposit(s: &Setup) -> BytesN<65> {
 }
 
 fn try_deposit_signed(s: &Setup, key_sig: &BytesN<65>) -> Result<Outpoint, WritzLendError> {
+    deposit_or_abort(s, key_sig).unwrap_or_else(|abort| panic!("unexpected abort: {abort:?}"))
+}
+
+/// The contract's own result, or the error of a call the host aborted.
+fn deposit_or_abort(s: &Setup, key_sig: &BytesN<65>) -> Result<Result<Outpoint, WritzLendError>, InvokeError> {
     match s.client.try_deposit(
         &s.depositor, &fake_block_hash(&s.env), &fake_proof(&s.env), &0u32,
         &s.raw_tx, &s.spk, &TEST_TIMELOCK, &fake_user_pubkey(&s.env), key_sig,
         &payout_spk(&s.env), &deposit_ladder(s, &s.raw_tx),
     ) {
-        Ok(Ok(outpoint)) => Ok(outpoint),
-        Err(Ok(err)) => Err(err),
+        Ok(Ok(outpoint)) => Ok(Ok(outpoint)),
+        Err(Ok(err)) => Ok(Err(err)),
+        Err(Err(abort)) => Err(abort),
         other => panic!("unexpected deposit result: {:?}", other),
     }
+}
+
+/// Copies of `sig`, a valid key proof, each past one bound of
+/// `spv_types::key_proof::signed_by`.
+fn malformed_key_proofs(env: &Env, sig: &BytesN<65>) -> [(&'static str, BytesN<65>); 7] {
+    let hex = |s: &str| -> [u8; 32] { core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()) };
+    let order = hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+    let above_half_order = hex("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1");
+    let field_minus_order = hex("000000000000000000000000000000014551231950b75fc4402da1722fc9baee");
+    let (r, s) = (1..33, 33..65);
+    [
+        ("r is zero", r.clone(), [0; 32], None),
+        ("s is zero", s.clone(), [0; 32], None),
+        ("r is the curve order", r.clone(), order, None),
+        ("s is the curve order", s.clone(), order, None),
+        ("s is above half the order", s, above_half_order, None),
+        ("recovery id 2, r + n is the field prime", r.clone(), field_minus_order, Some(33)),
+        ("recovery id 3, r + n is the field prime", r, field_minus_order, Some(34)),
+    ]
+    .map(|(name, at, value, header)| {
+        let mut bytes = sig.to_array();
+        bytes[at].copy_from_slice(&value);
+        bytes[0] = header.unwrap_or(bytes[0]);
+        (name, BytesN::from_array(env, &bytes))
+    })
+}
+
+/// `sig` with r = 5, which no curve point has as its x coordinate.
+fn key_proof_off_the_curve(env: &Env, sig: &BytesN<65>) -> BytesN<65> {
+    let mut bytes = sig.to_array();
+    bytes[1..33].copy_from_slice(&[0; 32]);
+    bytes[32] = 5;
+    BytesN::from_array(env, &bytes)
 }
 
 #[test]
@@ -2475,6 +2514,27 @@ fn a_signature_with_an_uncompressed_key_header_is_rejected() {
     let mut sig = sign_deposit(&s).to_array();
     sig[0] = 27; // uncompressed-key header
     assert_eq!(try_deposit_signed(&s, &BytesN::from_array(&s.env, &sig)), Err(WritzLendError::InvalidKeyProof));
+}
+
+#[test]
+fn a_malformed_key_proof_is_refused_with_invalid_key_proof() {
+    let s = setup();
+    for (name, sig) in malformed_key_proofs(&s.env, &sign_deposit(&s)) {
+        assert_eq!(deposit_or_abort(&s, &sig), Ok(Err(WritzLendError::InvalidKeyProof)), "{name}");
+    }
+}
+
+/// Known limit, see `spv_types::key_proof::signed_by`.
+#[test]
+fn a_key_proof_off_the_curve_aborts_and_stores_nothing() {
+    let s = setup();
+    let good = sign_deposit(&s);
+    assert_eq!(deposit_or_abort(&s, &key_proof_off_the_curve(&s.env, &good)), Err(InvokeError::Abort));
+    let outpoint = Outpoint { txid: mock_txid(&s.env), vout: 0 };
+    assert!(s.client.get_position(&outpoint).is_none());
+    assert_eq!(s.client.get_ladder(&outpoint), None);
+    // The same deposit goes through with the valid proof.
+    assert_eq!(deposit_or_abort(&s, &good), Ok(Ok(outpoint)));
 }
 
 // ── Interest is priced per interval (GHSA-c9gg-c476-9vc8, GHSA-frj5-5wmv-wvm3) ──
