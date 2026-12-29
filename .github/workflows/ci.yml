@@ -50,6 +50,7 @@ jobs:
               - '.github/workflows/ci.yml'
             bitcoin_script:
               - 'bitcoin-script/**'
+              - 'test-vectors/**'
               - '.github/workflows/ci.yml'
             contracts:
               - 'contracts/**'
@@ -385,6 +386,55 @@ jobs:
       - run: bun run lint
       - run: bun test
 
+  # The unit tests check the ladder against itself. This runs the shared
+  # vectors through Bitcoin Core: borrowers sign these transactions weeks
+  # before they are used, so a wrong byte would only show when one is needed.
+  bitcoin-script-ladder-vectors:
+    name: bitcoin-script ladder vectors (regtest)
+    needs: changes
+    if: needs.changes.outputs.bitcoin_script == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bitcoin-script
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+      - run: bun install --frozen-lockfile
+      - name: The committed file matches the builder
+        run: bun run vectors --check
+      # bitcoin/bitcoin:32.1, pinned by digest. The image is not published by
+      # the Bitcoin Core project: its bitcoind was compared with the one in the
+      # bitcoincore.org release (amd64 and arm64) and is the same file. The
+      # relay fee is the 1 sat/vbyte the rung fee must cover, ten times the
+      # default of this release.
+      # `timeout` and not `timeout-minutes`: a job stopped by the latter counts
+      # as cancelled, which the CI summary does not treat as a failure.
+      - name: Start a Bitcoin Core regtest node
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          timeout 300 docker run -d --name bitcoind -p 127.0.0.1:18443:18443 \
+            bitcoin/bitcoin@sha256:4c7b3041e3be2f48ed8422d235067d583f5bc37d157682932a29fa4f437dfec8 \
+            -regtest -connect=0 -minrelaytxfee=0.00001 \
+            -rpcbind=0.0.0.0 -rpcallowip=0.0.0.0/0 -rpcuser=writz -rpcpassword="$password"
+          echo "BITCOIN_RPC_URL=http://writz:$password@127.0.0.1:18443" >> "$GITHUB_ENV"
+      - name: Bitcoin Core accepts every signed rung
+        run: timeout 300 bun run vectors:regtest
+      - name: SHA-256 of the vector file
+        run: sha256sum ../test-vectors/ladder/v1.json
+      - name: Node logs on failure
+        if: failure()
+        run: docker logs bitcoind | tail -100
+
   contracts:
     name: contracts v1 (clippy + cargo test)
     needs: changes
@@ -553,6 +603,7 @@ jobs:
       - relayer
       - relayer-docker-build
       - bitcoin-script
+      - bitcoin-script-ladder-vectors
       - contracts
       - contracts-wasm-size
       - e2e-local
