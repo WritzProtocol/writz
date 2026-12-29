@@ -8,6 +8,8 @@ import { formatBtc, shortAddress } from "@/lib/borrow/journey";
 import { btcTxUrl } from "@/lib/explorer";
 import { blockDate } from "@/lib/loan/model";
 import { reclaimWindow } from "@/lib/reclaim/model";
+import { downloadDepositDetails } from "@/lib/reclaim/download";
+import { pendingDeposits, type DismissedDeposit } from "@/lib/flow/pendingDeposit";
 import type { Position } from "@/lib/position/types";
 import type { MockWorld } from "@/lib/mock/types";
 import { ExternalLink, Notice } from "@/components/ui";
@@ -27,6 +29,7 @@ interface LoanLock {
 }
 
 const noop = () => () => {};
+const NO_REMOVED: readonly DismissedDeposit[] = [];
 
 function loanFromUrl(): number | null {
   const raw = new URLSearchParams(window.location.search).get("loan");
@@ -128,6 +131,48 @@ function LoanCard({ lock, tip, now, detailed }: { lock: LoanLock; tip: number | 
   );
 }
 
+/** A deposit removed from the borrow page because it could never become a loan: only its details on this device remain. */
+function RemovedCard({ d, tip, now }: { d: DismissedDeposit; tip: number | null; now: number }) {
+  const lock: LoanLock = { n: 0, height: d.timelockHeight, lockAddress: d.p2wsh, txid: d.btcTxid, vout: d.vout ?? null, sats: BigInt(d.sats) };
+  const id = `rc-removed-${d.btcTxid.slice(0, 8)}`;
+  return (
+    <section className={rc.loan} aria-labelledby={id}>
+      <h3 id={id} className={rc.h3}>
+        Removed deposit
+      </h3>
+      <When lock={lock} tip={tip} now={now} />
+      <dl className={rc.facts}>
+        <div>
+          <dt>Lock address</dt>
+          <dd className="mono" aria-label={d.p2wsh}>
+            {shortAddress(d.p2wsh, 10, 8)}
+          </dd>
+        </div>
+        <div>
+          <dt>Deposit transaction</dt>
+          <dd>
+            <ExternalLink href={btcTxUrl(d.btcTxid)} className={ui.monoLink}>
+              {shortAddress(d.btcTxid, 8, 8)}
+            </ExternalLink>
+            <span className={ui.muted}>
+              {d.vout !== undefined ? `, output ${d.vout}` : ", the output paying the lock address"}
+            </span>
+          </dd>
+        </div>
+        <div>
+          <dt>Amount locked</dt>
+          <dd className="mono">{formatBtc(BigInt(d.sats))} BTC</dd>
+        </div>
+      </dl>
+      <div className={ui.actions}>
+        <button type="button" className={ui.btn("line", "sm")} onClick={() => downloadDepositDetails(d)}>
+          Download details
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function LoansSkeleton() {
   return (
     <div aria-hidden="true">
@@ -161,12 +206,19 @@ export function ReclaimLoans() {
   const [now] = useState(() => Date.now());
   const tipRead = useRead(world ? null : "tip", () => fetchTipHeight(config.bitcoin.apiUrl));
   const tip = world ? (world.chain.btcTipHeight ?? null) : tipRead.kind === "ok" ? tipRead.value : null;
+  const owner = a.stellar.address;
+  const stored = useSyncExternalStore(
+    pendingDeposits.subscribeDismissed,
+    () => (owner ? pendingDeposits.dismissed(owner) : NO_REMOVED),
+    () => NO_REMOVED,
+  );
 
   if (!mounted || !a.walletsKnown) return <LoansSkeleton />;
   const all = world ? mockLocks(world) : a.positions.map(lockOf);
   const shown = requested !== null ? all.filter((l) => l.n === requested) : all;
+  const removed = requested !== null ? NO_REMOVED : world ? (world.reclaim?.removed ?? NO_REMOVED) : stored;
 
-  if (shown.length === 0) {
+  if (shown.length === 0 && removed.length === 0) {
     return (
       <Notice tone="neutral" label="Your loans">
         <p>
@@ -181,6 +233,9 @@ export function ReclaimLoans() {
     <div className={rc.loans}>
       {shown.map((l) => (
         <LoanCard key={l.n} lock={l} tip={tip} now={now} detailed={requested !== null || shown.length === 1} />
+      ))}
+      {removed.map((d) => (
+        <RemovedCard key={d.btcTxid} d={d} tip={tip} now={now} />
       ))}
     </div>
   );

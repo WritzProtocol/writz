@@ -86,12 +86,14 @@ export function chainPosition(n: number, over: Partial<ChainPosition> = {}): Cha
   const debt = over.debtStroops ?? 0n;
   return {
     txid: btcTxid(n),
+    vout: 0,
     status: "active",
     depositor: STELLAR_ADDRESS,
     collateralSats: COLLATERAL_SATS,
     debtStroops: debt,
     storedDebtStroops: debt,
     timelockHeight: TIMELOCK,
+    maturityHeight: (over.timelockHeight ?? TIMELOCK) - 4_320,
     userPubkey: BTC_PUBKEY,
     scriptPubKey: "0020" + "11".repeat(32),
     ledger: 1_000,
@@ -169,6 +171,17 @@ export const loans = {
       createdAt: now - 30 * 86_400_000,
     }),
     relayer: { liquidation: { found: false, complete: false } },
+  }),
+  /** Not repaid in time: written off on chain, the BTC still locked until its timelock. */
+  defaulted: (n: number, now: number): MockPosition =>
+    open(n, now, { status: "defaulted", debtStroops: 0n }, "defaulted", { debtStroops: debtForRatio(200).toString() }),
+  /** Written off, and the timelock has opened: the borrower can reclaim the BTC. */
+  defaultedReclaimable: (n: number, now: number): MockPosition => ({
+    ...open(n, now, { status: "defaulted", debtStroops: 0n, timelockHeight: TIP - 10 }, "defaulted", {
+      debtStroops: debtForRatio(200).toString(),
+      timelockHeight: TIP - 10,
+    }),
+    reclaimable: true,
   }),
   /** Repaid from another device: this device last saw debt, the chain has it closed. */
   repaidElsewhere: (n: number, now: number): MockPosition =>

@@ -55,7 +55,7 @@ CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-
 - No Bitcoin mainnet, testnet3 or testnet4 verification. Signet only.
 - No Writz contract on Stellar mainnet.
 - No relayer integration route other than those listed below (the rest serve the Writz app); no API keys; no webhooks.
-- External contracts cannot call `bitcoin-spv.consume_deposit` (admin-registered consumers only).
+- External contracts cannot write the Writz namespace of the replay registry: `consume_writz_outpoint` needs a key proof naming the calling contract. They record outputs in their own namespace with `consume_outpoint`.
 
 ---
 
@@ -72,7 +72,10 @@ fn get_header(block_hash: BytesN<32>) -> Option<HeaderEntry>;
     // { prev: BytesN<32>, merkle_root: BytesN<32>, height: u32, bits: u32, time: u32, period_start_time: u32, chainwork: U256 }
 fn get_canonical_hash(height: u32) -> Option<BytesN<32>>;
 fn get_checkpoint() -> Option<Checkpoint>;
-fn is_deposit_consumed(txid: BytesN<32>) -> bool;
+// Replay registry: each output (txid, vout) at most once per namespace.
+// Namespace is an enum: Writz | Caller(Address).
+fn consume_outpoint(consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError>; // consumer.require_auth()
+fn is_outpoint_consumed(namespace: Namespace, txid: BytesN<32>, vout: u32) -> bool;
 
 pub struct SpvVerificationResult {
     pub txid: BytesN<32>,       // SHA256d(raw_tx), INTERNAL byte order
@@ -91,18 +94,30 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 ```rust
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
-    //   borrow_index: i128, index_ledger: u32, last_keeper_heartbeat: u64 }
+    //   borrow_index: i128, index_ledger: u32, unabsorbed_loss: i128, recovery_index: i128 }
+    // The last two: contracts built from this repo; deployed testnet instances predate them
+    // and return last_keeper_heartbeat: u64 instead
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
-fn get_position(txid: BytesN<32>) -> Option<Position>;   // txid of the BTC deposit, internal order
-fn get_health_ratio_bp(txid: BytesN<32>) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
+// Outpoint { txid: BytesN<32>, vout: u32 }: the BTC deposit txid in internal order and the index of
+// its collateral output. The deployed testnet instance predates it and takes the txid alone.
+fn get_position(outpoint: Outpoint) -> Option<Position>;
+fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
 ```
 
 ```rust
 // Lender side: permissionless writes, the supplier signs. Amounts in TEST_USDC_SAC stroops.
 fn supply_usdc(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
 fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendError>;
+// Anyone, no signature: writes off a loan still owing USDC once the tip reaches its timelock
+// height minus 287. Reserve first, then every lender's balance through supply_index.
+fn write_off(outpoint: Outpoint) -> Result<(), WritzLendError>;
+// The payer signs: brings USDC into an impaired pool, unabsorbed loss first, then every lender
+// back to its value before the loss. All or nothing: amount below get_recovery_need() fails with
+// #88 CoverBelowNeed. Pulls amount, refunds amount - used in the same call, returns used.
+fn cover_loss(from: Address, amount: i128) -> Result<i128, WritzLendError>;
+fn get_recovery_need() -> Result<i128, WritzLendError>;  // USDC stroops; 0 when the pool is not impaired
 ```
 
 Indexes are scaled by 10^18. Lender yield is the interest Bitcoin borrowers pay: `get_supply_rate_bp` is variable and reads `0` while nothing, or very little, is borrowed, so read it live and never present a fixed APY. `get_supply_balance` includes accrued interest. `withdraw_supply` fails with #13 InsufficientSupply above the lender's balance and #11 InsufficientLiquidity above what is not lent out; `supply_usdc` fails with #17 Paused while the pool is paused, and the supplier needs a trustline to the test USDC (without one, simulation fails inside the token contract). Generate a typed client from the deployed ID for anything else; the full list is in [Contract Reference](/developers/contract-reference).

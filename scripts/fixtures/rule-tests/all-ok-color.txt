@@ -1,0 +1,6 @@
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/deps/demo_crate-0123456789abcdef)
+
+running 2 tests
+test test::first ... [32mok[0m
+test test::second - should panic ... [32mok[0m
+test result: ok.

@@ -221,7 +221,7 @@ spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_spk);
 ```
 
-And store the txids you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours.
+And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`); the testnet instance deployed on 2026-11-19 predates it.
 
 The complete contract, with tests, is [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check): it accepts a Bitcoin payment of at least N sats to a given scriptPubKey, once per txid. It was deployed to testnet and run against the real `bitcoin-spv` with the proof above; its README has the commands.
 
@@ -240,7 +240,7 @@ stellar contract invoke --id $LEND --network testnet --source-account $READER --
 "50007069"
 ```
 
-`READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `50007069` is 5.0007069 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take a deposit txid in internal byte order; `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
+`last_keeper_heartbeat` is specific to the testnet instance deployed on 2026-11-19: the current contract no longer has it. `READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `50007069` is 5.0007069 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take the position's collateral outpoint, `{ txid, vout }`: the deposit txid in internal byte order and the index of the output that holds the collateral (the testnet instance deployed on 2026-11-19 predates this and takes the txid alone); `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
 
 `supply_usdc` and `withdraw_supply` are permissionless writes signed by the supplier; [section 7](#7-earn-yield-on-usdc-as-a-lender) covers them. Borrowing needs a real signet deposit to the Writz script, which is what the [testnet app](https://testnet.writz.xyz) does for you.
 

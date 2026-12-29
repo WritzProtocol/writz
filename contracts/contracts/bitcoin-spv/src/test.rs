@@ -2,7 +2,7 @@
 
 extern crate std;
 
-use soroban_sdk::{testutils::Address as _, testutils::Ledger as _, Address, Bytes, BytesN, Env, Vec, U256};
+use soroban_sdk::{testutils::Address as _, testutils::Ledger as _, Address, Bytes, BytesN, Env, InvokeError, Vec, U256};
 
 use crate::{BitcoinSpvContract, BitcoinSpvContractClient, SPVError, SpvVerificationResult};
 use crate::crypto::{hash_merkle_pair, sha256d};
@@ -1448,44 +1448,585 @@ fn nibble(c: u8) -> u8 {
     }
 }
 
-// GHSA-2975-ggwh-pxw5: one deposit txid can be consumed once, and only by a
-// registered lending contract.
-#[test]
-fn consume_deposit_once_and_only_for_registered_consumers() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admin) = new_client(&env);
-    let lend = Address::generate(&env);
-    let txid = BytesN::<32>::from_array(&env, &[7u8; 32]);
+// ══════════════════════════════════════════════════════════════════════════════
+// Replay registry
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// Each Bitcoin output (`txid`, `vout`) is recorded at most once per
+// namespace. The Writz namespace is written only for an output locked under
+// the Writz script, with a key proof by the depositor key that script
+// commits to; any other contract writes under its own address.
 
-    assert_eq!(
-        client.try_consume_deposit(&lend, &txid),
-        Err(Ok(SPVError::NotAConsumer)),
-    );
+use crate::Namespace;
+use k256::ecdsa::SigningKey;
 
-    client.set_consumer(&admin, &lend, &true);
-    client.consume_deposit(&lend, &txid);
-    assert!(client.is_deposit_consumed(&txid));
+/// The Writz test timelock: 5,000 blocks above the first block after the
+/// checkpoint, inside the 1,008..=105,000 window `writz-lend` enforces.
+const WRITZ_TIMELOCK: u32 = CP_HEIGHT + 1 + 5_000;
 
-    assert_eq!(
-        client.try_consume_deposit(&lend, &txid),
-        Err(Ok(SPVError::TxidAlreadyConsumed)),
-    );
+fn signing_key(tag: u8) -> SigningKey {
+    SigningKey::from_slice(&[tag; 32]).unwrap()
+}
+
+fn compressed(env: &Env, key: &SigningKey) -> BytesN<33> {
+    let point = key.verifying_key().to_encoded_point(true);
+    let mut out = [0u8; 33];
+    out.copy_from_slice(point.as_bytes());
+    BytesN::from_array(env, &out)
+}
+
+fn protocol_key(env: &Env) -> BytesN<33> {
+    compressed(env, &signing_key(0x51))
+}
+
+fn borrower(tag: u8) -> SigningKey {
+    signing_key(tag)
+}
+
+/// The Writz scriptPubKey for `protocol`, `user` and `timelock`.
+fn writz_spk(env: &Env, protocol: &BytesN<33>, user: &BytesN<33>, timelock: u32) -> std::vec::Vec<u8> {
+    let spk = spv_types::script::p2wsh_script_pubkey(env, protocol, user, timelock);
+    let mut out = std::vec![0u8; spk.len() as usize];
+    spk.copy_into_slice(&mut out);
+    out
+}
+
+/// A non-coinbase transaction without witness data paying `outputs`.
+fn tx_paying(outputs: &[(u64, std::vec::Vec<u8>)]) -> std::vec::Vec<u8> {
+    let mut tx = std::vec::Vec::new();
+    tx.extend_from_slice(&2u32.to_le_bytes());
+    tx.push(0x01);
+    tx.extend_from_slice(&[0x33u8; 32]);
+    tx.extend_from_slice(&0u32.to_le_bytes());
+    tx.push(0x00);
+    tx.extend_from_slice(&0xffff_fffdu32.to_le_bytes());
+    tx.push(outputs.len() as u8);
+    for (value, spk) in outputs {
+        tx.extend_from_slice(&value.to_le_bytes());
+        tx.push(spk.len() as u8);
+        tx.extend_from_slice(spk);
+    }
+    tx.extend_from_slice(&0u32.to_le_bytes());
+    tx
+}
+
+/// A BIP-137 signature by `key` over the deposit message for `contract`,
+/// `depositor` and the txid of `raw_tx`, as a wallet would produce it.
+fn key_sig(env: &Env, key: &SigningKey, contract: &Address, depositor: &Address, raw_tx: &[u8]) -> BytesN<65> {
+    let txid = BytesN::from_array(env, &sha256d_bytes(env, raw_tx));
+    let msg = spv_types::key_proof::deposit_message(env, contract, depositor, &txid);
+    let digest = spv_types::key_proof::signed_message_digest(env, &msg).to_array();
+    let (sig, recid) = key.sign_prehash_recoverable(&digest).unwrap();
+    let mut out = [0u8; 65];
+    out[0] = 31 + recid.to_byte();
+    out[1..].copy_from_slice(&sig.to_bytes());
+    BytesN::from_array(env, &out)
+}
+
+/// One Writz output claim, as a lending contract submits it.
+struct Claim {
+    raw_tx: Bytes,
+    vout: u32,
+    protocol: BytesN<33>,
+    user: BytesN<33>,
+    timelock: u32,
+    sig: BytesN<65>,
+}
+
+fn try_consume(
+    client: &BitcoinSpvContractClient<'_>,
+    pool: &Address,
+    depositor: &Address,
+    c: &Claim,
+) -> Result<BytesN<32>, SPVError> {
+    consume_or_abort(client, pool, depositor, c).unwrap_or_else(|abort| panic!("unexpected abort: {abort:?}"))
+}
+
+/// The contract's own result, or the error of a call the host aborted.
+fn consume_or_abort(
+    client: &BitcoinSpvContractClient<'_>,
+    pool: &Address,
+    depositor: &Address,
+    c: &Claim,
+) -> Result<Result<BytesN<32>, SPVError>, InvokeError> {
+    match client.try_consume_writz_outpoint(pool, depositor, &c.raw_tx, &c.vout, &c.protocol, &c.user, &c.timelock, &c.sig) {
+        Ok(Ok(txid)) => Ok(Ok(txid)),
+        Err(Ok(err)) => Ok(Err(err)),
+        Err(Err(abort)) => Err(abort),
+        other => panic!("unexpected result: {:?}", other.is_ok()),
+    }
+}
+
+/// Copies of `sig`, a valid key proof, each past one bound of
+/// `spv_types::key_proof::signed_by`.
+fn malformed_key_proofs(env: &Env, sig: &BytesN<65>) -> [(&'static str, BytesN<65>); 7] {
+    let hex = |s: &str| -> [u8; 32] { core::array::from_fn(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()) };
+    let order = hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+    let above_half_order = hex("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a1");
+    let field_minus_order = hex("000000000000000000000000000000014551231950b75fc4402da1722fc9baee");
+    let (r, s) = (1..33, 33..65);
+    [
+        ("r is zero", r.clone(), [0; 32], None),
+        ("s is zero", s.clone(), [0; 32], None),
+        ("r is the curve order", r.clone(), order, None),
+        ("s is the curve order", s.clone(), order, None),
+        ("s is above half the order", s, above_half_order, None),
+        ("recovery id 2, r + n is the field prime", r.clone(), field_minus_order, Some(33)),
+        ("recovery id 3, r + n is the field prime", r, field_minus_order, Some(34)),
+    ]
+    .map(|(name, at, value, header)| {
+        let mut bytes = sig.to_array();
+        bytes[at].copy_from_slice(&value);
+        bytes[0] = header.unwrap_or(bytes[0]);
+        (name, BytesN::from_array(env, &bytes))
+    })
+}
+
+/// `sig` with r = 5, which no curve point has as its x coordinate.
+fn key_proof_off_the_curve(env: &Env, sig: &BytesN<65>) -> BytesN<65> {
+    let mut bytes = sig.to_array();
+    bytes[1..33].copy_from_slice(&[0; 32]);
+    bytes[32] = 5;
+    BytesN::from_array(env, &bytes)
+}
+
+/// A claim on output `vout` of `raw_tx`, signed by `signer` for `pool` and
+/// `depositor`, naming `user` as the depositor key.
+fn claim(env: &Env, raw_tx: &[u8], vout: u32, user: &BytesN<33>, signer: &SigningKey, pool: &Address, depositor: &Address) -> Claim {
+    Claim {
+        raw_tx: Bytes::from_slice(env, raw_tx),
+        vout,
+        protocol: protocol_key(env),
+        user: user.clone(),
+        timelock: WRITZ_TIMELOCK,
+        sig: key_sig(env, signer, pool, depositor, raw_tx),
+    }
 }
 
 #[test]
-fn set_consumer_by_non_admin_fails() {
+fn two_writz_outputs_of_one_tx_register_as_two_entries() {
     let env = Env::default();
     env.mock_all_auths();
-    let (client, _admin) = new_client(&env);
-    let stranger = Address::generate(&env);
-    let lend = Address::generate(&env);
-    assert_eq!(
-        client.try_set_consumer(&stranger, &lend, &true),
-        Err(Ok(SPVError::Unauthorized)),
-    );
+    let (client, _) = new_client(&env);
+    let pool = Address::generate(&env);
+    let (alice, bob) = (Address::generate(&env), Address::generate(&env));
+    let (a_key, b_key) = (borrower(0x42), borrower(0x43));
+    let (a_pub, b_pub) = (compressed(&env, &a_key), compressed(&env, &b_key));
+    let p = protocol_key(&env);
+    let tx = tx_paying(&[
+        (500_000, writz_spk(&env, &p, &a_pub, WRITZ_TIMELOCK)),
+        (700_000, writz_spk(&env, &p, &b_pub, WRITZ_TIMELOCK)),
+    ]);
+    let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
+
+    assert_eq!(try_consume(&client, &pool, &alice, &claim(&env, &tx, 0, &a_pub, &a_key, &pool, &alice)), Ok(txid.clone()));
+    assert_eq!(try_consume(&client, &pool, &bob, &claim(&env, &tx, 1, &b_pub, &b_key, &pool, &bob)), Ok(txid.clone()));
+    assert!(client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    assert!(client.is_outpoint_consumed(&Namespace::Writz, &txid, &1));
+    assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &2));
 }
 
+#[test]
+fn same_outpoint_twice_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+
+    assert!(try_consume(&client, &pool, &depositor, &c).is_ok());
+    assert_eq!(try_consume(&client, &pool, &depositor, &c), Err(SPVError::OutpointAlreadyConsumed));
+}
+
+#[test]
+fn key_proof_copied_from_another_contracts_call_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, other, depositor) = (Address::generate(&env), Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    // Signed for `pool`, submitted by `other`: the message is rebuilt with
+    // the real caller, so the signature does not match.
+    let c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+
+    assert_eq!(try_consume(&client, &other, &depositor, &c), Err(SPVError::InvalidKeyProof));
+    let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
+    assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    assert!(try_consume(&client, &pool, &depositor, &c).is_ok());
+}
+
+#[test]
+fn consuming_with_a_malformed_key_proof_is_refused_with_invalid_key_proof() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let mut c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+
+    for (name, sig) in malformed_key_proofs(&env, &c.sig.clone()) {
+        c.sig = sig;
+        assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Ok(Err(SPVError::InvalidKeyProof)), "{name}");
+    }
+}
+
+/// Known limit, see `spv_types::key_proof::signed_by`.
+#[test]
+fn a_key_proof_off_the_curve_aborts_and_records_nothing() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
+    let mut c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+    let good = c.sig.clone();
+
+    c.sig = key_proof_off_the_curve(&env, &good);
+    assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Err(InvokeError::Abort));
+    assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    // The same claim goes through with the valid proof.
+    c.sig = good;
+    assert_eq!(consume_or_abort(&client, &pool, &depositor, &c), Ok(Ok(txid)));
+}
+
+#[test]
+fn one_borrowers_signature_cannot_consume_another_borrowers_output() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, mallory) = (Address::generate(&env), Address::generate(&env));
+    let (a_key, b_key) = (borrower(0x42), borrower(0x43));
+    let (a_pub, b_pub) = (compressed(&env, &a_key), compressed(&env, &b_key));
+    let p = protocol_key(&env);
+    let tx = tx_paying(&[
+        (500_000, writz_spk(&env, &p, &a_pub, WRITZ_TIMELOCK)),
+        (700_000, writz_spk(&env, &p, &b_pub, WRITZ_TIMELOCK)),
+    ]);
+
+    // Output 1 commits to Bob's key: Alice's key does not build its script...
+    let own_key = claim(&env, &tx, 1, &a_pub, &a_key, &pool, &mallory);
+    assert_eq!(try_consume(&client, &pool, &mallory, &own_key), Err(SPVError::OutputScriptMismatch));
+    // ...and naming Bob's key needs Bob's signature.
+    let bobs_key = claim(&env, &tx, 1, &b_pub, &a_key, &pool, &mallory);
+    assert_eq!(try_consume(&client, &pool, &mallory, &bobs_key), Err(SPVError::InvalidKeyProof));
+}
+
+#[test]
+fn an_output_whose_script_is_not_the_writz_script_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let mut p2wpkh = std::vec![0x00u8, 0x14];
+    p2wpkh.extend_from_slice(&[0x99u8; 20]);
+    let other_timelock = writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK + 1);
+    let tx = tx_paying(&[(500_000, p2wpkh), (500_000, other_timelock)]);
+
+    for vout in [0, 1] {
+        let c = claim(&env, &tx, vout, &user, &key, &pool, &depositor);
+        assert_eq!(try_consume(&client, &pool, &depositor, &c), Err(SPVError::OutputScriptMismatch));
+    }
+}
+
+#[test]
+fn an_output_for_one_protocol_key_is_consumed_only_with_that_keys_script() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let (key_a, key_b) = (protocol_key(&env), compressed(&env, &signing_key(0x52)));
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &key_a, &user, WRITZ_TIMELOCK))]);
+    let mut c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+
+    // Any protocol key is accepted, but an output has one script: claimed
+    // with key B, the output built for key A does not match.
+    c.protocol = key_b;
+    assert_eq!(try_consume(&client, &pool, &depositor, &c), Err(SPVError::OutputScriptMismatch));
+    c.protocol = key_a;
+    assert!(try_consume(&client, &pool, &depositor, &c).is_ok());
+}
+
+#[test]
+fn an_output_index_past_the_last_output_is_refused() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let c = claim(&env, &tx, 1, &user, &key, &pool, &depositor);
+    assert_eq!(try_consume(&client, &pool, &depositor, &c), Err(SPVError::OutputNotFound));
+}
+
+#[test]
+fn caller_and_writz_namespaces_do_not_block_each_other() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, _) = new_client(&env);
+    let (pool, depositor, app, other_app) =
+        (Address::generate(&env), Address::generate(&env), Address::generate(&env), Address::generate(&env));
+    let (a_key, b_key) = (borrower(0x42), borrower(0x43));
+    let (a_pub, b_pub) = (compressed(&env, &a_key), compressed(&env, &b_key));
+    let p = protocol_key(&env);
+    let tx = tx_paying(&[
+        (500_000, writz_spk(&env, &p, &a_pub, WRITZ_TIMELOCK)),
+        (700_000, writz_spk(&env, &p, &b_pub, WRITZ_TIMELOCK)),
+    ]);
+    let txid = BytesN::from_array(&env, &sha256d_bytes(&env, &tx));
+
+    // A caller entry first, then the Writz entry for the same output.
+    client.consume_outpoint(&app, &txid, &0);
+    assert!(!client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    assert!(try_consume(&client, &pool, &depositor, &claim(&env, &tx, 0, &a_pub, &a_key, &pool, &depositor)).is_ok());
+
+    // The Writz entry first, then a caller entry for the same output.
+    assert!(try_consume(&client, &pool, &depositor, &claim(&env, &tx, 1, &b_pub, &b_key, &pool, &depositor)).is_ok());
+    client.consume_outpoint(&app, &txid, &1);
+
+    // Each caller has its own namespace, and refuses its own repeat.
+    client.consume_outpoint(&other_app, &txid, &0);
+    assert!(client.is_outpoint_consumed(&Namespace::Caller(app.clone()), &txid, &0));
+    assert!(client.is_outpoint_consumed(&Namespace::Caller(other_app), &txid, &0));
+    assert!(!client.is_outpoint_consumed(&Namespace::Caller(pool), &txid, &0));
+    assert_eq!(client.try_consume_outpoint(&app, &txid, &0), Err(Ok(SPVError::OutpointAlreadyConsumed)));
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn consume_writz_outpoint_requires_the_consumers_authorization() {
+    let env = Env::default();
+    let (client, _) = new_client(&env);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+    client.consume_writz_outpoint(&pool, &depositor, &c.raw_tx, &c.vout, &c.protocol, &c.user, &c.timelock, &c.sig);
+}
+
+#[test]
+#[should_panic(expected = "Error(Auth, InvalidAction)")]
+fn consume_outpoint_requires_the_callers_authorization() {
+    let env = Env::default();
+    let (client, _) = new_client(&env);
+    let app = Address::generate(&env);
+    client.consume_outpoint(&app, &BytesN::from_array(&env, &[7u8; 32]), &0);
+}
+
+// ── Several real `writz-lend` pools on one light client ──────────────────────
+
+/// A Writz deposit proven on a light client: a block holding a coinbase and
+/// the deposit transaction at index 1, one confirmation deep, its tree depth
+/// recorded.
+struct ProvenDeposit<'a> {
+    light: Light<'a>,
+    usdc: Address,
+    protocol: BytesN<33>,
+    depositor: Address,
+    key: SigningKey,
+    user: BytesN<33>,
+    block_hash: BytesN<32>,
+    proof: Vec<BytesN<32>>,
+    raw_tx: std::vec::Vec<u8>,
+    spk: Bytes,
+}
+
+fn proven_deposit(env: &Env) -> ProvenDeposit<'_> {
+    let light = new_light(env);
+    let protocol = protocol_key(env);
+    let key = borrower(0x42);
+    let user = compressed(env, &key);
+    let spk = writz_spk(env, &protocol, &user, WRITZ_TIMELOCK);
+    let raw_tx = tx_paying(&[(500_000, spk.clone())]);
+    let txs = [coinbase_tx(0), raw_tx.clone()];
+    let txids: std::vec::Vec<[u8; 32]> = txs.iter().map(|tx| sha256d_bytes(env, tx)).collect();
+    let headers = mine_chain(env, &CP_HASH, &[compute_merkle_root(env, &txids)], T0 + 1);
+    light.client.submit_headers(&to_sdk_headers(env, &headers));
+    let block_hash = hash_header(env, &headers[0]);
+    let coinbase_proof = to_sdk_proof(env, &compute_merkle_proof(env, &txids, 0));
+    light.client.register_block_depth(&block_hash, &Bytes::from_slice(env, &txs[0]), &coinbase_proof);
+    let admin = Address::generate(env);
+    let usdc = env.register_stellar_asset_contract_v2(admin).address();
+    ProvenDeposit {
+        light,
+        usdc,
+        protocol,
+        depositor: Address::generate(env),
+        key,
+        user,
+        block_hash,
+        proof: to_sdk_proof(env, &compute_merkle_proof(env, &txids, 1)),
+        raw_tx,
+        spk: Bytes::from_slice(env, &spk),
+    }
+}
+
+/// A P2WPKH scriptPubKey for a key hash of `byte`s. The pools' keeper is paid
+/// to `0x22` and the depositor's remainder to `0x77`.
+fn p2wpkh_spk(env: &Env, byte: u8) -> Bytes {
+    Bytes::from_slice(env, &[&[0x00, 0x14][..], &[byte; 20]].concat())
+}
+
+/// The depositor's signatures over the 10 liquidation transactions of the
+/// proven output.
+fn sign_ladder(env: &Env, d: &ProvenDeposit<'_>) -> Vec<BytesN<65>> {
+    let digests = spv_types::ladder::rung_sighashes(env, &spv_types::ladder::LadderInput {
+        outpoint_txid: &BytesN::from_array(env, &sha256d_bytes(env, &d.raw_tx)),
+        vout: 0,
+        collateral_sats: 500_000,
+        witness_script: &spv_types::script::redeem_script(env, &d.protocol, &d.user, WRITZ_TIMELOCK),
+        keeper_spk: &p2wpkh_spk(env, 0x22),
+        payout_spk: &p2wpkh_spk(env, 0x77),
+    });
+    Vec::from_iter(env, digests.unwrap().iter().map(|digest| {
+        let (signature, recovery_id) = d.key.sign_prehash_recoverable(&digest.to_array()).unwrap();
+        let mut sig = [0u8; 65];
+        sig[..64].copy_from_slice(&signature.to_bytes());
+        sig[64] = recovery_id.to_byte();
+        BytesN::from_array(env, &sig)
+    }))
+}
+
+/// Deploys a `writz-lend` pool on the deposit's light client, with the same
+/// protocol key, and nothing else: no registration with the light client.
+fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLendContractClient<'a> {
+    let id = env.register(
+        writz_lend::WritzLendContract,
+        (
+            Address::generate(env),
+            d.light.client.address.clone(),
+            d.usdc.clone(),
+            Address::generate(env),
+            Address::generate(env),
+            p2wpkh_spk(env, 0x22),
+            Address::generate(env),
+            d.protocol.clone(),
+            1u32,
+            writz_lend::MIN_DEPOSIT_FLOOR_SATS,
+            MAINNET_TTL,
+        ),
+    );
+    writz_lend::WritzLendContractClient::new(env, &id)
+}
+
+/// Runs `deposit` on `pool` for the proven output, signed for that pool.
+/// Returns the error code the call failed with, if it failed.
+fn deposit_into(env: &Env, d: &ProvenDeposit<'_>, pool: &writz_lend::WritzLendContractClient<'_>) -> Result<spv_types::Outpoint, u32> {
+    deposit_with_ladder(env, d, pool, &sign_ladder(env, d))
+}
+
+/// `deposit_into` with the given ladder signatures.
+fn deposit_with_ladder(
+    env: &Env,
+    d: &ProvenDeposit<'_>,
+    pool: &writz_lend::WritzLendContractClient<'_>,
+    ladder: &Vec<BytesN<65>>,
+) -> Result<spv_types::Outpoint, u32> {
+    let sig = key_sig(env, &d.key, &pool.address, &d.depositor, &d.raw_tx);
+    match pool.try_deposit(
+        &d.depositor,
+        &d.block_hash,
+        &d.proof,
+        &1,
+        &Bytes::from_slice(env, &d.raw_tx),
+        &d.spk,
+        &WRITZ_TIMELOCK,
+        &d.user,
+        &sig,
+        &p2wpkh_spk(env, 0x77),
+        ladder,
+    ) {
+        Ok(Ok(outpoint)) => Ok(outpoint),
+        Err(Ok(err)) => Err(err as u32),
+        Err(Err(soroban_sdk::InvokeError::Contract(code))) => Err(code),
+        other => panic!("unexpected deposit result: {:?}", other.is_ok()),
+    }
+}
+
+#[test]
+fn the_same_outpoint_from_two_writz_lend_pools_is_refused_the_second_time() {
+    let env = Env::default();
+    let d = proven_deposit(&env);
+    let first = deploy_pool(&env, &d);
+    let second = deploy_pool(&env, &d);
+
+    let outpoint = deposit_into(&env, &d, &first).unwrap();
+    assert_eq!(outpoint.vout, 0);
+    assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &outpoint.vout));
+    assert_eq!(deposit_into(&env, &d, &second), Err(SPVError::OutpointAlreadyConsumed as u32));
+    assert!(second.get_position(&outpoint).is_none());
+}
+
+#[test]
+fn a_pool_deployed_after_the_first_deposit_is_refused_with_no_setup_call() {
+    let env = Env::default();
+    let d = proven_deposit(&env);
+    let first = deploy_pool(&env, &d);
+    let outpoint = deposit_into(&env, &d, &first).unwrap();
+
+    let later = deploy_pool(&env, &d);
+    assert_eq!(deposit_into(&env, &d, &later), Err(SPVError::OutpointAlreadyConsumed as u32));
+    assert!(later.get_position(&outpoint).is_none());
+}
+
+#[test]
+fn a_refused_ladder_leaves_the_outpoint_free_for_a_valid_one() {
+    let env = Env::default();
+    let d = proven_deposit(&env);
+    let pool = deploy_pool(&env, &d);
+    let ladder = sign_ladder(&env, &d);
+    let outpoint = spv_types::Outpoint { txid: BytesN::from_array(&env, &sha256d_bytes(&env, &d.raw_tx)), vout: 0 };
+
+    let mut swapped = ladder.clone();
+    swapped.set(0, ladder.get(1).unwrap());
+    // LadderMissing, LadderLength and LadderSignatureInvalid of `writz-lend`.
+    for (refused, code) in [(Vec::new(&env), 60), (ladder.slice(..9), 61), (swapped, 62)] {
+        assert_eq!(deposit_with_ladder(&env, &d, &pool, &refused), Err(code));
+        assert!(!d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &0));
+        assert!(pool.get_position(&outpoint).is_none());
+    }
+
+    assert_eq!(deposit_with_ladder(&env, &d, &pool, &ladder), Ok(outpoint.clone()));
+    assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &0));
+}
+
+/// Prints the resources of one real `writz-lend` deposit on a real light
+/// client for the PR record, and keeps it inside the per-transaction limits
+/// the SDK's test environment enforces
+/// (`cargo test -p bitcoin-spv deposit_cost -- --nocapture`). Both contracts
+/// run natively here, so the figures cover host functions and storage, not
+/// Wasm execution.
+#[test]
+fn deposit_cost() {
+    let env = Env::default();
+    let d = proven_deposit(&env);
+    let pool = deploy_pool(&env, &d);
+    env.cost_estimate().budget().reset_default();
+    deposit_into(&env, &d, &pool).unwrap();
+    let r = env.cost_estimate().resources();
+    let reads = r.disk_read_entries + r.memory_read_entries;
+    std::println!(
+        "deposit  cpu {}  mem {}  reads {}  writes {}  write bytes {}",
+        r.instructions, r.mem_bytes, reads, r.write_entries, r.write_bytes
+    );
+    assert!(r.write_entries <= 50, "writes");
+    assert!(reads + r.write_entries <= 100, "footprint");
+}
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Storage TTL windows
@@ -1588,34 +2129,49 @@ fn header_entries_take_the_configured_window() {
 fn consumed_marker_takes_the_configured_window() {
     let env = Env::default();
     testnet_ledger(&env);
-    let (client, admin) = register_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
-    let lend = Address::generate(&env);
-    client.set_consumer(&admin, &lend, &true);
+    let (client, _) = register_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
+    let app = Address::generate(&env);
     let txid = BytesN::<32>::from_array(&env, &[7u8; 32]);
-    client.consume_deposit(&lend, &txid);
-    let ttl = spv_ttl(&env, &client.address, &crate::storage::DataKey::Consumed(txid));
+    client.consume_outpoint(&app, &txid, &0);
+    let key = crate::storage::DataKey::Consumed(Namespace::Caller(app), txid, 0);
+    let ttl = spv_ttl(&env, &client.address, &key);
     assert!((TESTNET_MIN_PERSISTENT_TTL - 1..=TESTNET_TTL).contains(&ttl));
 }
 
 #[test]
-fn an_archived_consumed_txid_can_never_be_consumed_again() {
+fn an_archived_writz_outpoint_once_restored_still_refuses() {
     let env = Env::default();
     testnet_ledger(&env);
-    let (client, admin) = register_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
-    let lend = Address::generate(&env);
-    client.set_consumer(&admin, &lend, &true);
-    let txid = BytesN::<32>::from_array(&env, &[7u8; 32]);
-    client.consume_deposit(&lend, &txid);
+    let (client, _) = register_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
+    let (pool, depositor) = (Address::generate(&env), Address::generate(&env));
+    let key = borrower(0x42);
+    let user = compressed(&env, &key);
+    let tx = tx_paying(&[(500_000, writz_spk(&env, &protocol_key(&env), &user, WRITZ_TIMELOCK))]);
+    let c = claim(&env, &tx, 0, &user, &key, &pool, &depositor);
+    let txid = try_consume(&client, &pool, &depositor, &c).unwrap();
 
     // Past its window the marker is archived, not deleted.
-    let key = crate::storage::DataKey::Consumed(txid.clone());
-    advance_ledgers(&env, spv_ttl(&env, &client.address, &key) + 1);
+    let marker = crate::storage::DataKey::Consumed(Namespace::Writz, txid.clone(), 0);
+    advance_ledgers(&env, spv_ttl(&env, &client.address, &marker) + 1);
 
-    assert!(client.is_deposit_consumed(&txid));
-    assert_eq!(
-        client.try_consume_deposit(&lend, &txid),
-        Err(Ok(SPVError::TxidAlreadyConsumed)),
-    );
+    assert!(client.is_outpoint_consumed(&Namespace::Writz, &txid, &0));
+    assert_eq!(try_consume(&client, &pool, &depositor, &c), Err(SPVError::OutpointAlreadyConsumed));
+}
+
+#[test]
+fn an_archived_caller_outpoint_once_restored_still_refuses() {
+    let env = Env::default();
+    testnet_ledger(&env);
+    let (client, _) = register_with_ttls(&env, TESTNET_TTL, TESTNET_TTL);
+    let app = Address::generate(&env);
+    let txid = BytesN::<32>::from_array(&env, &[7u8; 32]);
+    client.consume_outpoint(&app, &txid, &3);
+
+    let marker = crate::storage::DataKey::Consumed(Namespace::Caller(app.clone()), txid.clone(), 3);
+    advance_ledgers(&env, spv_ttl(&env, &client.address, &marker) + 1);
+
+    assert!(client.is_outpoint_consumed(&Namespace::Caller(app.clone()), &txid, &3));
+    assert_eq!(client.try_consume_outpoint(&app, &txid, &3), Err(Ok(SPVError::OutpointAlreadyConsumed)));
 }
 
 #[test]
@@ -1730,11 +2286,10 @@ fn set_ttls_applies_to_the_next_header_and_marker() {
     light.client.submit_headers(&to_sdk_headers(&env, &next));
     let next_hash = hash_header(&env, &next[0]);
     assert_eq!(spv_ttl(&env, &id, &crate::storage::DataKey::Header(next_hash)), window);
-    let lend = Address::generate(&env);
-    light.client.set_consumer(&light.admin, &lend, &true);
+    let app = Address::generate(&env);
     let txid = BytesN::<32>::from_array(&env, &[9u8; 32]);
-    light.client.consume_deposit(&lend, &txid);
-    assert_eq!(spv_ttl(&env, &id, &crate::storage::DataKey::Consumed(txid)), window);
+    light.client.consume_outpoint(&app, &txid, &0);
+    assert_eq!(spv_ttl(&env, &id, &crate::storage::DataKey::Consumed(Namespace::Caller(app), txid, 0)), window);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2786,19 +3341,6 @@ fn set_submitter_emits_submitter_set() {
     for value in [Some(submitter), None] {
         light.client.set_submitter(&light.admin, &value);
         let expected = crate::SubmitterSetEvent { admin: light.admin.clone(), submitter: value };
-        assert_eq!(last_spv_event(&env, &light.client.address), expected.to_xdr(&env, &light.client.address));
-    }
-}
-
-#[test]
-fn set_consumer_emits_consumer_set() {
-    use soroban_sdk::Event as _;
-    let env = Env::default();
-    let light = new_light(&env);
-    let consumer = Address::generate(&env);
-    for allowed in [true, false] {
-        light.client.set_consumer(&light.admin, &consumer, &allowed);
-        let expected = crate::ConsumerSetEvent { admin: light.admin.clone(), consumer: consumer.clone(), allowed };
         assert_eq!(last_spv_event(&env, &light.client.address), expected.to_xdr(&env, &light.client.address));
     }
 }

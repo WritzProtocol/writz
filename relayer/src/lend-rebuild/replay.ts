@@ -1,16 +1,36 @@
 /** What the archived events say the contract's state must be. */
 import type { LendEventRow } from "../lend-events/store.js";
 
-export type ExpectedStatus = "Active" | "Closed" | "Liquidated";
+export type ExpectedStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+
+/** A position's collateral outpoint, txid in internal byte order, hex. */
+export interface PositionOutpoint {
+  txid: string;
+  vout: number;
+}
+
+export interface ReplayedPosition extends PositionOutpoint {
+  status: ExpectedStatus;
+}
+
+export const outpointKey = ({ txid, vout }: PositionOutpoint): string => `${txid}:${vout}`;
 
 export interface ReplayedState {
-  /** By position txid (internal byte order, hex). */
-  positions: Map<string, ExpectedStatus>;
+  /** By `outpointKey`. */
+  positions: Map<string, ReplayedPosition>;
   /** Scaled supply by supplier address. */
   scaledBySupplier: Map<string, bigint>;
   totalScaled: bigint;
   /** Positions repaid in full, which are owed a release. */
-  repaidInFull: string[];
+  repaidInFull: PositionOutpoint[];
+}
+
+function outpointOf(row: LendEventRow): PositionOutpoint {
+  const { vout } = JSON.parse(row.data) as { vout?: unknown };
+  if (typeof vout !== "number" || !Number.isInteger(vout) || vout < 0) {
+    throw new Error(`${row.name} event ${row.id} has no vout`);
+  }
+  return { txid: row.subject, vout };
 }
 
 function scaledAmount(row: LendEventRow): bigint {
@@ -20,21 +40,28 @@ function scaledAmount(row: LendEventRow): bigint {
 }
 
 export function replay(rows: LendEventRow[]): ReplayedState {
-  const positions = new Map<string, ExpectedStatus>();
+  const positions = new Map<string, ReplayedPosition>();
+  const setStatus = (row: LendEventRow, status: ExpectedStatus): PositionOutpoint => {
+    const outpoint = outpointOf(row);
+    positions.set(outpointKey(outpoint), { ...outpoint, status });
+    return outpoint;
+  };
   const scaledBySupplier = new Map<string, bigint>();
-  const repaidInFull: string[] = [];
+  const repaidInFull: PositionOutpoint[] = [];
 
   for (const row of rows) {
     switch (row.name) {
       case "deposit":
-        positions.set(row.subject, "Active");
+        setStatus(row, "Active");
         break;
       case "repay_full":
-        positions.set(row.subject, "Closed");
-        repaidInFull.push(row.subject);
+        repaidInFull.push(setStatus(row, "Closed"));
         break;
       case "liquidate":
-        positions.set(row.subject, "Liquidated");
+        setStatus(row, "Liquidated");
+        break;
+      case "written_off":
+        setStatus(row, "Defaulted");
         break;
       case "supply":
         scaledBySupplier.set(row.subject, (scaledBySupplier.get(row.subject) ?? 0n) + scaledAmount(row));

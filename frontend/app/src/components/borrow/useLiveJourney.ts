@@ -12,7 +12,8 @@ import { networkName } from "@/lib/wallet/precheck";
 import { useFlow, useTxLockState } from "@/lib/flow/useFlow";
 import { isInFlight } from "@/lib/flow/engine";
 import { depositLockName, locks } from "@/lib/flow/lock";
-import { pendingDeposits } from "@/lib/flow/pendingDeposit";
+import { cannotComplete, pendingDeposits } from "@/lib/flow/pendingDeposit";
+import { downloadDepositDetails } from "@/lib/reclaim/download";
 import { recentActivity } from "@/lib/tray";
 import { currentRoute, notifySettled } from "@/lib/toast";
 import { loanHref } from "@/lib/loan/model";
@@ -103,6 +104,10 @@ export function useLiveJourney(): JourneyModel {
   const [doneTxid, setDoneTxid] = useState<string | null>(null);
   const [drivenElsewhere, setDrivenElsewhere] = useState(false);
   const [runKey, setRunKey] = useState(0);
+  // The "removed" notice lasts until another deposit starts.
+  const [removed, setRemoved] = useState<{ address: string } | null>(null);
+
+  if (removed && pending) setRemoved(null);
 
   // ── Status of the deposit in progress ──
   const local = useMemo<LocalInputs | null>(
@@ -337,6 +342,20 @@ export function useLiveJourney(): JourneyModel {
     }
   }, [address, w.signTransaction, b.btcPubkey, b.signMessage, pending, emit, report]);
 
+  const downloadDetails = useCallback(() => {
+    if (pending) downloadDepositDetails(pending);
+  }, [pending]);
+
+  /** Removes a deposit that can never become a loan; its details stay on this device for the reclaim. */
+  const dismiss = useCallback(() => {
+    if (!address || !pending || !cannotComplete(flow.phase === "failed" ? flow.error : null)) return;
+    if (!pendingDeposits.dismiss(address)) return;
+    emit({ type: "reset" });
+    setAction(null);
+    ui.reset();
+    setRemoved({ address });
+  }, [address, pending, flow, emit, ui]);
+
   /** Saves a deposit that is on chain but not yet on this device (B31): it only reads, never deposits again. */
   const finish = useCallback(() => {
     setAction("register");
@@ -498,6 +517,10 @@ export function useLiveJourney(): JourneyModel {
       },
       register: () => void register(),
       finish: () => void finish(),
+      cannotComplete: flow.phase === "failed" && cannotComplete(flow.error),
+      removed: !pending && removed?.address === address,
+      downloadDetails,
+      dismiss,
     },
     done: {
       sats: doneSats,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 960 792" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="deposit-calls-dark-title deposit-calls-dark-desc" id="deposit-calls-dark-root">
 <title id="deposit-calls-dark-title">What happens inside a deposit</title>
-<desc id="deposit-calls-dark-desc">The user gets an SPV proof from the relayer, signs a key-control message with the Bitcoin wallet and calls writz-lend deposit; writz-lend checks the script, asks bitcoin-spv to verify the transaction, checks the timelock height and the signature, consumes the txid in bitcoin-spv and stores the position.</desc>
+<desc id="deposit-calls-dark-desc">The user gets an SPV proof from the relayer, signs a key-control message with the Bitcoin wallet and calls writz-lend deposit; writz-lend checks the script, asks bitcoin-spv to verify the transaction, checks the timelock height and the signature, records the output in bitcoin-spv and stores the position.</desc>
 <defs>
       <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
       #deposit-calls-dark-root { font-family: 'Work Sans', system-ui, sans-serif; color: #F6F7F8; }
@@ -29,7 +29,7 @@
 <path d="M580,436 H612 Q620,436 620,444 V452 Q620,460 612,460 H582" fill="none" stroke="#B6BBC4" stroke-width="1.2" marker-end="url(#deposit-calls-dark-arrow)"/>
 <rect x="628" y="440" width="84" height="16" rx="2" fill="#0C0E12"/><text x="670.0" y="452" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CHECK H, SIG</text>
 <line x1="580" y1="504" x2="810" y2="504" stroke="#B6BBC4" stroke-width="1.2" marker-end="url(#deposit-calls-dark-arrow)"/>
-<rect x="654.0" y="480" width="84" height="16" rx="2" fill="#0C0E12"/><text x="696.0" y="492" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CONSUME TXID</text>
+<rect x="640.0" y="480" width="112" height="16" rx="2" fill="#0C0E12"/><text x="696.0" y="492" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CONSUME OUTPOINT</text>
 <path d="M580,532 H612 Q620,532 620,540 V548 Q620,556 612,556 H582" fill="none" stroke="#FFC300" stroke-width="1.6" marker-end="url(#deposit-calls-dark-arrow-accent)"/>
 <rect x="628" y="536" width="80" height="16" rx="2" fill="#0C0E12"/><text x="668.0" y="548" fill="#8B919B" font-size="10" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">STORE, EMIT</text>
 <line x1="572" y1="608" x2="342" y2="608" stroke="#B6BBC4" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#deposit-calls-dark-arrow)"/>

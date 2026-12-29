@@ -16,7 +16,7 @@ describe("withPromptRetry", () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  const txid = Buffer.from("afd69080ef55cf4544f14c5b2ccab50cecc0dfd767a9865a96b716854e089d45", "hex");
+  const txid = { txid: Buffer.from("afd69080ef55cf4544f14c5b2ccab50cecc0dfd767a9865a96b716854e089d45", "hex"), vout: 1 };
 
   test("retries a failed publish within seconds and stops at the first success", async () => {
     const { withPromptRetry } = require("../src/repay-watcher/poller.js");
@@ -48,6 +48,26 @@ describe("withPromptRetry", () => {
   });
 });
 
+describe("assertReleaseOutput", () => {
+  const { assertReleaseOutput } = require("../src/repay-watcher/release-guard.js");
+  const script = "0020" + "87".repeat(32);
+  const position = { collateral_vout: 1, p2wsh_script_pubkey: Buffer.from(script, "hex") };
+
+  test("accepts the output the position records when it pays the position's script", () => {
+    expect(() => assertReleaseOutput(position, 1, script.toUpperCase(), "aa")).not.toThrow();
+  });
+
+  test("refuses an output other than the one the position records", () => {
+    expect(() => assertReleaseOutput(position, 0, script, "aa")).toThrow("position aa:0 records output 1");
+  });
+
+  test("refuses an output that does not pay the position's script", () => {
+    expect(() => assertReleaseOutput(position, 1, "0014" + "aa".repeat(20), "aa")).toThrow(
+      "output 1 of aa does not pay the position's script",
+    );
+  });
+});
+
 describe("assertPositionClosed", () => {
   const { assertPositionClosed } = require("../src/repay-watcher/release-guard.js");
   const at = (tag: string) => ({ status: { tag, values: undefined } });
@@ -56,7 +76,7 @@ describe("assertPositionClosed", () => {
     expect(() => assertPositionClosed(at("Closed"), "aa")).not.toThrow();
   });
 
-  test.each(["Active", "Liquidated"])("refuses to co-sign for a %s position", (tag) => {
+  test.each(["Active", "Liquidated", "Defaulted"])("refuses to co-sign for a %s position", (tag) => {
     expect(() => assertPositionClosed(at(tag), "aa")).toThrow(`position aa is ${tag}, not Closed`);
   });
 });

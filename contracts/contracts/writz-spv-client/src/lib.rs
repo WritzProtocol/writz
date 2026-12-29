@@ -30,7 +30,7 @@ mod btc_parser;
 
 pub use btc_parser::find_output_value;
 
-use soroban_sdk::{contractclient, contracterror, contracttype, Bytes, BytesN, Env, Vec, U256};
+use soroban_sdk::{contractclient, contracterror, contracttype, Address, Bytes, BytesN, Env, Vec, U256};
 
 /// Result of a successful `verify_transaction`.
 #[contracttype]
@@ -85,6 +85,17 @@ pub struct HeaderEntry {
     pub chainwork: U256,
 }
 
+/// A namespace of the light client's replay registry, which records each
+/// Bitcoin output (`txid`, `vout`) at most once per namespace. Your contract
+/// writes in `Caller(your contract's address)` with `consume_outpoint`;
+/// `Writz` holds the deposits credited by the Writz lending pools.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Namespace {
+    Writz,
+    Caller(Address),
+}
+
 /// The light client's trust root. Only blocks after it can be proven.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,7 +112,8 @@ pub struct Checkpoint {
 ///
 /// A caller of `verify_transaction` can hit 2, 3, 5, 7, 10, 13, 15, 22, 23,
 /// 24, 29, 31, 32, 33, 34 and 36; a caller of `register_block_depth` 5, 10, 13,
-/// 22, 24, 31 and 35. The others come from header submission and admin
+/// 22, 24, 31 and 35; a caller of `consume_outpoint` 10 and 37. The others
+/// come from header submission, the Writz deposit registry and admin
 /// functions.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -143,7 +155,9 @@ pub enum SPVError {
     BlockNotAfterCheckpoint = 24,
     /// No longer returned by the contract; kept so codes stay stable.
     ReorgTooDeep = 25,
+    /// No longer returned by the contract; kept so codes stay stable.
     TxidAlreadyConsumed = 26,
+    /// No longer returned by the contract; kept so codes stay stable.
     NotAConsumer = 27,
     /// Admin only: a TTL window passed to the constructor or `set_ttls` is out of bounds.
     InvalidEntryTtl = 28,
@@ -166,6 +180,15 @@ pub enum SPVError {
     /// The transaction proven is the block's coinbase (index 0) and the
     /// block has fewer than 100 confirmations.
     CoinbaseImmature = 36,
+    /// The output is already recorded in this namespace of the replay
+    /// registry.
+    OutpointAlreadyConsumed = 37,
+    /// Writz deposits only: the transaction has no output at `vout`.
+    OutputNotFound = 38,
+    /// Writz deposits only: the output is not locked under the Writz script.
+    OutputScriptMismatch = 39,
+    /// Writz deposits only: the depositor's key proof does not verify.
+    InvalidKeyProof = 40,
 }
 
 /// The read interface of `bitcoin-spv`. `#[contractclient]` generates
@@ -173,8 +196,9 @@ pub enum SPVError {
 /// rejection as a value instead of aborting your own call.
 ///
 /// Header submission and the admin functions are left out on purpose: they
-/// are restricted to the Writz operator on the deployed light client.
-/// `register_block_depth` is permissionless and included.
+/// are restricted to the Writz operator on the deployed light client, and so
+/// is the Writz deposit registry. `register_block_depth` and
+/// `consume_outpoint` are open to any contract and included.
 #[contractclient(name = "BitcoinSpvClient")]
 pub trait BitcoinSpvInterface {
     /// Proves that `raw_tx` (without witness data) is in block `block_hash`
@@ -224,9 +248,16 @@ pub trait BitcoinSpvInterface {
     /// The trust root, or `None` if never set.
     fn get_checkpoint(env: Env) -> Option<Checkpoint>;
 
-    /// Whether a Writz lending contract has already consumed this deposit
-    /// txid. Not a replay guard for your contract: store your own txids.
-    fn is_deposit_consumed(env: Env, txid: BytesN<32>) -> bool;
+    /// Records output (`txid`, `vout`) in your contract's own namespace of
+    /// the replay registry, `Caller(consumer)`, or fails with
+    /// `OutpointAlreadyConsumed` if it is already there. `consumer` must
+    /// authorize the call, which your contract does when it calls directly
+    /// with its own address. It records the output only: prove the
+    /// transaction with `verify_transaction` first. Writes one entry.
+    fn consume_outpoint(env: Env, consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError>;
+
+    /// Whether output (`txid`, `vout`) is recorded in `namespace`.
+    fn is_outpoint_consumed(env: Env, namespace: Namespace, txid: BytesN<32>, vout: u32) -> bool;
 }
 
 /// The txid of a raw transaction without witness data, SHA256d, in internal

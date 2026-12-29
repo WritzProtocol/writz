@@ -4,6 +4,7 @@ import { useState } from "react";
 import { config } from "@/config";
 import { confirmationTarget } from "@/lib/borrow/depositStatus";
 import { IDLE } from "@/lib/flow/engine";
+import { cannotComplete } from "@/lib/flow/pendingDeposit";
 import { LOCK_ADDRESS, TIMELOCK } from "@/lib/mock/fixtures";
 import type { MockWorld } from "@/lib/mock/types";
 import { usePositionStatus } from "@/lib/status/provider";
@@ -173,6 +174,10 @@ export function useMockJourney(world: MockWorld): JourneyModel {
       recheck: noop,
       register: noop,
       finish: noop,
+      cannotComplete: flow.phase === "failed" && cannotComplete(flow.error),
+      removed: false,
+      downloadDetails: noop,
+      dismiss: noop,
     },
     done: {
       sats: doneSats,

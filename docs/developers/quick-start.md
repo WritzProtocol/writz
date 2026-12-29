@@ -50,7 +50,7 @@ cd contracts
 cargo test
 ```
 
-Expected output: 356 tests pass across `bitcoin-spv` (122), `writz-lend` (224), and `spv-types` (10).
+Expected output: 527 tests pass across `bitcoin-spv` (136), `writz-lend` (337), and `spv-types` (54).
 
 ### Bitcoin script toolkit (TypeScript, Bun)
 
@@ -60,7 +60,7 @@ bun install
 bun test
 ```
 
-Expected output: 85 tests pass.
+Expected output: 123 tests pass.
 
 ### Relayer service (TypeScript, Bun install + Jest)
 
@@ -75,9 +75,9 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install && bun run test
 ```
 
-Expected output: 451 tests pass.
+Expected output: 458 tests pass.
 
-### All together: 892 tests, all passing.
+### All together: 1108 tests, all passing.
 
 ---
 
@@ -167,9 +167,10 @@ contracts/
       merkle.rs     - Merkle proof verification
       crypto.rs     - SHA256d implementation in Soroban Wasm
       types.rs      - Config, Checkpoint, BestTip, HeaderEntry
-    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof
+    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof, the liquidation ladder
     writz-lend/src/
       lib.rs        - lending contract
+      ladder.rs     - the pre-signed liquidation transactions a deposit carries
       oracle.rs     - Reflector BTC price read
       rates.rs      - kinked interest rate model
     writz-spv-client/src/ - the published Soroban client for bitcoin-spv
@@ -185,6 +186,7 @@ bitcoin-script/src/
   script.ts     - P2WSH redeem script builder
   address.ts    - Deposit address derivation
   spend.ts      - Path A/B PSBT signing
+  ladder.ts     - Pre-signed liquidation transactions (not used by the live contracts yet)
   keys.ts       - Key management utilities
 
 packages/sdk/   - @writz/sdk, the published TypeScript SDK

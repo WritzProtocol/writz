@@ -110,7 +110,7 @@ The app fetches an SPV proof (the block hash, the Merkle inclusion path and the 
 2. Calls `bitcoin-spv.verify_transaction`, which checks Merkle inclusion and the required confirmations (6 on mainnet, 1 on testnet) against the proof-of-work-checked header chain stored on Stellar. No oracle and no third party vouches for the deposit.
 3. Requires the timelock to lie 1,008 to 105,000 blocks above the block that confirmed the deposit.
 4. Checks the signed message (a standard Bitcoin "sign message" signature by the key in the script, bound to this contract, your Stellar address and the txid), so nobody watching Bitcoin can register your deposit as their own.
-5. Consumes the txid in `bitcoin-spv`'s shared registry, so the same output can never back two positions, reads the deposited amount from the raw transaction and records the position, keyed by the Bitcoin txid.
+5. Reads the deposited amount from the output locked under the script, records that output in `bitcoin-spv`'s outpoint registry, shared by every Writz pool on the light client, so the same output can never back two positions, and records the position, keyed by the Bitcoin txid.
 
 See [SPV Verification](/how-it-works/spv-verification) for the full mechanics.
 
@@ -164,6 +164,8 @@ The liquidator pays the full outstanding USDC debt and receives a 10% USDC bonus
 
 **No BTC moves in a liquidation today.** The protocol never takes or sells your BTC, and it does not hand BTC to the liquidator. The relayer only co-signs a release after a full repayment, so a liquidated position's BTC stays in its script until the timelock height, when the key in the script can spend it alone. The protocol's exposure from this is bounded by the 50,000 USDC total borrow cap.
 
+**An unpaid loan near its timelock is written off.** A liquidation is refused within 288 Bitcoin blocks of a position's timelock height, because the borrower's own exit is about to open. From 287 blocks before the timelock, a loan that still owes USDC is in default: anyone can call `write_off(txid)`, which takes the debt off the pool's books and marks the position `Defaulted`. Its debt is zero from then on and it is never released by Writz; the BTC stays in its script, and the key in the script can spend it alone once the timelock height is reached. A loan cannot be repaid once it is written off, so repay before that point.
+
 **Protecting yourself from liquidation:**
 - Keep your health factor above 1.5. The app shows it in four bands: healthy at 150% or more, below the borrow limit from 130%, at risk from 120%, and liquidatable below 120%
 - Watch the BTC/USD price
@@ -213,7 +215,12 @@ which is 5.33% x 50% x 0.85.
 **What you are exposed to**
 
 - Your USDC funds loans backed by BTC at a 150% minimum collateral ratio, eligible for liquidation below 120%. A liquidation repays the full debt to the pool in USDC; the liquidator is paid from the protocol reserve, not with BTC (see Liquidation above).
-- A liquidation is refused within 288 Bitcoin blocks of a position's timelock (`LiquidationWindowClosed`), because the borrower's own exit is about to open. A position that is neither repaid nor liquidated by then stays borrowed, and its interest keeps being credited to lenders even though it may never be paid. The contract has no write-off for such debt yet, so lender balances can then exceed what the pool can pay back. The pool's total exposure is bounded by the 50,000 USDC borrow cap.
+- A liquidation is refused within 288 Bitcoin blocks of a position's timelock (`LiquidationWindowClosed`), because the borrower's own exit is about to open. A loan that is neither repaid nor liquidated by then is a loss: from 287 blocks before its timelock anyone can write it off with `write_off(txid)`, and its debt stops accruing interest and stops counting as lent out.
+- **Your balance can fall.** A written-off debt is absorbed in a fixed order. The protocol reserve absorbs it first, in full. What the reserve cannot cover lowers the supply index, so every lender's balance falls at once, in proportion to their share of the pool, rounded against the lenders by at most a stroop each. Anything beyond what all lenders hold is recorded as `unabsorbed_loss`. The `written_off` event records the debt, how much came from the reserve and from lenders, and the supply index before and after.
+- **New supply and borrows stop after a heavy loss.** If the supply index falls below one tenth of its starting value, or any loss is left unabsorbed, the pool is impaired: `supply_usdc` and `borrow` are refused with `PoolImpaired`. Withdrawals, repayments, liquidations and write-offs keep working. There is no admin switch to lift it. The pool reopens if interest from remaining borrowers lifts the index back above one tenth, or if someone covers the loss.
+- **A loss can be covered, but no one has to.** While the pool is impaired, anyone can bring USDC in with `cover_loss(from, amount)`. It pays any unabsorbed loss first, then raises every remaining lender's balance at once, in proportion, back to its value just before the loss that impaired the pool, and never above it. A cover pays the whole need or is refused: `get_recovery_need()` is the USDC that restores the pool in full, a smaller amount is refused with nothing moved, and payers who want to share a cover pool their funds first. Anything sent above the need is returned in the same call. A cover is voluntary: nothing in the protocol commits anyone, Writz included, to cover a loss, and none is promised. On testnet the team may cover a loss to exercise the path.
+- **Exiting an impaired pool gives up any later cover.** If you withdraw while the pool is impaired, you take what your balance is worth then and receive nothing from a cover that comes after. If you stay, you keep your share of any cover. A new lender cannot join while the pool is impaired, so a cover only reaches the lenders who held through the loss. If interest from remaining borrowers lifts the index back above one tenth before anyone covers, the pool reopens and its recovery ends there. An impaired pool that every lender has left stays closed to new supply and borrows.
+- The pool's total exposure is bounded by the 50,000 USDC borrow cap.
 - Collateral is priced by a single oracle today (Reflector BTC/USD), and the contracts are not audited yet. Writz lending is on testnet only, with test USDC that has no value.
 
 | Lender call | What it does | Signed by |
@@ -223,6 +230,9 @@ which is 5.33% x 50% x 0.85.
 | `get_supply_balance(lender)` | The lender's balance with interest, in stroops (7 decimals) | Read only |
 | `get_supply_position(lender)` | The lender's scaled units and their current value in stroops | Read only |
 | `get_pool_totals()` | Total supplied, total borrowed, the reserve and the free liquidity, in stroops | Read only |
+| `write_off(outpoint)` | Writes off a loan still owing USDC from 287 blocks before its timelock; the reserve absorbs the loss first, then the lenders | Anyone, no signature |
+| `cover_loss(from, amount)` | Brings USDC into an impaired pool to restore lenders to their value before the loss; refused unless `amount` covers the whole need, returns the rest in the same call and the amount used | The payer |
+| `get_recovery_need()` | The USDC that would restore an impaired pool in full, in stroops; `0` when the pool is not impaired | Read only |
 | `get_borrow_rate_bp()` | The current annual borrow rate in basis points (`800` is 8%) | Read only |
 | `get_supply_rate_bp()` | The current annual supply rate in whole basis points (`500` is 5%) | Read only |
 

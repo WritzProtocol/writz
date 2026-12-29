@@ -15,10 +15,11 @@ import { lendProbe } from "./stellar/contracts.ts";
 import { HttpHorizon } from "./stellar/horizon.ts";
 import { LendEventFeed } from "./stellar/lend-events.ts";
 import { RpcStellarReader } from "./stellar/rpc.ts";
+import { sorobanWriteOff } from "./writeoff/chain.ts";
 
 const log = jsonLogger();
 
-/** How long a `guardian_pause` transaction stays valid and is waited for. */
+/** How long a `guardian_pause` or `write_off` transaction stays valid and is waited for. */
 const GUARDIAN_TX_TIMEOUT_SECONDS = 30;
 
 async function main(): Promise<void> {
@@ -33,7 +34,20 @@ async function main(): Promise<void> {
   });
 
   const store = new StateStore(config.statePath);
-  const checks = buildChecks(config, { horizon, store });
+  const writeOff = config.writeOff.enabled
+    ? sorobanWriteOff(
+        {
+          writzLendId: config.writzLendId,
+          rpcUrl: config.stellarRpcUrl,
+          networkPassphrase: config.stellarNetworkPassphrase,
+          feeStroops: config.writeOff.feeStroops,
+          maxResourceFeeStroops: config.writeOff.maxResourceFeeStroops,
+          timeoutSeconds: GUARDIAN_TX_TIMEOUT_SECONDS,
+        },
+        config.writeOff.signer,
+      )
+    : undefined;
+  const checks = buildChecks(config, { horizon, store, writeOff, txLink: explorerLink(config.stellarNetworkPassphrase) });
   if (!config.guardian.pauseMode && config.guardian.keyIgnored) log.warn("a guardian key is set but pause mode is off: the key is not used");
   const guardian = config.guardian.pauseMode
     ? new Guardian(
@@ -79,6 +93,7 @@ async function main(): Promise<void> {
     alertSink: sink.name,
     pauseMode: guardian !== undefined,
     guardian: guardian?.account ?? null,
+    writeOff: writeOff?.account ?? null,
     heartbeat: heartbeat !== undefined,
     port: server.port,
   });

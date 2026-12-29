@@ -6,7 +6,7 @@ import { silentLogger } from "../src/log.ts";
 import type { HorizonReader } from "../src/stellar/horizon.ts";
 import { internalHash } from "../src/stellar/spv.ts";
 import { SourceUnavailable } from "../src/bitcoin/source.ts";
-import { type Config, loadAnomalyCheck, loadChainChecks, loadCollateralCheck, loadConfigCheck, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
+import { type Config, loadAnomalyCheck, loadChainChecks, loadCollateralCheck, loadConfigCheck, loadDefaultCheck, loadDepositCheck, loadRelayerCheck } from "../src/config.ts";
 import type { StellarReader } from "../src/stellar/rpc.ts";
 
 export const SIGNET_GENESIS = "00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6";
@@ -136,7 +136,10 @@ export class FakeStellar implements StellarReader {
   async simulateRead(contractId: string, method: string, args: xdr.ScVal[] = []) {
     const arg = (a: xdr.ScVal) => {
       const v: unknown = scValToNative(a);
-      return v instanceof Uint8Array ? Buffer.from(v).toString("hex") : String(v);
+      if (v instanceof Uint8Array) return Buffer.from(v).toString("hex");
+      // An `Outpoint` argument reads `<txid hex>:<vout>`.
+      if (typeof v === "object" && v !== null && "txid" in v && "vout" in v && v.txid instanceof Uint8Array) return `${Buffer.from(v.txid).toString("hex")}:${String(v.vout)}`;
+      return String(v);
     };
     const key = args.length === 0 ? `${contractId}.${method}` : `${contractId}.${method}(${args.map(arg).join(",")})`;
     if (!this.reads.has(key)) throw new Error("contract not found");
@@ -230,7 +233,10 @@ export function baseConfig(overrides: Partial<Config> = {}): Config {
     anomaly: loadAnomalyCheck({}),
     configChanges: loadConfigCheck({}),
     collateral: loadCollateralCheck({}),
+    defaults: loadDefaultCheck({}),
+    lightClients: { otherLendIds: [], planned: [] },
     guardian: { pauseMode: false, keyIgnored: false },
+    writeOff: { enabled: false },
     heartbeat: undefined,
     ...overrides,
   };

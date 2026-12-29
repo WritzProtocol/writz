@@ -8,7 +8,7 @@ M = [(176, R, U, "SPV PROOF", "return"),
      (368, L, S, "VERIFY TX", "call"),
      (408, S, L, "RESULT", "return"),
      (436, L, L, "CHECK H, SIG", "self"),
-     (504, L, S, "CONSUME TXID", "call"),
+     (504, L, S, "CONSUME OUTPOINT", "call"),
      (532, L, L, "STORE, EMIT", "selfaccent"),
      (608, L, U, "POSITION OPEN", "return")]
 def body(skin):
@@ -18,5 +18,5 @@ def body(skin):
     return s + "\n" + note + "\n" + legend(c, 752, [("line", "Call"), ("dashed", "Return"), ("accentline", "Position recorded")], 960)
 for sk in ("light", "dark"):
     page("deposit-calls", sk, "What happens inside a deposit",
-         "The user gets an SPV proof from the relayer, signs a key-control message with the Bitcoin wallet and calls writz-lend deposit; writz-lend checks the script, asks bitcoin-spv to verify the transaction, checks the timelock height and the signature, consumes the txid in bitcoin-spv and stores the position.",
+         "The user gets an SPV proof from the relayer, signs a key-control message with the Bitcoin wallet and calls writz-lend deposit; writz-lend checks the script, asks bitcoin-spv to verify the transaction, checks the timelock height and the signature, records the output in bitcoin-spv and stores the position.",
          960, 792, body(sk), eyebrow="Sequence")

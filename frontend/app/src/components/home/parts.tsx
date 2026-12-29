@@ -90,6 +90,7 @@ export function LoanSummaryCard({
           <StatusBadge status={s} />
         </header>
         {s.kind === "liquidated" ? <p className={hm.loanNote}>{loanName(loan)} was liquidated. A liquidator repaid the debt and the loan is closed.</p> : null}
+        {s.kind === "defaulted" ? <p className={hm.loanNote}>{loanName(loan)} was not repaid in time and its debt was written off. Reclaim the BTC after the timelock.</p> : null}
         {showsRisk && (debt > 0n || s.kind === "checking") ? (
           <div>
             <HealthText ratioBp={ratioOf(s)} health={health} compact={compact} />

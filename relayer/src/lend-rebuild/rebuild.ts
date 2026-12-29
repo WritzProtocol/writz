@@ -23,7 +23,7 @@ import { runLendEventsCycle, type LendEventsCycleDeps, type LendEventsServer } f
 import { openLendEventStore, type LendEventRow } from "../lend-events/store.js";
 import type { ReleaseStore } from "../repay-watcher/release-store.js";
 import { ledgerOfCursor } from "../rpc-cursor.js";
-import { replay } from "./replay.js";
+import { replay, type PositionOutpoint } from "./replay.js";
 import { verifyAgainstChain, type LendChainReader } from "./verify.js";
 
 /** Attempts to find a quiet window before giving up on a busy contract. */
@@ -64,7 +64,7 @@ export interface RebuildReport {
   suppliers: number;
   totalScaled: bigint;
   repaidInFull: number;
-  missingReleases: string[];
+  missingReleases: PositionOutpoint[];
   swapped: boolean;
 }
 

@@ -97,7 +97,7 @@ export function pubkeyToP2WPKHAddress(
 const SECP256K1_N = BigInt(
   '0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141',
 );
-const SECP256K1_N_HALF = SECP256K1_N / 2n;
+export const SECP256K1_N_HALF = SECP256K1_N / 2n;
 
 /**
  * A bitcoinjs-lib `SignerAsync` backed by an AWS KMS asymmetric key

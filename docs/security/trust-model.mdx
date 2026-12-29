@@ -36,6 +36,10 @@ Writz never takes possession of anyone's Bitcoin. The borrower's BTC stays in a 
 
 The goal is that no single party, the Writz team included, can operate the protocol side of the vault alone. Today one co-signing key exists on testnet and the relayer holds it. The design moves to three keys held by three independent signers, with any two required, so a single compromised or uncooperative signer can neither release collateral early nor stall a liquidation. Each signer reads Stellar state on its own, signs only what `writz-lend` authorized, and publishes every signature on Stellar so anyone can audit it. Whatever the signers do, the borrower's key stays in every path and the timelock path stays theirs alone.
 
+## The tip height and write-offs
+
+`write_off` in `writz-lend` acts on the `bitcoin-spv` tip height, and what it does is final: a position written off stays written off even if the headers that raised the tip are later reorganized away. That makes the tip height irreversible for positions near their timelock, so a tip reported higher than the real one, even briefly, could write off any position whose timelock height H is no more than 287 blocks above the false height. On mainnet, a false tip needs a chain of valid headers with more accumulated proof of work than the real one, since the light client follows only the most-work chain. On Signet, block signatures are not checked, so this rests on the restricted header submitter in the table above.
+
 ## Shared assumptions
 
 - **Bitcoin and Stellar consensus.** Both chains enforce their own rules.

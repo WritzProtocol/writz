@@ -1,7 +1,7 @@
-import { Address, nativeToScVal } from "@stellar/stellar-sdk";
+import { Address, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { bytesToHex, hexToBytes, isHash } from "./hex.js";
 import { ContractCaller, type ContractClientOptions } from "./soroban.js";
-import type { Position, PositionStatus, ProtocolState } from "./types.js";
+import type { Outpoint, Position, PositionStatus, ProtocolState } from "./types.js";
 
 type Raw = Record<string, unknown>;
 const big = (v: unknown) => BigInt(v as bigint);
@@ -9,9 +9,14 @@ const hexOf = (v: unknown) => bytesToHex(v as Uint8Array);
 const address = (a: string) => new Address(a).toScVal();
 const i128 = (n: bigint) => nativeToScVal(n, { type: "i128" });
 
-function txidArg(txid: string) {
-  if (!isHash(txid)) throw new TypeError("txid must be 64 hex characters, internal byte order");
-  return nativeToScVal(hexToBytes(txid));
+function outpointArg(outpoint: Outpoint) {
+  const { txid, vout } = outpoint ?? {};
+  if (typeof txid !== "string" || !isHash(txid)) throw new TypeError("txid must be 64 hex characters, internal byte order");
+  if (!Number.isInteger(vout) || vout < 0 || vout > 0xffffffff) throw new TypeError("vout must be an unsigned 32-bit integer");
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: nativeToScVal(hexToBytes(txid)) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(vout) }),
+  ]);
 }
 
 function positiveAmount(amount: bigint): bigint {
@@ -28,7 +33,8 @@ export function decodeProtocolState(v: unknown): ProtocolState {
     reserveUsdc: big(r.reserve_usdc),
     borrowIndex: big(r.borrow_index),
     indexLedger: Number(r.index_ledger),
-    lastKeeperHeartbeat: big(r.last_keeper_heartbeat),
+    unabsorbedLoss: r.unabsorbed_loss === undefined ? 0n : big(r.unabsorbed_loss),
+    recoveryIndex: r.recovery_index === undefined ? 0n : big(r.recovery_index),
   };
 }
 
@@ -46,6 +52,8 @@ export function decodePosition(v: unknown): Position {
     depositor: String(r.depositor),
     status,
     userPubkey: hexOf(r.user_pubkey),
+    collateralVout: Number(r.collateral_vout),
+    maturityHeight: Number(r.maturity_height),
   };
 }
 
@@ -85,23 +93,24 @@ export class WritzLendClient {
   }
 
   /**
-   * A position by its BTC deposit txid (internal byte order), or `null`. An
-   * active position's `usdcDebt` includes the interest accrued to the current
-   * ledger, and its `debtIndex` is the borrow index at that ledger.
+   * A position by its collateral outpoint (txid in internal byte order), or
+   * `null`. An active position's `usdcDebt` includes the interest accrued to
+   * the current ledger, and its `debtIndex` is the borrow index at that ledger.
    */
-  async getPosition(txid: string): Promise<Position | null> {
-    const r = await this.c.read("get_position", txidArg(txid));
+  async getPosition(outpoint: Outpoint): Promise<Position | null> {
+    const r = await this.c.read("get_position", outpointArg(outpoint));
     return r ? decodePosition(r) : null;
   }
 
   /**
    * Health ratio in basis points on the debt with interest accrued to the
-   * current ledger (15000 is 150%; liquidation below 12000). A
+   * current ledger (15000 is 150%; liquidation below 12000, or at any
+   * ratio once the loan is unpaid at `maturityHeight`). A
    * position without debt returns the i128 maximum. Throws `ContractError`
-   * 8 PositionNotFound for an unknown txid.
+   * 8 PositionNotFound for an unknown outpoint.
    */
-  async getHealthRatioBp(txid: string): Promise<bigint> {
-    return big(await this.c.read("get_health_ratio_bp", txidArg(txid)));
+  async getHealthRatioBp(outpoint: Outpoint): Promise<bigint> {
+    return big(await this.c.read("get_health_ratio_bp", outpointArg(outpoint)));
   }
 
   /**

@@ -24,6 +24,7 @@ import type { LendEventsCycleDeps } from "../lend-events/poller.js";
 import { lendEventsDbPath } from "../lend-events/store.js";
 import { openReleaseStore, watcherDbPath } from "../repay-watcher/release-store.js";
 import { RebuildMismatch, rebuildLendState, type ArchiveSource, type RebuildServer } from "./rebuild.js";
+import { outpointKey, type PositionOutpoint } from "./replay.js";
 import type { LendChainReader } from "./verify.js";
 
 const READ_ONLY_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -35,12 +36,14 @@ function required(name: string): string {
 }
 
 function chainReader(client: WritzLendClient): LendChainReader {
-  const txid = (hex: string) => Buffer.from(hex, "hex");
+  const outpoint = ({ txid, vout }: PositionOutpoint) => ({ txid: Buffer.from(txid, "hex"), vout });
   return {
-    positionStatus: async (hex) => (await client.get_position({ txid: txid(hex) })).result?.status.tag ?? null,
+    positionStatus: async (position) =>
+      (await client.get_position({ outpoint: outpoint(position) })).result?.status.tag ?? null,
     scaledSupply: async (lender) => (await client.get_supply_position({ lender })).result.scaled,
     totalScaledSupply: async () => (await client.get_protocol_state()).result.total_scaled_supply,
-    hasRelease: async (hex) => Boolean((await client.get_release_psbt({ txid: txid(hex) })).result),
+    hasRelease: async (position) =>
+      Boolean((await client.get_release_psbt({ outpoint: outpoint(position) })).result),
   };
 }
 
@@ -115,7 +118,7 @@ async function main(): Promise<void> {
   console.log(`Total scaled supply:  ${report.totalScaled}`);
   console.log(`Repaid in full:       ${report.repaidInFull}`);
   console.log(`Missing releases:     ${report.missingReleases.length}`);
-  for (const txid of report.missingReleases) console.log(`  ${txid}`);
+  for (const position of report.missingReleases) console.log(`  ${outpointKey(position)}`);
   console.log(report.swapped ? "Verified against the chain and swapped in." : "Verified against the chain. Dry run: nothing changed.");
 }
 

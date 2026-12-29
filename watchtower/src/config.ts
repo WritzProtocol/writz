@@ -3,6 +3,7 @@ import type { BitcoinNetwork } from "./bitcoin/network.ts";
 import type { SourceKind } from "./bitcoin/source.ts";
 import { GuardianSigner } from "./guardian/signer.ts";
 import { CONFIG_EVENTS, WATCHED_CONTRACTS, type WatchedContract } from "./stellar/config-events.ts";
+import { WriteOffSigner } from "./writeoff/signer.ts";
 
 export interface SourceConfig {
   kind: SourceKind;
@@ -102,6 +103,60 @@ export interface CollateralCheckConfig {
   checkPerRun: number;
 }
 
+/**
+ * W12 thresholds, in Bitcoin blocks before a position's write-off height
+ * (its timelock height minus 287, where liquidation closes), and its
+ * per-run budgets.
+ */
+export interface DefaultCheckConfig {
+  /** Page while an open loan is unpaid this many blocks before its write-off height, or fewer. */
+  unpaidBlocks: number;
+  /** Critical while it is still not liquidated this many blocks before it, or fewer. */
+  noLiquidationBlocks: number;
+  /** Positions read per run at most; a run that cannot read every one it needs is inconclusive. */
+  readsPerRun: number;
+  /** Write-offs sent per run at most; the others wait for the next run. */
+  writeOffsPerRun: number;
+  /** Failed sends in a row after which the job stops sending until the service restarts. */
+  maxConsecutiveFailures: number;
+  /** Most the write-off key may sign for in fees over any 24 hours, in stroops. */
+  dailyFeeCapStroops: number;
+}
+
+/**
+ * The write-off job: off until its key is configured, when the watchtower
+ * holds no write-off key. On, it signs `write_off` for positions in default.
+ */
+export type WriteOffConfig =
+  | { enabled: false }
+  | {
+      enabled: true;
+      signer: WriteOffSigner;
+      /** Inclusion fee bid of `write_off`, in stroops. */
+      feeStroops: number;
+      /** The most the simulated resource fee may add, in stroops: the signer refuses a costlier transaction. */
+      maxResourceFeeStroops: number;
+    };
+
+/**
+ * A deliberate migration window: while it lasts, the pools named here on
+ * one protocol key may point at these light clients, and W13 reports the
+ * state as `info`. It matches only that exact set of unpaused pools.
+ */
+export interface LightClientPlan {
+  id: string;
+  /** writz-lend contract ID to the bitcoin-spv contract ID it points at. */
+  pools: Record<string, string>;
+  /** The entry no longer matches once this time has passed. */
+  expiresMs: number;
+}
+
+export interface LightClientCheckConfig {
+  /** The other writz-lend deployments to compare with `WATCHTOWER_WRITZ_LEND_ID`. */
+  otherLendIds: string[];
+  planned: LightClientPlan[];
+}
+
 export interface ConfigCheckConfig {
   planned: PlannedChange[];
 }
@@ -156,7 +211,10 @@ export interface Config {
   anomaly: AnomalyCheckConfig;
   configChanges: ConfigCheckConfig;
   collateral: CollateralCheckConfig;
+  defaults: DefaultCheckConfig;
+  lightClients: LightClientCheckConfig;
   guardian: GuardianConfig;
+  writeOff: WriteOffConfig;
   heartbeat: HeartbeatConfig | undefined;
 }
 
@@ -380,6 +438,77 @@ export function loadCollateralCheck(env: Env): CollateralCheckConfig {
   return { everyMs: minutes * 60_000, checkPerRun };
 }
 
+/** W12: its thresholds and per-run budgets. */
+export function loadDefaultCheck(env: Env): DefaultCheckConfig {
+  const unpaidBlocks = positiveInt(env, "WATCHTOWER_W12_UNPAID_BLOCKS", 1_008);
+  const noLiquidationBlocks = positiveInt(env, "WATCHTOWER_W12_NO_LIQUIDATION_BLOCKS", 144);
+  if (unpaidBlocks > 52_560) throw new ConfigError(`WATCHTOWER_W12_UNPAID_BLOCKS must be at most 52560, got: ${unpaidBlocks}`);
+  if (noLiquidationBlocks >= unpaidBlocks) throw new ConfigError("WATCHTOWER_W12_NO_LIQUIDATION_BLOCKS must be below WATCHTOWER_W12_UNPAID_BLOCKS");
+  const readsPerRun = positiveInt(env, "WATCHTOWER_W12_READS_PER_RUN", 200);
+  if (readsPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W12_READS_PER_RUN must be at most 1000, got: ${readsPerRun}`);
+  const writeOffsPerRun = positiveInt(env, "WATCHTOWER_W12_WRITE_OFFS_PER_RUN", 10);
+  if (writeOffsPerRun > 100) throw new ConfigError(`WATCHTOWER_W12_WRITE_OFFS_PER_RUN must be at most 100, got: ${writeOffsPerRun}`);
+  const maxConsecutiveFailures = positiveInt(env, "WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES", 3);
+  if (maxConsecutiveFailures > 100) throw new ConfigError(`WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES must be at most 100, got: ${maxConsecutiveFailures}`);
+  const dailyFeeCapStroops = positiveInt(env, "WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS", 200_000_000);
+  if (dailyFeeCapStroops > 10_000_000_000) throw new ConfigError(`WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS must be at most 10000000000, got: ${dailyFeeCapStroops}`);
+  return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun, maxConsecutiveFailures, dailyFeeCapStroops };
+}
+
+/**
+ * W13: `WATCHTOWER_W13_WRITZ_LEND_IDS`, the other writz-lend deployments, and
+ * `WATCHTOWER_W13_PLANNED`, a JSON array of `{ id, pools, expires }`. An
+ * entry that has already expired is kept and never matches, so a restart
+ * never stops the service over a stale entry.
+ */
+export function loadLightClientCheck(env: Env, primaryLendId: string, nowMs: number = Date.now()): LightClientCheckConfig {
+  const ids = (optional(env, "WATCHTOWER_W13_WRITZ_LEND_IDS") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  ids.forEach((id, i) => {
+    if (!CONTRACT_ID_RE.test(id)) throw new ConfigError(`WATCHTOWER_W13_WRITZ_LEND_IDS entry ${i + 1} must be a Stellar contract ID (C...)`);
+  });
+  const otherLendIds = [...new Set(ids)].filter((id) => id !== primaryLendId);
+  const raw = optional(env, "WATCHTOWER_W13_PLANNED");
+  if (raw === undefined) return { otherLendIds, planned: [] };
+  const fail = (what: string): never => {
+    throw new ConfigError(`WATCHTOWER_W13_PLANNED${what}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail(" must be a JSON array of planned light-client states");
+  }
+  if (!Array.isArray(parsed)) return fail(" must be a JSON array of planned light-client states");
+  const watched = new Set([primaryLendId, ...otherLendIds]);
+  const seen = new Set<string>();
+  const planned = parsed.map((entry: unknown, i): LightClientPlan => {
+    const e = entry as Record<string, unknown> | null;
+    if (typeof e !== "object" || e === null || Array.isArray(e)) return fail(`[${i}] must be an object`);
+    if (typeof e.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(e.id)) return fail(`[${i}].id must be 1 to 64 letters, digits, dots, dashes or underscores`);
+    if (seen.has(e.id)) return fail(`[${i}].id ${e.id} is used twice`);
+    seen.add(e.id);
+    const at = `[${i}] (${e.id})`;
+    const unknown = Object.keys(e).filter((k) => !["id", "pools", "expires"].includes(k));
+    if (unknown.length > 0) return fail(`${at} has unknown keys: ${unknown.join(", ")}`);
+    if (typeof e.pools !== "object" || e.pools === null || Array.isArray(e.pools) || Object.keys(e.pools).length < 2) return fail(`${at}.pools must map at least two writz-lend IDs to bitcoin-spv IDs`);
+    const pools: Record<string, string> = {};
+    for (const [lend, spv] of Object.entries(e.pools as Record<string, unknown>)) {
+      if (!CONTRACT_ID_RE.test(lend)) return fail(`${at}.pools has a key that is not a Stellar contract ID (C...)`);
+      if (!watched.has(lend)) return fail(`${at}.pools names ${lend}, which is neither WATCHTOWER_WRITZ_LEND_ID nor in WATCHTOWER_W13_WRITZ_LEND_IDS`);
+      if (typeof spv !== "string" || !CONTRACT_ID_RE.test(spv)) return fail(`${at}.pools.${lend} must be a Stellar contract ID (C...)`);
+      pools[lend] = spv;
+    }
+    const expiresMs = typeof e.expires === "string" ? Date.parse(e.expires) : NaN;
+    if (Number.isNaN(expiresMs)) return fail(`${at}.expires must be an ISO 8601 time`);
+    if (expiresMs - nowMs > MAX_PLANNED_DAYS * 86_400_000) return fail(`${at}.expires must be at most ${MAX_PLANNED_DAYS} days ahead`);
+    return { id: e.id, pools, expiresMs };
+  });
+  return { otherLendIds, planned };
+}
+
 export const GUARDIAN_KEY_VAR = "WATCHTOWER_GUARDIAN_SECRET_KEY";
 const DEFAULT_GUARDIAN_FEE_STROOPS = 100_000;
 const MAX_GUARDIAN_FEE_STROOPS = 10_000_000;
@@ -409,14 +538,39 @@ export function loadGuardian(env: Env): GuardianConfig {
   return { pauseMode: true, signer, feeStroops, maxResourceFeeStroops };
 }
 
+export const WRITE_OFF_KEY_VAR = "WATCHTOWER_WRITE_OFF_SECRET_KEY";
+
+/** Read a secret variable and remove it from `env` at once. */
+function takeSecret(env: Env, key: string): string | undefined {
+  const value = env[key]?.trim();
+  delete env[key];
+  return value ? value : undefined;
+}
+
+/**
+ * The write-off job and its key. The key is removed from `env` as soon as it
+ * is read; the job is off when it is unset. No error names or echoes its
+ * value.
+ */
+export function loadWriteOff(env: Env, secret: string | undefined = takeSecret(env, WRITE_OFF_KEY_VAR)): WriteOffConfig {
+  if (secret === undefined) return { enabled: false };
+  const signer = WriteOffSigner.fromSecret(secret);
+  if (signer === null) throw new ConfigError(`${WRITE_OFF_KEY_VAR} is not a Stellar secret key (S...)`);
+  const feeStroops = positiveInt(env, "WATCHTOWER_WRITE_OFF_FEE_STROOPS", DEFAULT_GUARDIAN_FEE_STROOPS, 100);
+  if (feeStroops > MAX_GUARDIAN_FEE_STROOPS) throw new ConfigError(`WATCHTOWER_WRITE_OFF_FEE_STROOPS must be at most ${MAX_GUARDIAN_FEE_STROOPS}, got: ${feeStroops}`);
+  const maxResourceFeeStroops = positiveInt(env, "WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS", DEFAULT_GUARDIAN_MAX_RESOURCE_FEE_STROOPS, 10_000);
+  if (maxResourceFeeStroops > MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS) {
+    throw new ConfigError(`WATCHTOWER_WRITE_OFF_MAX_RESOURCE_FEE_STROOPS must be at most ${MAX_GUARDIAN_MAX_RESOURCE_FEE_STROOPS}, got: ${maxResourceFeeStroops}`);
+  }
+  return { enabled: true, signer, feeStroops, maxResourceFeeStroops };
+}
+
 /**
  * The dead-man switch heartbeat, off when no URL is set. The URL is removed
  * from `env` once read, as it carries the monitor's token; errors never
  * show it.
  */
-export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
-  const url = optional(env, "WATCHTOWER_HEARTBEAT_URL");
-  delete env.WATCHTOWER_HEARTBEAT_URL;
+export function loadHeartbeat(env: Env, url: string | undefined = takeSecret(env, "WATCHTOWER_HEARTBEAT_URL")): HeartbeatConfig | undefined {
   const method = (optional(env, "WATCHTOWER_HEARTBEAT_METHOD") ?? "GET").toUpperCase();
   if (method !== "GET" && method !== "POST") throw new ConfigError(`WATCHTOWER_HEARTBEAT_METHOD must be "GET" or "POST", got: ${method}`);
   if (url === undefined) return undefined;
@@ -425,9 +579,15 @@ export function loadHeartbeat(env: Env): HeartbeatConfig | undefined {
 }
 
 export function loadConfig(env: Env): Config {
-  // First, so the key and the token leave the environment even when another value is invalid.
+  // First, so the keys and the token leave the environment even when another value is invalid.
+  const writeOffSecret = takeSecret(env, WRITE_OFF_KEY_VAR);
+  const heartbeatUrl = takeSecret(env, "WATCHTOWER_HEARTBEAT_URL");
   const guardian = loadGuardian(env);
-  const heartbeat = loadHeartbeat(env);
+  const writeOff = loadWriteOff(env, writeOffSecret);
+  const heartbeat = loadHeartbeat(env, heartbeatUrl);
+  if (writeOff.enabled && guardian.pauseMode && writeOff.signer.publicKey === guardian.signer.publicKey) {
+    throw new ConfigError(`${WRITE_OFF_KEY_VAR} is the guardian key; the write-off job needs its own account`);
+  }
   const network = required(env, "WATCHTOWER_NETWORK");
   if (network !== "signet" && network !== "mainnet") throw new ConfigError(`WATCHTOWER_NETWORK must be "signet" or "mainnet", got: ${network}`);
 
@@ -457,6 +617,11 @@ export function loadConfig(env: Env): Config {
   }
 
   const startLedgerRaw = optional(env, "WATCHTOWER_START_LEDGER");
+  const writzLendId = contractId(env, "WATCHTOWER_WRITZ_LEND_ID");
+  const defaults = loadDefaultCheck(env);
+  if (writeOff.enabled && defaults.dailyFeeCapStroops < writeOff.feeStroops + writeOff.maxResourceFeeStroops) {
+    throw new ConfigError("WATCHTOWER_W12_DAILY_FEE_CAP_STROOPS must allow at least one write-off at its highest fee: the fee bid plus the resource-fee cap");
+  }
   return {
     network,
     sources,
@@ -464,7 +629,7 @@ export function loadConfig(env: Env): Config {
     stellarRpcUrl,
     stellarNetworkPassphrase: optional(env, "STELLAR_NETWORK_PASSPHRASE") ?? TESTNET_PASSPHRASE,
     bitcoinSpvId: contractId(env, "WATCHTOWER_BITCOIN_SPV_ID"),
-    writzLendId: contractId(env, "WATCHTOWER_WRITZ_LEND_ID"),
+    writzLendId,
     pollIntervalMs: positiveInt(env, "WATCHTOWER_POLL_INTERVAL_MS", 60_000, 5_000),
     requestTimeoutMs: positiveInt(env, "WATCHTOWER_REQUEST_TIMEOUT_MS", 10_000, 100),
     blindAfterRuns: positiveInt(env, "WATCHTOWER_BLIND_AFTER_RUNS", 3),
@@ -479,7 +644,10 @@ export function loadConfig(env: Env): Config {
     anomaly: loadAnomalyCheck(env),
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
+    defaults,
+    lightClients: loadLightClientCheck(env, writzLendId),
     guardian,
+    writeOff,
     heartbeat,
   };
 }

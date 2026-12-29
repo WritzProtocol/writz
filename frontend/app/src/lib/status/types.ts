@@ -25,9 +25,9 @@ export type Outspend = { spent: false } | { spent: true; txid: string; confirmed
 
 /** Every field is undefined until read successfully. `null` means read and empty. */
 export interface ChainReads {
-  /** `get_position(txid)` on `writz-lend`, debt accrued to the latest ledger. */
+  /** `get_position(outpoint)` on `writz-lend`, debt accrued to the latest ledger. */
   position?: ChainPosition | null;
-  /** `get_release_psbt(txid)` is set: the relayer co-signed the release. Read only for a closed position. */
+  /** `get_release_psbt(outpoint)` is set: the relayer co-signed the release. Read only for a closed position. */
   releasePsbtReady?: boolean;
   /** Oracle BTC price in USDC stroops per BTC. */
   oraclePriceStroops?: bigint;
@@ -95,7 +95,9 @@ export type PositionStatus =
   | { kind: "releasing"; btcTxid: string | null }
   | { kind: "released"; btcTxid: string }
   /** `txHash` is null while the liquidation transaction has not been found (older than the RPC event window). */
-  | { kind: "liquidated"; txHash: string | null };
+  | { kind: "liquidated"; txHash: string | null }
+  /** Not repaid by 287 Bitcoin blocks before the timelock: the debt was written off, and only the timelock path can move the BTC. */
+  | { kind: "defaulted" };
 
 export type PositionStatusKind = PositionStatus["kind"];
 

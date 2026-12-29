@@ -105,9 +105,9 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | `get_canonical_hash(height)` | `Option<BytesN<32>>`: the most-work chain's block hash at that height (`None` above the tip, and at heights a pending chain switch has not rewritten yet) |
 | `get_pending_reorg()` | `Option<PendingReorg>`: a chain switch still in progress; proofs are refused until it is `None` |
 | `get_checkpoint()` | `Option<Checkpoint>`: the trust root |
-| `is_deposit_consumed(txid)` | `bool`: whether a Writz lending contract has already used this deposit |
+| `is_outpoint_consumed(namespace, txid, vout)` | `bool`: whether output (`txid`, `vout`) is recorded in that namespace of the replay registry: `Writz` for the deposits the Writz lending pools credit, `Caller(address)` for a contract's own records |
 
-`consume_deposit` and `set_consumer` are for the Writz lending contracts only; registering a consumer is admin-gated. Keep your own record of the txids you accept.
+`consume_writz_outpoint` is for the Writz lending pools: it needs a key proof naming the calling contract. Your contract can keep its replay guard in its own namespace with `consume_outpoint(consumer, txid, vout)`, which `consumer` authorizes and which fails with `OutpointAlreadyConsumed` (37) the second time, or keep its own record of the outputs it accepts. The testnet instance deployed on 2026-11-19 predates the outpoint registry.
 
 ---
 

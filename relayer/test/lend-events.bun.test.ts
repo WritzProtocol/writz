@@ -6,6 +6,7 @@ import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { decodeLendEvent, decodeRawXdr, type RawLendEvent } from "../src/lend-events/decode";
 import { runLendEventsCycle, type LendEventsCycleDeps } from "../src/lend-events/poller";
 import { openLendEventStore } from "../src/lend-events/store";
+import { outpointKey, replay } from "../src/lend-rebuild/replay";
 import { cursorForLedger } from "../src/rpc-cursor";
 
 const CONTRACT = "CCONTRACT";
@@ -87,6 +88,49 @@ describe("decodeLendEvent", () => {
     expect(JSON.parse(row.data)).toMatchObject({ repayer: SUPPLIER, p2wsh_script_pubkey: "0020" });
   });
 
+  test("a deposit keeps the maturity of the loan", () => {
+    const u32 = (n: number) => nativeToScVal(n, { type: "u32" });
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("deposit"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        btc_satoshis: nativeToScVal(500_000n, { type: "u64" }),
+        maturity_height: u32(295_680),
+        timelock_height: u32(300_000),
+        vout: u32(1),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "deposit", subject: TXID.toString("hex"), ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({ btc_satoshis: "500000", maturity_height: 295_680, timelock_height: 300_000, vout: 1 });
+  });
+
+  test("a liquidation keeps its trigger, and one without it still decodes", () => {
+    const fields = {
+      bonus_paid: nativeToScVal(5n, { type: "i128" }),
+      keeper: new Address(SUPPLIER).toScVal(),
+      vout: nativeToScVal(1, { type: "u32" }),
+    };
+    const liquidate = (value: xdr.ScVal): RawLendEvent => ({
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("liquidate"), xdr.ScVal.scvBytes(TXID)],
+      value,
+    });
+    const data = { bonus_paid: "5", keeper: SUPPLIER, vout: 1 };
+    const before = decodeLendEvent(liquidate(map(fields)), CONTRACT)!;
+    const after = decodeLendEvent(liquidate(map({ ...fields, trigger: xdr.ScVal.scvVec([sym("Maturity")]) })), CONTRACT)!;
+    expect(JSON.parse(before.data)).toEqual(data);
+    expect(JSON.parse(after.data)).toEqual({ ...data, trigger: ["Maturity"] });
+    for (const row of [before, after]) {
+      expect(row).toMatchObject({ name: "liquidate", subject: TXID.toString("hex") });
+      expect(replay([row]).positions.get(outpointKey({ txid: row.subject, vout: 1 }))?.status).toBe("Liquidated");
+    }
+  });
+
   test("a supply event keeps the supplier, and large amounts lose nothing", () => {
     const row = decodeLendEvent(supply(1), CONTRACT)!;
     expect(row.subject).toBe(SUPPLIER);
@@ -124,6 +168,101 @@ describe("decodeLendEvent", () => {
     const row = decodeLendEvent(guardianPaused(1), CONTRACT)!;
     expect(row).toMatchObject({ name: "guardian_paused", subject: GUARDIAN, ledger: 101 });
     expect(JSON.parse(row.data)).toEqual({});
+  });
+
+  test("written_off keeps the position txid as its subject and the loss split as its data", () => {
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("written_off"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        debt: i128(2_000n),
+        from_lenders: i128(1_500n),
+        from_reserve: i128(500n),
+        supply_index_after: i128(900n),
+        supply_index_before: i128(1_000n),
+        tip_height: nativeToScVal(2_905_041, { type: "u32" }),
+        unabsorbed: i128(0n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "written_off", subject: TXID.toString("hex"), ledger: 101 });
+    expect(JSON.parse(row.data)).toEqual({
+      debt: "2000",
+      from_lenders: "1500",
+      from_reserve: "500",
+      supply_index_after: "900",
+      supply_index_before: "1000",
+      tip_height: 2905041,
+      unabsorbed: "0",
+    });
+  });
+
+  test("written_off from a contract with recovery decodes the old fields and the new ones by name", () => {
+    const event: RawLendEvent = {
+      id: "event-0001",
+      ledger: 101,
+      txHash: "hash1",
+      topic: [sym("written_off"), xdr.ScVal.scvBytes(TXID)],
+      value: map({
+        debt: i128(2_000n),
+        from_lenders: i128(1_500n),
+        from_reserve: i128(500n),
+        impaired_after: xdr.ScVal.scvBool(true),
+        recovery_index: i128(1_000n),
+        supply_index_after: i128(50n),
+        supply_index_before: i128(1_000n),
+        tip_height: nativeToScVal(2_905_041, { type: "u32" }),
+        unabsorbed: i128(0n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(JSON.parse(row.data)).toEqual({
+      debt: "2000",
+      from_lenders: "1500",
+      from_reserve: "500",
+      impaired_after: true,
+      recovery_index: "1000",
+      supply_index_after: "50",
+      supply_index_before: "1000",
+      tip_height: 2905041,
+      unabsorbed: "0",
+    });
+    expect(decodeRawXdr(row.rawXdr)).toEqual({ name: row.name, subject: row.subject, data: row.data });
+  });
+
+  test("loss_covered keeps the payer as its subject and the cover split as its data", () => {
+    const event: RawLendEvent = {
+      id: "event-0002",
+      ledger: 102,
+      txHash: "hash2",
+      topic: [sym("loss_covered"), Address.fromString(SUPPLIER).toScVal()],
+      value: map({
+        impaired_after: xdr.ScVal.scvBool(false),
+        recovery_index: i128(1_000n),
+        refunded: i128(47n),
+        supply_index_after: i128(1_000n),
+        supply_index_before: i128(50n),
+        to_lenders: i128(950n),
+        to_unabsorbed: i128(3n),
+        unabsorbed_after: i128(0n),
+        used: i128(953n),
+      }),
+    };
+    const row = decodeLendEvent(event, CONTRACT)!;
+    expect(row).toMatchObject({ name: "loss_covered", subject: SUPPLIER, ledger: 102 });
+    expect(JSON.parse(row.data)).toEqual({
+      impaired_after: false,
+      recovery_index: "1000",
+      refunded: "47",
+      supply_index_after: "1000",
+      supply_index_before: "50",
+      to_lenders: "950",
+      to_unabsorbed: "3",
+      unabsorbed_after: "0",
+      used: "953",
+    });
   });
 
   test("an archived event with no subject throws instead of being skipped", () => {

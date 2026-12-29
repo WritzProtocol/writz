@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, Vec};
 
 /// Position lifecycle states.
 #[contracttype]
@@ -7,13 +7,21 @@ pub enum PositionStatus {
     Active,
     /// Loan fully repaid; protocol co-signature for BTC release has been emitted.
     Closed,
-    /// Position was undercollateralized and liquidated by the keeper.
+    /// Unpaid at its maturity, or undercollateralized before it, and
+    /// liquidated by the keeper.
     Liquidated,
+    /// The loan was not repaid while it could still be liquidated: the
+    /// Bitcoin tip reached 287 blocks before the timelock height with debt
+    /// outstanding, and `write_off` took that debt off the books, absorbed
+    /// by the reserve and then by the lenders. `usdc_debt` is zero; the
+    /// written-off amount is in the `written_off` event. Terminal: it is
+    /// never repaid, liquidated or released by the protocol.
+    Defaulted,
 }
 
 /// A single BTC-collateralized lending position.
 ///
-/// Stored in per-entry persistent storage keyed by Bitcoin txid.
+/// Stored in per-entry persistent storage keyed by the collateral outpoint.
 /// Never stored in a growing collection on the instance - see CertiK warning
 /// about unbounded instance storage growth.
 #[contracttype]
@@ -47,6 +55,45 @@ pub struct Position {
     /// derived from this key) from on-chain state alone, without a separate
     /// off-chain "return address" store.
     pub user_pubkey: BytesN<33>,
+    /// Index of the collateral output in `btc_txid`.
+    pub collateral_vout: u32,
+    /// Bitcoin height at which the loan is due: `timelock_height` minus the
+    /// `borrow_timelock_margin_blocks` in force at the deposit, or zero if
+    /// the margin is larger. Never changes; from this height on `borrow` is
+    /// refused and an unpaid loan can be liquidated whatever its health.
+    pub maturity_height: u32,
+}
+
+/// The pre-signed liquidation transactions of a position, stored beside it
+/// for as long as it is.
+///
+/// With the position, enough to rebuild every rung (`spv_types::ladder`) and
+/// check its signature again.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// Bitcoin output script that receives the borrower's remainder.
+    pub payout_spk: Bytes,
+    /// `Config::keeper_script_pubkey`, which every rung pays the keeper to.
+    pub keeper_spk: Bytes,
+    /// The borrower's signature for each rung, `r || s || recovery_id`, in
+    /// rung order.
+    pub sigs: Vec<BytesN<65>>,
+}
+
+/// A stored ladder with what its rungs are built from (`get_ladder`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LadderView {
+    /// Index of the output every rung spends.
+    pub collateral_vout: u32,
+    /// Value of that output.
+    pub collateral_sats: u64,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub sigs: Vec<BytesN<65>>,
+    /// Txid of each rung, internal byte order, in rung order.
+    pub rung_txids: Vec<BytesN<32>>,
 }
 
 /// Global protocol accounting.
@@ -62,21 +109,18 @@ pub struct ProtocolState {
     pub total_scaled_supply: i128,
     /// Cumulative supply index, scaled by `rates::INDEX_ONE`. Grows by the
     /// lenders' 85% share of the interest each accrual adds to
-    /// `total_borrowed`. The counterpart of `borrow_index`.
+    /// `total_borrowed`, and falls when a loss exceeds the reserve
+    /// (`loss::absorb_loss`), so a lender's balance can go down. The
+    /// counterpart of `borrow_index`.
     pub supply_index: i128,
     /// Total outstanding USDC debt across all active positions (in stroops).
     /// Updated on every borrow, repay, accrual, and liquidation.
     pub total_borrowed: i128,
-    /// Ledger timestamp of the most recent successful liquidation by the
-    /// designated `config.keeper`. Used to detect a stale/absent
-    /// keeper and open liquidation to any caller with a valid
-    /// undercollateralization check after `config.keeper_stale_after_secs`.
-    /// Explicit `keeper_heartbeat` calls also update this.
-    pub last_keeper_heartbeat: u64,
     /// Protocol reserve in USDC (stroops): the share of accrued interest kept
     /// back from lenders (`PROTOCOL_FEE_BP`). Pays the keeper's liquidation
     /// bonus, so the bonus never comes from BTC and never from lender principal
     /// beyond this reserve (GHSA-5rxp-7f9g-r66x, #193).
+    /// It is also the first to absorb a written-off debt, before the lenders.
     pub reserve_usdc: i128,
     /// Cumulative borrow index, scaled by `rates::INDEX_ONE`. It grows at the
     /// borrow rate in force over each interval and is brought up to date
@@ -86,6 +130,20 @@ pub struct ProtocolState {
     pub borrow_index: i128,
     /// Ledger `borrow_index` was last brought up to date at.
     pub index_ledger: u32,
+    /// Written-off debt, in USDC stroops, that neither the reserve nor the
+    /// lenders' assets could absorb. While it is non-zero the pool refuses
+    /// new supply and new borrows (`PoolImpaired`). There is no admin
+    /// unfreeze: only `cover_loss`, which pays it first, lowers it.
+    pub unabsorbed_loss: i128,
+    /// The supply index just before the loss that impaired the pool: the
+    /// most a `cover_loss` can restore the index to, so a cover never lifts
+    /// a lender above the value they held before that loss. `0` when no
+    /// recovery is open. Set by `loss::absorb_loss` when a loss moves the
+    /// pool from not impaired to impaired, kept by later losses while it
+    /// stays impaired, and cleared once the pool is no longer impaired:
+    /// by the cover that repairs it, or by the first accrual after interest
+    /// lifts the index back to one tenth, which ends the recovery.
+    pub recovery_index: i128,
 }
 
 /// A lender's supply, projected to the current ledger (`get_supply_position`).
@@ -115,16 +173,38 @@ pub struct PoolTotals {
     pub available: i128,
 }
 
+/// Why a position can be liquidated.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiquidationTrigger {
+    /// The loan is unpaid and the `bitcoin-spv` tip has reached its
+    /// `maturity_height`. Reported whenever it holds, whatever the health.
+    Maturity,
+    /// The loan is not due yet, but its health ratio is below
+    /// `Config::liquidation_threshold_bp`.
+    Price,
+}
+
+/// The registered keeper (`get_keeper`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperInfo {
+    /// Stellar address that liquidates.
+    pub address: Address,
+    /// Bitcoin output script that receives the keeper's payment.
+    pub script_pubkey: Bytes,
+}
+
 /// Protocol configuration, set at initialization. Most fields are fixed for
-/// the contract's lifetime; `keeper`, `relayer`, `keeper_stale_after_secs`,
-/// `borrow_timelock_margin_blocks`, `max_tip_age_secs` and `paused` are
-/// admin-mutable via their own setters - see `lib.rs`.
+/// the contract's lifetime; `relayer`, `borrow_timelock_margin_blocks`,
+/// `max_tip_age_secs` and `paused` are admin-mutable via their own setters -
+/// see `lib.rs`.
 ///
 /// Stored under `DataKey::Config` in persistent storage.
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Admin address - can update the keeper address.
+    /// Admin address - the only caller the admin setters accept.
     pub admin: Address,
     /// Address of the deployed `bitcoin-spv` Soroban contract.
     pub spv_contract: Address,
@@ -134,8 +214,12 @@ pub struct Config {
     /// docs/research/oracle-design.md). Pyth cross-check not yet wired -
     /// single-source until it is.
     pub oracle: Address,
-    /// Trusted keeper address for Phase 1 liquidations.
+    /// The only address `liquidate` accepts (Phase 1). Fixed for the
+    /// contract's lifetime, together with `keeper_script_pubkey`.
     pub keeper: Address,
+    /// Bitcoin output script every pre-signed liquidation transaction pays
+    /// the keeper to: P2WPKH, P2WSH or P2TR.
+    pub keeper_script_pubkey: Bytes,
     /// Address authorized to publish a co-signed release PSBT via
     /// `publish_release_psbt` (the auto-cosign relayer watcher).
     pub relayer: Address,
@@ -148,20 +232,16 @@ pub struct Config {
     pub min_deposit_satoshis: u64,
     /// Minimum collateral ratio in basis points (15_000 = 150%).
     pub min_collateral_ratio_bp: u32,
-    /// Health ratio below which a position can be liquidated (12_000 = 120%).
+    /// Health ratio below which a position can be liquidated before its
+    /// maturity (12_000 = 120%).
     pub liquidation_threshold_bp: u32,
     /// Bonus the liquidator earns expressed as additional BTC % (1_000 = 10%).
     pub liquidation_bonus_bp: u32,
     /// Minimum SPV confirmation depth before a deposit is accepted, set at deployment (6 on mainnet).
     pub min_confirmations: u32,
-    /// Seconds of keeper inactivity after which liquidation opens to any
-    /// caller, not just `keeper` (default: 86_400 = 24h). This is a
-    /// liveness/censorship fallback, not a privacy mechanism (this contract
-    /// has no ZK privacy).
-    pub keeper_stale_after_secs: u64,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
-    /// are refused. `repay`/`withdraw_supply`/`liquidate`/`publish_release_psbt`
-    /// stay open so users can still exit - a pause is an emergency brake on
+    /// are refused. `repay`/`withdraw_supply`/`liquidate`/`write_off`/
+    /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
     /// new exposure, not a freeze on existing positions. Admin-gated via
     /// `set_paused`. See `docs/architecture/contract-migration-runbook.md`,
     /// Track 2, for why this exists.
@@ -175,9 +255,10 @@ pub struct Config {
     /// up. Set at deployment: 3,110,400 (180 days) on mainnet, short where
     /// rent is priced high.
     pub entry_ttl_ledgers: u32,
-    /// Bitcoin blocks a borrow must leave between the `bitcoin-spv` tip and
-    /// the position's timelock height (4,320, about 30 days, by default;
-    /// never lower). Admin-mutable via `set_borrow_timelock_margin`.
+    /// Bitcoin blocks between a new position's maturity and its timelock
+    /// height (4,320, about 30 days, by default; never lower). Read only at
+    /// deposit, so a change never moves an existing maturity. Admin-mutable
+    /// via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
     /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
     /// `borrow` and `liquidate` to measure a timelock against it (6 hours by

@@ -9,17 +9,18 @@
  *                       set_checkpoint(...)            (callable once)
  *                       set_submitter(admin, relayer)  (mandatory on signet)
  *   2. writz-lend       __constructor(admin, spv, usdc, oracle, keeper,
- *                                     relayer, protocol_pubkey,
+ *                                     keeper_script_pubkey, relayer,
+ *                                     protocol_pubkey,
  *                                     min_confirmations, min_deposit_satoshis,
  *                                     entry_ttl_ledgers)
- *   3. set_consumer on bitcoin-spv for writz-lend
- *   4. set_max_total_borrowed on writz-lend, when MAX_TOTAL_BORROWED is set
+ *   3. set_max_total_borrowed on writz-lend, when MAX_TOTAL_BORROWED is set
+ *
+ * writz-lend needs no registration with bitcoin-spv: every Writz pool on a
+ * light client records its deposits in the same outpoint registry.
  *
  * --lend-only redeploys writz-lend alone against an existing bitcoin-spv
  * (SPV_CONTRACT=C...), for a writz-lend change that leaves bitcoin-spv as it
- * is (#260): steps 2 to 4, with no checkpoint inputs.
- * The deployer must be bitcoin-spv's admin, since step 3 calls set_consumer
- * on it. The previous writz-lend stays a consumer until its admin removes it.
+ * is (#260): steps 2 and 3, with no checkpoint inputs.
  *
  * Without --execute it only validates the inputs and prints the plan; nothing
  * is sent. Do not run it with --execute without the project owner's explicit
@@ -34,8 +35,8 @@
  *   (cd contracts && stellar contract build --locked --package bitcoin-spv \
  *     && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
- *   RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... ORACLE=C... \
- *   PROTOCOL_PUBKEY=02... \
+ *   RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... KEEPER_SCRIPT_PUBKEY=0014... \
+ *   USDC_TOKEN=C... ORACLE=C... PROTOCOL_PUBKEY=02... \
  *   CHECKPOINT_HEIGHT=... CHECKPOINT_HASH=... \
  *   CHECKPOINT_BITS=0x... CHECKPOINT_TIME=... CHECKPOINT_PERIOD_START_TIME=... \
  *     node deploy_stack.mjs [--execute]
@@ -43,14 +44,14 @@
  *   # writz-lend alone, against the bitcoin-spv already deployed:
  *   (cd contracts && stellar contract build --locked --package writz-lend)
  *   STELLAR_NETWORK=testnet BITCOIN_NETWORK=signet ADMIN_SECRET=S... \
- *   SPV_CONTRACT=C... RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... USDC_TOKEN=C... \
- *   ORACLE=C... PROTOCOL_PUBKEY=02... \
+ *   SPV_CONTRACT=C... RELAYER_ADDRESS=G... KEEPER_ADDRESS=G... \
+ *   KEEPER_SCRIPT_PUBKEY=0014... USDC_TOKEN=C... ORACLE=C... PROTOCOL_PUBKEY=02... \
  *     node deploy_stack.mjs --lend-only [--execute]
  *
  * After a testnet run, check it read-only with smoke_testnet.mjs.
  *
- * Optional: MIN_CONFIRMATIONS (default 6), MIN_DEPOSIT_SATS (writz-lend,
- * default 100000; testnet runs 1 and 5000), MAX_TOTAL_BORROWED.
+ * Optional: MIN_CONFIRMATIONS (default 6; testnet runs 1), MIN_DEPOSIT_SATS
+ * (writz-lend, default 100000, at least 6581), MAX_TOTAL_BORROWED.
  *
  * Storage TTL windows, in ledgers (17,280 a day). The transaction that creates
  * an entry pays rent for its whole window, so where rent is priced high
@@ -115,6 +116,8 @@ if (stellarNetwork === 'mainnet' && bitcoinNetwork && bitcoinNetwork !== 'mainne
 const adminSecret = env('ADMIN_SECRET', (v) => StrKey.isValidEd25519SecretSeed(v), 'S... secret of the deployer and admin');
 const relayer = env('RELAYER_ADDRESS', isAccount, "G... account of the relayer's RELAYER_SECRET");
 const keeper = env('KEEPER_ADDRESS', isAccount, 'G... liquidation keeper');
+const keeperScript = env('KEEPER_SCRIPT_PUBKEY', (v) => /^(0014[0-9a-f]{40}|(0020|5120)[0-9a-f]{64})$/i.test(v),
+  "hex P2WPKH, P2WSH or P2TR scriptPubKey of the keeper's Bitcoin wallet");
 const usdc = env('USDC_TOKEN', isContract, 'C... USDC Stellar Asset Contract');
 const oracle = env('ORACLE', isContract, "C... Reflector oracle (docs/how-it-works/stellar-side.md)");
 const protocolPubkey = env('PROTOCOL_PUBKEY', (v) => /^0[23][0-9a-f]{64}$/i.test(v),
@@ -132,6 +135,9 @@ const checkpoint = LEND_ONLY ? undefined : {
 const minConfirmations = toUint(process.env.MIN_CONFIRMATIONS ?? '6');
 // writz-lend's smallest deposit. Signet runs lower so one faucet payout covers a deposit.
 const minDepositSats = BigInt(process.env.MIN_DEPOSIT_SATS ?? '100000');
+// The contract's MIN_DEPOSIT_FLOOR_SATS: below it, some liquidation transaction
+// of a deposit would have an output under the dust limit.
+if (minDepositSats < 6_581n) errors.push('MIN_DEPOSIT_SATS must be at least 6581');
 // Storage TTL windows (see the header). Mainnet keeps the long defaults.
 const DAY = 17_280;
 const ttl = (name, fallback) => {
@@ -174,11 +180,12 @@ const powLimitBits = POW_LIMIT_BITS[bitcoinNetwork];
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
 // ── plan ─────────────────────────────────────────────────────────────────────
-console.log(`Writz coordinated redeploy - ${stellarNetwork} (Bitcoin ${bitcoinNetwork})${LEND_ONLY ? ', writz-lend only' : V1_ONLY ? ', v1 only' : ''}`);
+console.log(`Writz coordinated redeploy - ${stellarNetwork} (Bitcoin ${bitcoinNetwork})${LEND_ONLY ? ', writz-lend only' : ''}`);
 console.log(`  rpc               ${rpcUrl}`);
 console.log(`  admin / deployer  ${admin.publicKey()}`);
 console.log(`  relayer           ${relayer}  (writz-lend relayer${bitcoinNetwork === 'signet' && !LEND_ONLY ? ', bitcoin-spv submitter' : ''})`);
 console.log(`  keeper            ${keeper}`);
+console.log(`  keeper script     ${keeperScript}  (fixed for the contract's lifetime, like the keeper)`);
 console.log(`  usdc              ${usdc}`);
 console.log(`  oracle            ${oracle}`);
 console.log(`  protocol pubkey   ${protocolPubkey}`);
@@ -263,21 +270,16 @@ console.log('2. writz-lend');
 out.writzLend = await deployWithConstructor({
   ...deployer, wasm: wasm.writz_lend,
   constructorArgs: [
-    addr(admin.publicKey()), addr(out.bitcoinSpv), addr(usdc), addr(oracle), addr(keeper), addr(relayer),
-    bytes(protocolKey), u32(minConfirmations), u64(minDepositSats), u32(entryTtl),
+    addr(admin.publicKey()), addr(out.bitcoinSpv), addr(usdc), addr(oracle), addr(keeper),
+    bytes(Buffer.from(keeperScript, 'hex')), addr(relayer), bytes(protocolKey), u32(minConfirmations), u64(minDepositSats), u32(entryTtl),
   ],
 });
 console.log(`   ${out.writzLend}`);
 
-console.log('3. register writz-lend with the shared txid registry');
-out.txs.consumer_writz_lend = await invoke(out.bitcoinSpv, 'set_consumer', [
-  addr(admin.publicKey()), addr(out.writzLend), nativeToScVal(true),
-]);
-
 if (maxTotalBorrowed !== undefined) {
   // A borrower can reclaim BTC through the timelock exit while still owing
   // USDC, so total exposure is capped (GHSA-5rxp).
-  console.log('4. exposure cap');
+  console.log('3. exposure cap');
   out.txs.maxTotalBorrowed = await invoke(out.writzLend, 'set_max_total_borrowed', [
     addr(admin.publicKey()), nativeToScVal(maxTotalBorrowed, { type: 'i128' }),
   ]);

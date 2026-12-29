@@ -122,9 +122,9 @@ async function runCheck(store: StateStore, events: LendEvent[], nowMs = NOW) {
 }
 
 function knownDeposit(store: StateStore, txid: string, verdict: "clean" | "failed" | "pending", depositor: string | null = RELAYER) {
-  store.recordDeposit({ txid, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR });
+  store.recordDeposit({ txid, vout: 0, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR });
   const failure = verdict === "failed" ? JSON.stringify({ key: `deposit:${txid}`, summary: "", values: { txid, failure: "wrong-amount" }, sources: [] }) : null;
-  store.updateDeposit({ txid, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR, depositor, verdict, failure, lastCheckedMs: null });
+  store.updateDeposit({ txid, vout: 0, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR, depositor, verdict, failure, lastCheckedMs: null });
 }
 
 describe("W10 check", () => {

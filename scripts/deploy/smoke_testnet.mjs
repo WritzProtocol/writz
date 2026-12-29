@@ -8,8 +8,9 @@
  * against the recorded `wasm sha256`), then reads it:
  *   bitcoin-spv  checkpoint and best tip, and that the tip is recent
  *   writz-lend   protocol state, supply index, borrow and supply rates,
- *                timelock margin and tip age, and that it is a registered
- *                consumer of bitcoin-spv's txid registry
+ *                timelock margin and tip age, and, on a bitcoin-spv built
+ *                before the outpoint registry, that it is a registered
+ *                consumer of the older txid registry
  *   relayer      /health: status ok, header sync running without error
  *
  * Usage:
@@ -131,8 +132,19 @@ await step('writz-lend state', async () => {
   }
 });
 await step('writz-lend consumer', async () => {
-  // A deposit on a lender that is not a registered consumer fails.
-  // bitcoin-spv has no view for it, so read its DataKey::Consumer entry.
+  // The outpoint registry needs no registration: every Writz pool on the
+  // light client records its deposits there.
+  try {
+    await read(ids.bitcoinSpv, 'is_outpoint_consumed', xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Writz')]), xdr.ScVal.scvBytes(Buffer.alloc(32)), xdr.ScVal.scvU32(0));
+    pass('bitcoin-spv keeps the outpoint registry: no consumer registration needed');
+    return;
+  } catch (e) {
+    // A wasm built before it has no such function.
+    if (!/non-existent contract function|Error\(WasmVm, MissingValue\)/.test(e.message)) throw e;
+  }
+  // Built before the outpoint registry: a deposit on a lender that is not a
+  // registered consumer fails. bitcoin-spv has no view for it, so read its
+  // DataKey::Consumer entry.
   const key = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Consumer'), new StellarSdk.Address(ids.writzLend).toScVal()]);
   let registered = false;
   try {

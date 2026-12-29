@@ -23,10 +23,10 @@ export interface RelayerSource {
 
 /** Every network read the status needs. Implementations reject when a read fails. */
 export interface StatusSource {
-  /** `writz-lend.get_position(txid)`, debt accrued to the latest ledger; null when there is none. */
-  getPosition(btcTxid: string): Promise<ChainPosition | null>;
-  /** True once the relayer has published the co-signed release for `btcTxid`. */
-  hasReleasePsbt(btcTxid: string): Promise<boolean>;
+  /** `writz-lend.get_position` at `vout` of `btcTxid` (the position found for the txid when it is not known, for display only), debt accrued to the latest ledger; null when there is none. */
+  getPosition(btcTxid: string, vout?: number): Promise<ChainPosition | null>;
+  /** True once the relayer has published the co-signed release for the position at `vout` of `btcTxid`. */
+  hasReleasePsbt(btcTxid: string, vout: number): Promise<boolean>;
   getOraclePrice(): Promise<bigint>;
   getBtcTipHeight(): Promise<number>;
   getBtcTx(txid: string): Promise<BtcTxView>;
@@ -54,7 +54,8 @@ export async function readStatusInputs(
     const [tx, tip, position, conf] = await Promise.all([
       settle(source.getBtcTx(pd.btcTxid)),
       settle(source.getBtcTipHeight()),
-      settle(source.getPosition(pd.btcTxid)),
+      // Display-only: until the deposit's output is found, `pd.vout` is unset and the position is looked up by txid.
+      settle(source.getPosition(pd.btcTxid, pd.vout)),
       settle(source.relayer.confirmations(pd.btcTxid)),
     ]);
     Object.assign(chain, { depositTx: tx, btcTipHeight: tip, position });
@@ -63,7 +64,8 @@ export async function readStatusInputs(
 
   if (p) {
     const [position, tip, outspend] = await Promise.all([
-      settle(source.getPosition(p.txid)),
+      // Display-only: a loan saved without its output is looked up by txid; borrow, repay and release refuse it.
+      settle(source.getPosition(p.txid, p.vout)),
       settle(source.getBtcTipHeight()),
       p.vout !== undefined ? settle(source.getOutspend(p.txid, p.vout)) : undefined,
     ]);
@@ -71,7 +73,7 @@ export async function readStatusInputs(
     if (position?.status === "active" && position.debtStroops > 0n) {
       chain.oraclePriceStroops = await settle(source.getOraclePrice());
     }
-    if (position?.status === "closed") chain.releasePsbtReady = await settle(source.hasReleasePsbt(p.txid));
+    if (position?.status === "closed") chain.releasePsbtReady = await settle(source.hasReleasePsbt(p.txid, position.vout));
     if (position?.status === "liquidated") relayer.liquidation = await settle(source.relayer.liquidation(p.txid, p.createdAt));
   }
 

@@ -272,8 +272,12 @@ export function bitcoinTxid(raw: Uint8Array): string {
   return Buffer.from(sha256(sha256(raw))).reverse().toString("hex");
 }
 
-function internalTxid(display: string): Buffer {
-  return Buffer.from(display, "hex").reverse();
+/** `writz-lend`'s `Outpoint` for output `vout` of a display-order txid. */
+function outpoint(p: { txid: string; vout: number }): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: xdr.ScVal.scvBytes(Buffer.from(p.txid, "hex").reverse()) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(p.vout) }),
+  ]);
 }
 
 function usdcTransfer(env: SigningEnv, from: string, to: string, amount: bigint): SubCall {
@@ -329,7 +333,7 @@ function writzLendSpec(intent: SigningIntent, caller: string, env: SigningEnv): 
       return {
         contract: pool,
         fn: "borrow",
-        args: [addr(caller), nativeToScVal(internalTxid(intent.txid)), i128(intent.amount)],
+        args: [addr(caller), outpoint(intent), i128(intent.amount)],
         subs: [],
         maxFee: MAX_CALL_FEE,
       };
@@ -337,7 +341,7 @@ function writzLendSpec(intent: SigningIntent, caller: string, env: SigningEnv): 
       return {
         contract: pool,
         fn: "repay",
-        args: [addr(caller), nativeToScVal(internalTxid(intent.txid)), i128(intent.amount)],
+        args: [addr(caller), outpoint(intent), i128(intent.amount)],
         subs: [usdcTransfer(env, caller, pool, intent.amount)],
         maxFee: MAX_CALL_FEE,
       };

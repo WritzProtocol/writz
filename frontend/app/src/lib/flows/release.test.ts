@@ -55,12 +55,12 @@ const TIMELOCK = 300_000;
 const NET = getBitcoinNetwork();
 
 /** What the relayer's repay watcher publishes: the Path A release, signed by the protocol key only. */
-function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL; outputSat?: number } = {}) {
+function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL; outputSat?: number; index?: number } = {}) {
   const lock = deriveP2WSH(PROTOCOL.publicKey.toString("hex"), USER.publicKey.toString("hex"), TIMELOCK);
   const psbt = new bitcoin.Psbt({ network: NET });
   psbt.addInput({
     hash: DEPOSIT_TXID,
-    index: 1,
+    index: over.index ?? 1,
     witnessUtxo: { script: lock.scriptPubKey, value: 5_000_000 },
     witnessScript: lock.redeemScript,
     sequence: 0xffff_fffe,
@@ -72,6 +72,7 @@ function relayerPsbt(over: { recipient?: string; protocol?: typeof PROTOCOL; out
 
 const expected = {
   txid: DEPOSIT_TXID,
+  vout: 1,
   protocolPubkey: PROTOCOL.publicKey.toString("hex"),
   userPubkey: USER.publicKey.toString("hex"),
   timelockHeight: TIMELOCK,
@@ -99,6 +100,11 @@ describe("checkReleasePsbt", () => {
       "ReleaseMismatch",
     );
     expect(() => checkReleasePsbt(relayerPsbt(), { ...expected, txid: "ef".repeat(32) })).toThrow("ReleaseMismatch: input");
+  });
+
+  test("refuses a release spending another output of the deposit transaction", () => {
+    expect(() => checkReleasePsbt(relayerPsbt({ index: 0 }), expected)).toThrow("ReleaseMismatch: input");
+    expect(() => checkReleasePsbt(relayerPsbt(), { ...expected, vout: 2 })).toThrow("ReleaseMismatch: input");
   });
 });
 
@@ -178,12 +184,14 @@ describe("checkReleasePsbt fee", () => {
 describe("releaseBtc", () => {
   const chainPosition = (status: "active" | "closed", debt = 0n) => ({
     txid: DEPOSIT_TXID,
+    vout: 1,
     status,
     depositor: "GOWNER",
     collateralSats: 5_000_000n,
     debtStroops: debt,
     storedDebtStroops: debt,
     timelockHeight: TIMELOCK,
+    maturityHeight: TIMELOCK - 4_320,
     userPubkey: USER.publicKey.toString("hex"),
     scriptPubKey: "",
     ledger: 1,
@@ -197,6 +205,7 @@ describe("releaseBtc", () => {
     index: 0,
     status: "closed" as const,
     createdAt: 0,
+    vout: 1,
   };
   /** Xverse: adds the user's signature to input 0. */
   const signPsbt = async (b64: string) => {
@@ -238,7 +247,8 @@ describe("releaseBtc", () => {
 
   test("closes a loan that never borrowed before waiting for the co-signature", async () => {
     (config.bitcoin as { protocolPubkey: string }).protocolPubkey = expected.protocolPubkey;
-    const closed: string[] = [];
+    const closed: unknown[] = [];
+    const asked: unknown[] = [];
     await releaseBtc({
       position,
       signPsbt,
@@ -246,15 +256,70 @@ describe("releaseBtc", () => {
       signTransaction: (async () => ({ signedTxXdr: "", signerAddress: "GOWNER" })) as never,
       emit: () => {},
       deps: {
-        read: async () => chainPosition("active"),
+        read: async (...at) => {
+          asked.push(["read", ...at]);
+          return chainPosition("active");
+        },
         feeEstimate: async () => 300,
-        getReleasePsbt: async () => relayerPsbt().toBuffer(),
-        close: async ({ txid }) => void closed.push(txid),
+        getReleasePsbt: async (...at) => {
+          asked.push(["release", ...at]);
+          return relayerPsbt().toBuffer();
+        },
+        close: async ({ txid, vout }) => void closed.push([txid, vout]),
         broadcast: async () => "bb".repeat(32),
         sleep: async () => {},
       },
     });
-    expect(closed).toEqual([DEPOSIT_TXID]);
+    expect(closed).toEqual([[DEPOSIT_TXID, 1]]);
+    expect(asked).toEqual([["read", DEPOSIT_TXID, 1], ["release", DEPOSIT_TXID, 1]]);
+  });
+
+  test("closes, fetches and checks the release at the output this device recorded, whatever the read answers", async () => {
+    (config.bitcoin as { protocolPubkey: string }).protocolPubkey = expected.protocolPubkey;
+    const asked: unknown[] = [];
+    await releaseBtc({
+      position,
+      signPsbt,
+      stellarAddress: "GOWNER",
+      signTransaction: (async () => ({ signedTxXdr: "", signerAddress: "GOWNER" })) as never,
+      emit: () => {},
+      deps: {
+        read: async () => ({ ...chainPosition("active"), txid: "cd".repeat(32), vout: 9 }),
+        feeEstimate: async () => 300,
+        getReleasePsbt: async (...at) => {
+          asked.push(["release", ...at]);
+          return relayerPsbt().toBuffer();
+        },
+        close: async ({ txid, vout }) => void asked.push(["close", txid, vout]),
+        broadcast: async () => "bb".repeat(32),
+        sleep: async () => {},
+      },
+    });
+    expect(asked).toEqual([["close", DEPOSIT_TXID, 1], ["release", DEPOSIT_TXID, 1]]);
+  });
+
+  test("refuses a loan with no recorded output instead of searching the transaction for one", async () => {
+    let reads = 0;
+    const release = releaseBtc({
+      position: { ...position, vout: undefined },
+      signPsbt,
+      stellarAddress: "GOWNER",
+      signTransaction: (async () => ({ signedTxXdr: "", signerAddress: "GOWNER" })) as never,
+      emit: () => {},
+      deps: {
+        read: async () => {
+          reads++;
+          return chainPosition("closed");
+        },
+        feeEstimate: async () => 300,
+        getReleasePsbt: async () => relayerPsbt().toBuffer(),
+        close: async () => {},
+        broadcast: async () => "bb".repeat(32),
+        sleep: async () => {},
+      },
+    });
+    await expect(release).rejects.toThrow("PositionNotFound");
+    expect(reads).toBe(0);
   });
 
   test("refuses a loan that still owes, and gives up when Writz never co-signs", async () => {

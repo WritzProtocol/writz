@@ -88,7 +88,7 @@ export function reorgCheck(config: Pick<ChainCheckConfig, "reorgHeights" | "reor
       const positions: AffectedPosition[] = [];
       for (const d of deposits) {
         try {
-          const p = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid);
+          const p = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid, d.vout);
           positions.push({ txid: d.txid, height: d.height, blockHash: d.blockHash, status: p?.status ?? "missing", debt: p === null ? null : usdc(p.usdcDebt) });
         } catch (err) {
           ctx.log.warn("W6: could not read an affected position", { txid: d.txid, error: errorMessage(err) });

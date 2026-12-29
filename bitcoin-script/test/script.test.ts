@@ -5,10 +5,12 @@ import {
   decompileRedeemScript,
   computeTimelock,
   timelockInBounds,
+  LOCKTIME_THRESHOLD,
   MIN_TIMELOCK_HEIGHT,
   MIN_TIMELOCK_MARGIN,
   MAX_TIMELOCK_OFFSET,
 } from '../src/script.js';
+import { deriveDepositAddress } from '../src/address.js';
 import { generateKeyPair } from '../src/keys.js';
 
 const network = bitcoin.networks.testnet;
@@ -136,6 +138,33 @@ describe('buildRedeemScript', () => {
     expect(() => buildRedeemScript(protocol.publicKey, user.publicKey, 1000))
       .toThrow(`≥ ${MIN_TIMELOCK_HEIGHT}`);
   });
+
+  // The same two lists are in frontend/app/src/lib/bitcoin/address.test.ts.
+  test.each([NaN, Infinity, -Infinity, -1, 0, 99_999, 100_000.5, 899_999.99, 499_999_999.5, 500_000_000, 600_053_000, 2 ** 31, 2 ** 32])(
+    'throws for timelockHeight %p, which is not a block height',
+    (timelock) => {
+      const { protocol, user } = makeKeys();
+      const range = `timelockHeight must be a block height ≥ 100000 and < 500000000 (got ${timelock})`;
+      expect(() => buildRedeemScript(protocol.publicKey, user.publicKey, timelock)).toThrow(range);
+      expect(() => deriveDepositAddress(
+        { protocolPubkey: protocol.publicKey, userPubkey: user.publicKey, timelockHeight: timelock }, network,
+      )).toThrow(range);
+    },
+  );
+
+  test.each([100_000, 100_001, 499_999_999])('accepts timelockHeight %p and encodes it exactly', (timelock) => {
+    const { protocol, user } = makeKeys();
+    const script = buildRedeemScript(protocol.publicKey, user.publicKey, timelock);
+    const { redeemScript } = deriveDepositAddress(
+      { protocolPubkey: protocol.publicKey, userPubkey: user.publicKey, timelockHeight: timelock }, network,
+    );
+    expect(redeemScript).toEqual(script);
+    expect(bitcoin.script.number.decode(decompileRedeemScript(script)[6] as Buffer, 5)).toBe(timelock);
+  });
+
+  test('the first Unix time is one above the last block height', () => {
+    expect(LOCKTIME_THRESHOLD).toBe(500_000_000);
+  });
 });
 
 // ── contract reference vectors ───────────────────────────────────────────────
@@ -188,6 +217,12 @@ describe('buildDepositRedeemScript', () => {
       expect(buildDepositRedeemScript(protocol.publicKey, user.publicKey, timelock, tip))
         .toEqual(buildRedeemScript(protocol.publicKey, user.publicKey, timelock));
     }
+  });
+
+  test('refuses a Unix time that is inside the window of a wrong tip', () => {
+    const { protocol, user } = makeKeys();
+    expect(() => buildDepositRedeemScript(protocol.publicKey, user.publicKey, 600_053_000, 600_000_000))
+      .toThrow('timelockHeight must be a block height');
   });
 
   test('applies the key checks', () => {

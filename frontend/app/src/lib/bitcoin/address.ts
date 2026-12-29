@@ -29,6 +29,14 @@ export function timelockInBounds(timelockHeight: number, confirmedHeight: number
   );
 }
 
+/**
+ * Heights a lock script can hold: an integer from MIN_TIMELOCK_HEIGHT to
+ * LOCKTIME_THRESHOLD - 1. From LOCKTIME_THRESHOLD up, Bitcoin reads the value
+ * as a Unix time instead of a height. Mirrored in bitcoin-script/src/script.ts.
+ */
+const MIN_TIMELOCK_HEIGHT = 100_000;
+const LOCKTIME_THRESHOLD = 500_000_000;
+
 /** True for a compressed secp256k1 public key encoding (`02`/`03` prefix). */
 function isCompressedPubkey(key: Buffer): boolean {
   return key.length === 33 && (key[0] === 0x02 || key[0] === 0x03);
@@ -66,8 +74,10 @@ function buildRedeemScript(
   if (userPubkey.equals(protocolPubkey)) {
     throw new Error("userPubkey must differ from protocolPubkey");
   }
-  if (timelockHeight < 100_000) {
-    throw new Error(`timelockHeight must be ≥ 100,000 (got ${timelockHeight})`);
+  if (!Number.isInteger(timelockHeight) || timelockHeight < MIN_TIMELOCK_HEIGHT || timelockHeight >= LOCKTIME_THRESHOLD) {
+    throw new Error(
+      `timelockHeight must be a block height ≥ ${MIN_TIMELOCK_HEIGHT} and < ${LOCKTIME_THRESHOLD} (got ${timelockHeight})`,
+    );
   }
   return bitcoin.script.compile([
     bitcoin.opcodes.OP_IF,
@@ -125,7 +135,7 @@ export function deriveP2WSH(
  * `deriveP2WSH` for a new deposit, refusing a timelock outside the contract's
  * window measured from `tipHeight + 1`, the earliest confirming block.
  * The deposit must still confirm by `timelockHeight - 1,008`, and a borrow also
- * needs the timelock 4,320 blocks above the tip at that time (not checked here).
+ * needs the timelock more than 4,320 blocks above the tip at that time (not checked here).
  */
 export function deriveDepositP2WSH(
   protocolPubkeyHex: string,

@@ -1,12 +1,12 @@
 import { Buffer } from "buffer";
-import { rpc } from "@stellar/stellar-sdk";
+import { Address, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { Client, type Position as RawPosition, type ProtocolState } from "@/lib/contracts/writzLendGenerated";
 import { config, requireContract } from "@/config";
 
 /**
  * Helpers for the `writz-lend` contract, built on the generated bindings
- * (`writzLendGenerated.ts`). Positions are plaintext and keyed by the Bitcoin
- * deposit txid, so every read here is a plain contract call.
+ * (`writzLendGenerated.ts`). Positions are plaintext and keyed by the
+ * collateral outpoint, so every read here is a plain contract call.
  */
 
 /** Null account used only as the simulation source for read-only calls. */
@@ -27,8 +27,11 @@ export function writzLendClient(publicKey: string = READ_ONLY_SOURCE, contractId
 
 // ── Txid byte order ──────────────────────────────────────────────────────
 
-/** The contract keys positions by the internal (hashing) byte order; explorers show it reversed. */
+/** The contract stores txids in the internal (hashing) byte order; explorers show it reversed. */
 export const internalTxid = (displayHex: string): Buffer => Buffer.from(displayHex, "hex").reverse();
+
+/** The contract's key for the position at output `vout` of a display-order txid. */
+export const positionOutpoint = (p: { txid: string; vout: number }) => ({ txid: internalTxid(p.txid), vout: p.vout });
 
 export const displayTxid = (internal: Uint8Array): string => Buffer.from(internal).reverse().toString("hex");
 
@@ -92,12 +95,15 @@ export function debtAt(p: Pick<RawPosition, "usdc_debt" | "debt_index">, borrowI
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
-export type ChainPositionStatus = "active" | "closed" | "liquidated";
+/** `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
+export type ChainPositionStatus = "active" | "closed" | "liquidated" | "defaulted";
 
 /** A `writz-lend` position as the chain holds it, with its debt brought up to the latest ledger. */
 export interface ChainPosition {
   /** Bitcoin txid, display order. */
   txid: string;
+  /** Index of the collateral output in `txid`. */
+  vout: number;
   status: ChainPositionStatus;
   depositor: string;
   collateralSats: bigint;
@@ -106,6 +112,8 @@ export interface ChainPosition {
   /** `usdc_debt` as `get_position` returned it, accrued to the ledger the read ran at; the contract only accepts repayments up to the accrued figure. */
   storedDebtStroops: bigint;
   timelockHeight: number;
+  /** Bitcoin height the loan is due at, fixed at deposit; `borrow` is refused once the light client's tip reaches it. */
+  maturityHeight: number;
   /** The depositor's compressed Bitcoin public key, hex. */
   userPubkey: string;
   /** The deposit output's P2WSH scriptPubKey, hex. */
@@ -118,6 +126,7 @@ const STATUS: Record<RawPosition["status"]["tag"], ChainPositionStatus> = {
   Active: "active",
   Closed: "closed",
   Liquidated: "liquidated",
+  Defaulted: "defaulted",
 };
 
 /** Pure: shapes a raw `get_position` result, projecting its debt to `ledger`. */
@@ -125,12 +134,14 @@ export function toChainPosition(raw: RawPosition, proto: RateState, ledger: numb
   const { borrowIndex } = projectRates(proto, ledger);
   return {
     txid: displayTxid(raw.btc_txid),
+    vout: raw.collateral_vout,
     status: STATUS[raw.status.tag],
     depositor: raw.depositor,
     collateralSats: BigInt(raw.btc_satoshis),
     debtStroops: debtAt(raw, borrowIndex),
     storedDebtStroops: raw.usdc_debt,
     timelockHeight: raw.timelock_height,
+    maturityHeight: raw.maturity_height,
     userPubkey: Buffer.from(raw.user_pubkey).toString("hex"),
     scriptPubKey: Buffer.from(raw.p2wsh_script_pubkey).toString("hex"),
     ledger,
@@ -149,15 +160,79 @@ export async function getProtocolState(): Promise<ProtocolState> {
   return (await writzLendClient().get_protocol_state()).result;
 }
 
-/** `get_position(txid)` for a display-order txid, with its debt up to date; null when there is none. */
-export async function readPosition(txidDisplay: string): Promise<ChainPosition | null> {
-  const client = writzLendClient();
+// Outputs probed for a position known only by its txid: the most keys one
+// `getLedgerEntries` request takes. A later issue removes the probe.
+export const POSITION_PROBE_OUTPUTS = 200;
+
+/** The ledger key `writz-lend` stores the position at output `vout` of a display-order txid under. */
+export function positionLedgerKey(contractId: string, txidDisplay: string, vout: number): xdr.LedgerKey {
+  return xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: Address.fromString(contractId).toScAddress(),
+      key: xdr.ScVal.scvVec([
+        xdr.ScVal.scvSymbol("Position"),
+        xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: xdr.ScVal.scvBytes(internalTxid(txidDisplay)) }),
+          new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(vout) }),
+        ]),
+      ]),
+      durability: xdr.ContractDataDurability.persistent(),
+    }),
+  );
+}
+
+/**
+ * The lowest of the first `POSITION_PROBE_OUTPUTS` outputs of a display-order
+ * txid that holds a position, or null. For reads that only show a position:
+ * a transaction is built from the output a position itself records.
+ */
+export async function findPositionVout(
+  txidDisplay: string,
+  read: (...keys: xdr.LedgerKey[]) => Promise<{ entries: { val: xdr.LedgerEntryData }[] }> = (...keys) =>
+    server().getLedgerEntries(...keys),
+): Promise<number | null> {
+  const contractId = writzLendId();
+  const { entries } = await read(
+    ...Array.from({ length: POSITION_PROBE_OUTPUTS }, (_, vout) => positionLedgerKey(contractId, txidDisplay, vout)),
+  );
+  const vouts = entries.map((e) => (scValToNative(e.val.contractData().val()) as RawPosition).collateral_vout);
+  return vouts.length > 0 ? Math.min(...vouts) : null;
+}
+
+/** The reads `readPosition` makes; a test passes its own. */
+export interface PositionReads {
+  client: Pick<ReturnType<typeof writzLendClient>, "get_position" | "get_protocol_state">;
+  latestLedger(): Promise<number>;
+}
+
+/**
+ * `get_position(outpoint)` for output `vout` of a display-order txid, with
+ * its debt up to date; null when there is none. An answer that records
+ * another outpoint than the one asked for is refused with `PositionMismatch`.
+ */
+export async function readPosition(
+  txidDisplay: string,
+  vout: number,
+  reads: PositionReads = { client: writzLendClient(), latestLedger },
+): Promise<ChainPosition | null> {
   const [pos, proto, ledger] = await Promise.all([
-    client.get_position({ txid: internalTxid(txidDisplay) }),
-    client.get_protocol_state(),
-    latestLedger(),
+    reads.client.get_position({ outpoint: positionOutpoint({ txid: txidDisplay, vout }) }),
+    reads.client.get_protocol_state(),
+    reads.latestLedger(),
   ]);
-  return pos.result ? toChainPosition(pos.result, proto.result, ledger) : null;
+  if (!pos.result) return null;
+  const chain = toChainPosition(pos.result, proto.result, ledger);
+  if (chain.txid !== txidDisplay.toLowerCase() || chain.vout !== vout) throw new Error("PositionMismatch");
+  return chain;
+}
+
+/**
+ * The position found for a display-order txid whose output is not known,
+ * or null. Only for showing a position: see `findPositionVout`.
+ */
+export async function findPosition(txidDisplay: string): Promise<ChainPosition | null> {
+  const vout = await findPositionVout(txidDisplay);
+  return vout === null ? null : readPosition(txidDisplay, vout);
 }
 
 export interface PoolState {
@@ -232,7 +307,8 @@ export function accrueBalance(value: bigint, rate: number, elapsedMs: number): b
 }
 
 /** The relayer's co-signed release PSBT for a repaid position, or null until it publishes one. */
-export async function getReleasePsbt(txidDisplay: string): Promise<Buffer | null> {
-  const { result } = await writzLendClient().get_release_psbt({ txid: internalTxid(txidDisplay) });
+export async function getReleasePsbt(txidDisplay: string, vout: number): Promise<Buffer | null> {
+  const outpoint = positionOutpoint({ txid: txidDisplay, vout });
+  const { result } = await writzLendClient().get_release_psbt({ outpoint });
   return result ? Buffer.from(result) : null;
 }

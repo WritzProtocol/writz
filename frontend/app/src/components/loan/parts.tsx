@@ -83,6 +83,8 @@ export function badgeOf(status: PositionStatus): { label: string; tone: Tone } {
       return { label: "BTC released", tone: "positive" };
     case "liquidated":
       return { label: "Liquidated", tone: "danger" };
+    case "defaulted":
+      return { label: "Written off", tone: "danger" };
     default:
       return { label: "Registering on Stellar", tone: "info" };
   }
@@ -1104,6 +1106,23 @@ export function ClosedNotice({ status, position }: { status: PositionStatus; pos
               Read how liquidation works
             </ExternalLink>
           </div>
+        </Notice>
+      );
+    case "defaulted":
+      return (
+        <Notice tone="danger" label="Written off">
+          <p>
+            <b>This loan was not repaid in time.</b> Loans close for repayment 287 Bitcoin blocks before the timelock, so the USDC debt was written
+            off and the loan is closed. Writz will not co-sign a release. Your <span className="mono">{btc}</span> BTC stays locked until{" "}
+            {position.timelockHeight ? (
+              <>
+                block <span className="mono">{position.timelockHeight.toLocaleString("en-US")}</span>
+              </>
+            ) : (
+              "the timelock height"
+            )}
+            , after which you can reclaim it with your Bitcoin key.
+          </p>
         </Notice>
       );
     case "registering":

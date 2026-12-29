@@ -169,13 +169,49 @@ describe("WritzLendClient", () => {
         reserve_usdc: nativeToScVal(0n, { type: "i128" }),
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
-        last_keeper_heartbeat: nativeToScVal(1792788367n, { type: "u64" }),
       }),
     });
     const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
     expect(s.totalScaledSupply).toBe(10_000_000_000n);
     expect(s.supplyIndex).toBe(10n ** 18n);
     expect(s.indexLedger).toBe(5352956);
+    expect(s.unabsorbedLoss).toBe(0n);
+    expect(s.recoveryIndex).toBe(0n);
+  });
+
+  test("decodes the unabsorbed loss of a pool that has one", async () => {
+    const { server } = fakeServer({
+      retval: scStruct({
+        total_scaled_supply: nativeToScVal(10_000_000_000n, { type: "i128" }),
+        supply_index: nativeToScVal(0n, { type: "i128" }),
+        total_borrowed: nativeToScVal(0n, { type: "i128" }),
+        reserve_usdc: nativeToScVal(0n, { type: "i128" }),
+        borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
+        index_ledger: nativeToScVal(5352956, { type: "u32" }),
+        unabsorbed_loss: nativeToScVal(42n, { type: "i128" }),
+      }),
+    });
+    const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
+    expect(s.unabsorbedLoss).toBe(42n);
+    expect(s.supplyIndex).toBe(0n);
+  });
+
+  test("decodes the recovery target of an impaired pool", async () => {
+    const { server } = fakeServer({
+      retval: scStruct({
+        total_scaled_supply: nativeToScVal(10_000_000_000n, { type: "i128" }),
+        supply_index: nativeToScVal(10n ** 16n, { type: "i128" }),
+        total_borrowed: nativeToScVal(0n, { type: "i128" }),
+        reserve_usdc: nativeToScVal(0n, { type: "i128" }),
+        borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
+        index_ledger: nativeToScVal(5352956, { type: "u32" }),
+        unabsorbed_loss: nativeToScVal(0n, { type: "i128" }),
+        recovery_index: nativeToScVal(10n ** 18n + 7n, { type: "i128" }),
+      }),
+    });
+    const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
+    expect(s.recoveryIndex).toBe(10n ** 18n + 7n);
+    expect(s.supplyIndex).toBe(10n ** 16n);
   });
 
   test("decodes a position and its enum status", async () => {
@@ -191,13 +227,42 @@ describe("WritzLendClient", () => {
         depositor: nativeToScVal(lender, { type: "address" }),
         status: xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Active")]),
         user_pubkey: scBytes("02" + H("cc")),
+        collateral_vout: nativeToScVal(1, { type: "u32" }),
+        maturity_height: nativeToScVal(395_680, { type: "u32" }),
       }),
     });
-    const p = await new WritzLendClient({ network: testnet, server }).getPosition(H("aa"));
+    const p = await new WritzLendClient({ network: testnet, server }).getPosition({ txid: H("aa"), vout: 1 });
     expect(p!.status).toBe("Active");
     expect(p!.depositor).toBe(lender);
     expect(p!.btcSatoshis).toBe(100_000n);
+    expect(p!.collateralVout).toBe(1);
+    expect(p!.maturityHeight).toBe(395_680);
     expect(calls[0]!.contract).toBe(testnet.contracts.writzLend);
+  });
+
+  test("names a position by its outpoint", async () => {
+    const { server, calls } = fakeServer({ retval: nativeToScVal(15_000n, { type: "i128" }) });
+    const lend = new WritzLendClient({ network: testnet, server });
+    expect(await lend.getHealthRatioBp({ txid: H("aa"), vout: 3 })).toBe(15_000n);
+    expect(calls[0]!.fn).toBe("get_health_ratio_bp");
+    expect(calls[0]!.args).toHaveLength(1);
+    expect(calls[0]!.args[0]!.toXDR("base64")).toBe(
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: scBytes(H("aa")) }),
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(3) }),
+      ]).toXDR("base64"),
+    );
+  });
+
+  test("refuses an outpoint without a valid txid or vout", async () => {
+    const { server, calls } = fakeServer({ retval: xdr.ScVal.scvVoid() });
+    const lend = new WritzLendClient({ network: testnet, server });
+    await expect(lend.getPosition({ txid: "aa", vout: 0 })).rejects.toThrow(TypeError);
+    for (const vout of [-1, 1.5, 2 ** 32, Number.NaN]) {
+      await expect(lend.getPosition({ txid: H("aa"), vout })).rejects.toThrow(TypeError);
+    }
+    await expect(lend.getPosition(H("aa") as never)).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(0);
   });
 
   test("builds supply_usdc and withdraw_supply for the supplier", async () => {

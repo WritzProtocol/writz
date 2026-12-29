@@ -5,16 +5,19 @@ import { internalHash } from "./spv.ts";
 /**
  * Typed reads of writz-lend through plain simulation and ledger entries.
  * Position txids are display-order hex here; `spv.ts` converts them to the
- * internal byte order the contract keys positions by.
+ * internal byte order of the outpoint the contract keys positions by.
  */
 
-export type PositionStatus = "Active" | "Closed" | "Liquidated";
+/** `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path. */
+export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
 
 export interface LendPosition {
   /** Lowercase hex. */
   scriptPubKey: string;
   btcSatoshis: bigint;
   timelockHeight: number;
+  /** Light-client height at which the loan is due, fixed at deposit. */
+  maturityHeight: number;
   /** Debt in USDC stroops, with interest to the current ledger: `get_position` projects it. */
   usdcDebt: bigint;
   depositor: string;
@@ -45,14 +48,23 @@ function nonNegative(value: unknown, what: string): bigint {
   return value;
 }
 
-/** `get_position(txid)`, or `null` when writz-lend has no position for that transaction. */
-export async function readPosition(stellar: StellarReader, lendId: string, txid: string): Promise<LendPosition | null> {
-  const raw = await stellar.simulateRead(lendId, "get_position", [xdr.ScVal.scvBytes(Buffer.from(internalHash(txid)))]);
+/** The `Outpoint` argument of writz-lend for a display-order txid and its output index. */
+export function outpointArg(txid: string, vout: number): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("txid"), val: xdr.ScVal.scvBytes(Buffer.from(internalHash(txid))) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol("vout"), val: xdr.ScVal.scvU32(u32(vout, "position vout")) }),
+  ]);
+}
+
+/** `get_position(outpoint)`, or `null` when writz-lend has no position for that output. */
+export async function readPosition(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<LendPosition | null> {
+  const raw = await stellar.simulateRead(lendId, "get_position", [outpointArg(txid, vout)]);
   if (raw === null || raw === undefined) return null;
   const p = struct(raw, "position");
+  if (u32(p.collateral_vout, "position collateral_vout") !== vout) throw new TypeError("position collateral_vout is not the output asked for");
   if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
   const status = Array.isArray(p.status) ? p.status[0] : undefined;
-  if (status !== "Active" && status !== "Closed" && status !== "Liquidated") throw new TypeError("position status is not a known variant");
+  if (status !== "Active" && status !== "Closed" && status !== "Liquidated" && status !== "Defaulted") throw new TypeError("position status is not a known variant");
   if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
     throw new TypeError("position depositor is not an address");
   }
@@ -60,6 +72,7 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
     scriptPubKey: Buffer.from(p.p2wsh_script_pubkey).toString("hex"),
     btcSatoshis: nonNegative(p.btc_satoshis, "position btc_satoshis"),
     timelockHeight: u32(p.timelock_height, "position timelock_height"),
+    maturityHeight: u32(p.maturity_height, "position maturity_height"),
     usdcDebt: nonNegative(p.usdc_debt, "position usdc_debt"),
     depositor: p.depositor,
     status,
@@ -80,11 +93,42 @@ async function configEntry(stellar: StellarReader, lendId: string): Promise<Reco
   return struct(raw, "writz-lend configuration");
 }
 
+function address(value: unknown, what: string): string {
+  if (typeof value !== "string" || !(StrKey.isValidEd25519PublicKey(value) || StrKey.isValidContract(value))) throw new TypeError(`${what} is not an address`);
+  return value;
+}
+
 /** writz-lend's admin, read from its configuration entry. */
 export async function readLendAdmin(stellar: StellarReader, lendId: string): Promise<string> {
-  const { admin } = await configEntry(stellar, lendId);
-  if (typeof admin !== "string" || !(StrKey.isValidEd25519PublicKey(admin) || StrKey.isValidContract(admin))) throw new TypeError("writz-lend configuration admin is not an address");
-  return admin;
+  return address((await configEntry(stellar, lendId)).admin, "writz-lend configuration admin");
+}
+
+/** writz-lend's admin, designated keeper and relayer, read from its configuration entry. */
+export async function readLendRoles(stellar: StellarReader, lendId: string): Promise<{ admin: string; keeper: string; relayer: string }> {
+  const c = await configEntry(stellar, lendId);
+  return {
+    admin: address(c.admin, "writz-lend configuration admin"),
+    keeper: address(c.keeper, "writz-lend configuration keeper"),
+    relayer: address(c.relayer, "writz-lend configuration relayer"),
+  };
+}
+
+/** What ties a writz-lend deployment to its deposits: its protocol key, whether it is paused, and its light client. */
+export interface PoolIdentity {
+  /** `protocol_pubkey`, the 33-byte compressed Bitcoin key in every redeem script, as lowercase hex. */
+  protocolKey: string;
+  paused: boolean;
+  /** `spv_contract`, the bitcoin-spv instance it verifies deposits and records outputs with. */
+  lightClient: string;
+}
+
+/** A writz-lend's protocol key, paused flag and light client, read from its configuration entry (it has no getter). */
+export async function readPoolIdentity(stellar: StellarReader, lendId: string): Promise<PoolIdentity> {
+  const c = await configEntry(stellar, lendId);
+  if (!(c.protocol_pubkey instanceof Uint8Array) || c.protocol_pubkey.length !== 33) throw new TypeError("writz-lend configuration protocol_pubkey is not 33 bytes");
+  if (typeof c.paused !== "boolean") throw new TypeError("writz-lend configuration paused is not a boolean");
+  if (typeof c.spv_contract !== "string" || !StrKey.isValidContract(c.spv_contract)) throw new TypeError("writz-lend configuration spv_contract is not a contract address");
+  return { protocolKey: Buffer.from(c.protocol_pubkey).toString("hex"), paused: c.paused, lightClient: c.spv_contract };
 }
 
 /** `total_borrowed` of `get_pool_totals`, in USDC stroops. */

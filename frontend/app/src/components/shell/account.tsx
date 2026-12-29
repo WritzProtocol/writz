@@ -25,6 +25,7 @@ import type { LocalInputs } from "@/lib/status/types";
 import type { HomeDeposit, HomeLoan } from "@/lib/home/model";
 import { useMounted, useRead, useMockWorld } from "@/components/ui/hooks";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
+import { downloadJson } from "@/lib/download";
 
 export type LoansState = "disconnected" | "finding" | "found" | "failed";
 
@@ -101,16 +102,6 @@ function kitWalletName(): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-function download(owner: string) {
-  const blob = new Blob([exportPositions(owner)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `writz-loans-${owner.slice(0, 6)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function useLiveAccount(): BaseAccount {
@@ -257,7 +248,7 @@ function useLiveAccount(): BaseAccount {
     otherTabTx: txLock === "elsewhere",
     rpcUnreachable: false,
     relayerCatchingUp: false,
-    downloadBackup: () => address && download(address),
+    downloadBackup: () => address && downloadJson(`writz-loans-${address.slice(0, 6)}.json`, exportPositions(address)),
     clearFinished: () => address && recentActivity.clear(address),
   };
 }

@@ -80,6 +80,10 @@ export const SPV_ERRORS: Readonly<Record<number, string>> = {
   34: "MerkleDepthMismatch",
   35: "CoinbaseMalformed",
   36: "CoinbaseImmature",
+  37: "OutpointAlreadyConsumed",
+  38: "OutputNotFound",
+  39: "OutputScriptMismatch",
+  40: "InvalidKeyProof",
 };
 
 /** Error names of `writz-lend`, by code. Codes are stable. */
@@ -120,9 +124,25 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = {
   34: "InvalidRepayAmount",
   35: "NotPositionOwner",
   36: "InvalidBorrowAmount",
+  37: "NotKeeper",
+  38: "NothingToLiquidate",
+  45: "InvalidKeeperScript",
+  60: "LadderMissing",
+  61: "LadderLength",
+  62: "LadderSignatureInvalid",
+  63: "LadderSignatureHighS",
+  64: "LadderAmountTooSmall",
+  65: "InvalidPayoutScript",
+  66: "VaultOutputAmbiguous",
   80: "PositionNotClosed",
   81: "ReleaseAlreadyPublished",
   82: "BitcoinTipNotUpdated",
+  83: "NotDefaulted",
+  84: "PoolImpaired",
+  85: "InvalidCoverAmount",
+  86: "PoolNotImpaired",
+  87: "NothingToCover",
+  88: "CoverBelowNeed",
 };
 
 export type ContractName = "bitcoin-spv" | "writz-lend";

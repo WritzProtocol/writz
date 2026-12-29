@@ -1,4 +1,6 @@
-use soroban_sdk::{contractevent, Address, Bytes, BytesN};
+use soroban_sdk::{contractevent, Address, Bytes, BytesN, Vec};
+
+use crate::types::LiquidationTrigger;
 
 /// Emitted when a BTC deposit is registered via SPV proof.
 #[contractevent(topics = ["deposit"])]
@@ -7,6 +9,22 @@ pub struct DepositEvent {
     pub txid:             BytesN<32>,
     pub btc_satoshis:     u64,
     pub timelock_height:  u32,
+    pub vout:             u32,
+    pub maturity_height:  u32,
+}
+
+/// Emitted after `deposit` with the position's pre-signed liquidation
+/// transactions. With the position and the protocol key, enough to rebuild
+/// each rung and check its signature.
+#[contractevent(topics = ["ladder_stored"])]
+pub struct LadderStoredEvent {
+    #[topic]
+    pub txid:       BytesN<32>,
+    pub vout:       u32,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub rung_txids: Vec<BytesN<32>>,
+    pub sigs:       Vec<BytesN<65>>,
 }
 
 /// Emitted when a borrower draws USDC against a BTC position.
@@ -16,6 +34,7 @@ pub struct BorrowEvent {
     pub txid:        BytesN<32>,
     pub borrower:    Address,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
 /// Emitted when a repayment fully clears the outstanding debt.
@@ -28,6 +47,7 @@ pub struct RepayFullEvent {
     pub txid:                BytesN<32>,
     pub repayer:             Address,
     pub p2wsh_script_pubkey: Bytes,
+    pub vout:                u32,
 }
 
 /// Emitted when a partial repayment reduces but does not clear the debt.
@@ -36,9 +56,10 @@ pub struct RepayEvent {
     #[topic]
     pub txid:        BytesN<32>,
     pub usdc_amount: i128,
+    pub vout:        u32,
 }
 
-/// Emitted when a keeper liquidates an undercollateralized position.
+/// Emitted when a keeper liquidates a matured or undercollateralized position.
 ///
 /// Records that the debt was repaid and the keeper bonus paid from the reserve. It makes no promise about Bitcoin: the
 /// collateral stays under the user's script and the protocol does not move it
@@ -50,6 +71,58 @@ pub struct LiquidateEvent {
     pub keeper:     Address,
     /// USDC bonus paid to the keeper from the protocol reserve (stroops).
     pub bonus_paid: i128,
+    pub vout:       u32,
+    pub trigger:    LiquidationTrigger,
+}
+
+/// Emitted when a defaulted position's debt is written off (`write_off`).
+///
+/// The three shares add up to `debt`: the reserve absorbs first, the lenders
+/// next through the supply index, and any remainder is `unabsorbed`. A lender
+/// balance changes by the ratio of `supply_index_after` to
+/// `supply_index_before`. No USDC moves and the Bitcoin collateral is not
+/// touched: the borrower can reclaim it through the timelock path.
+#[contractevent(topics = ["written_off"])]
+pub struct WrittenOffEvent {
+    #[topic]
+    pub txid:                BytesN<32>,
+    /// Debt taken off the books, interest included, in USDC stroops.
+    pub debt:                i128,
+    pub from_reserve:        i128,
+    pub from_lenders:        i128,
+    /// Added to `ProtocolState::unabsorbed_loss`.
+    pub unabsorbed:          i128,
+    pub supply_index_before: i128,
+    pub supply_index_after:  i128,
+    /// The `bitcoin-spv` tip height the default was measured against.
+    pub tip_height:          u32,
+    pub vout:                u32,
+    /// Whether the pool refuses new supply and borrows after this loss.
+    pub impaired_after:      bool,
+    /// The most a `cover_loss` can restore the supply index to, or `0` when
+    /// no recovery is open (`ProtocolState::recovery_index`).
+    pub recovery_index:      i128,
+}
+
+/// Emitted when `cover_loss` brings USDC into an impaired pool. `used` is
+/// what the pool kept: `to_unabsorbed` paid against `unabsorbed_loss`, then
+/// `to_lenders` raising `supply_index`. `refunded` is the rest of the amount
+/// `from` signed for, sent back to them in the same call.
+#[contractevent(topics = ["loss_covered"])]
+pub struct LossCoveredEvent {
+    #[topic]
+    pub from:                Address,
+    pub used:                i128,
+    pub refunded:            i128,
+    pub to_unabsorbed:       i128,
+    pub to_lenders:          i128,
+    pub supply_index_before: i128,
+    pub supply_index_after:  i128,
+    /// The target the index was restored to.
+    pub recovery_index:      i128,
+    pub unabsorbed_after:    i128,
+    /// Whether the pool still refuses new supply and borrows.
+    pub impaired_after:      bool,
 }
 
 /// Emitted when a lender supplies USDC to the pool.
@@ -125,8 +198,8 @@ pub struct MaxTotalBorrowedSetEvent {
     pub max_total_borrowed: i128,
 }
 
-/// Emitted when the admin changes how many Bitcoin blocks a borrow must
-/// leave before the position's timelock - see `set_borrow_timelock_margin`.
+/// Emitted when the admin changes how many Bitcoin blocks before its timelock
+/// a position created from now on matures - see `set_borrow_timelock_margin`.
 #[contractevent(topics = ["borrow_timelock_margin_set"])]
 pub struct BorrowTimelockMarginSetEvent {
     #[topic]

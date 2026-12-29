@@ -2,19 +2,27 @@ import { Buffer } from "buffer";
 import { depositKeyMessage, parseMessageSignature } from "@/lib/bitcoin/keyProof";
 import { config } from "@/config";
 import { readPosition, writzLendClient, writzLendId } from "@/lib/contracts/writzLend";
+import { depositWithoutLadder } from "@/lib/contracts/writzLendDeposit";
 import { simulateWritzLend } from "./submit";
 import { syncPosition } from "./discover";
 import type { Position } from "@/lib/position";
 import type { SignTransaction } from "@/lib/wallet/WalletProvider";
 import type { Emit } from "@/lib/flow/engine";
 import { locks } from "@/lib/flow/lock";
-import { pendingDeposits, planResume, type PendingDeposit } from "@/lib/flow/pendingDeposit";
+import {
+  pendingDeposits,
+  planResume,
+  PositionAlreadyExistsError,
+  type PendingDeposit,
+} from "@/lib/flow/pendingDeposit";
 import { activity, type TxStatus } from "@/lib/flow/pendingTx";
 import { getTxStatus, signAndSubmit, TxTimedOutError } from "@/lib/flow/stellarTx";
 import { fetchTipHeight, findDepositOutput } from "@/lib/bitcoin/timelock";
 import { deriveP2WSH } from "@/lib/bitcoin/address";
 import { MIN_DEPOSIT_SATS } from "@/lib/borrow/journey";
 import { esploraFetch } from "@/lib/bitcoin/esplora";
+import { resolveContractError } from "@/lib/errors/contract";
+import { errorMessage } from "@/lib/wallet/rejection";
 
 const POLL_MS = 10_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -59,8 +67,8 @@ export interface DepositDeps {
   findOutput(txid: string, address: string): Promise<OutputLookup>;
   /** Finds this Bitcoin key's Writz output in `txid` and the timelock it was built with. */
   locateDeposit(txid: string, btcPubkey: string): Promise<DepositLookup>;
-  /** The depositor of `get_position(txid)` on `writz-lend`, or null when it has none. */
-  getDepositor(btcTxid: string): Promise<string | null>;
+  /** The depositor of the position at `vout` of `btcTxid` on `writz-lend`, or null when it has none. */
+  getDepositor(btcTxid: string, vout: number): Promise<string | null>;
   getTxStatus(hash: string): Promise<TxStatus>;
   /** Signs and submits `deposit()`; resolves once confirmed. */
   register(input: RegisterInput): Promise<{ hash: string }>;
@@ -152,7 +160,7 @@ async function realRegister(input: RegisterInput): Promise<{ hash: string }> {
   const client = writzLendClient(pd.stellarAddress, contractId);
   emit({ type: "preparing", step: "building" });
   const args = depositArgs({ pd, bundle, scriptPubKey, timelockHeight: output.timelockHeight, keySig });
-  const tx = await simulateWritzLend(() => client.deposit(args));
+  const tx = await simulateWritzLend(() => depositWithoutLadder(client, args));
   const { hash } = await signAndSubmit(tx, {
     signTransaction,
     intent: { kind: "writz-lend.deposit", btcTxid: pd.btcTxid },
@@ -166,6 +174,7 @@ async function realRegister(input: RegisterInput): Promise<{ hash: string }> {
 /** Saves the registered position, with the chain's figures, and closes the pending deposit. */
 async function realFinalize(pd: PendingDeposit): Promise<Position> {
   const position = await syncPosition(pd.stellarAddress, pd.btcTxid, {
+    vout: pd.vout,
     stellarTxHash: pd.stellarTxHash,
     createdAt: pd.createdAt,
     index: pd.positionIndex,
@@ -212,8 +221,8 @@ export const depositDeps: DepositDeps = {
     const { address } = deriveP2WSH(protocolPubkeyHex, btcPubkey, out.timelockHeight);
     return { vout: out.vout, sats: out.valueSats, timelockHeight: out.timelockHeight, p2wsh: address };
   },
-  async getDepositor(btcTxid) {
-    return (await readPosition(btcTxid))?.depositor ?? null;
+  async getDepositor(btcTxid, vout) {
+    return (await readPosition(btcTxid, vout))?.depositor ?? null;
   },
   getTxStatus,
   register: realRegister,
@@ -384,7 +393,10 @@ export async function trackDeposit(
     let pd = pendingDeposits.load(owner);
     if (!pd) throw new Error("No deposit in progress.");
 
-    const depositorForTxid = await withRetry(() => deps.getDepositor(pd!.btcTxid), deps, signal);
+    // Until the deposit output is located there is no outpoint to ask `writz-lend` about.
+    const { btcTxid, vout } = pd;
+    const depositorForTxid =
+      vout === undefined ? null : await withRetry(() => deps.getDepositor(btcTxid, vout), deps, signal);
     const stellarTx =
       pd.stellarTxHash && !depositorForTxid
         ? await deps.getTxStatus(pd.stellarTxHash).catch(() => "NOT_FOUND" as const)
@@ -395,7 +407,7 @@ export async function trackDeposit(
       case "finalize":
         return { status: "active", position: await finalizeDeposit(pd, deps) };
       case "conflict":
-        throw new Error("PositionAlreadyExists");
+        throw new PositionAlreadyExistsError(plan.depositor, owner);
       case "await_stellar":
         emit({ type: "submitted", hash: plan.hash });
         await deps.sleep(5_000, signal);
@@ -415,6 +427,26 @@ export async function trackDeposit(
       }
     }
   }
+}
+
+/**
+ * A `PositionAlreadyExists` raised by the contract (the outpoint was registered
+ * after `trackDeposit` read it) names who holds the position, so the message
+ * can tell another wallet's deposit from this one's. Any other error, or a
+ * failed read, comes back unchanged.
+ */
+async function withDepositor(
+  e: unknown,
+  pd: Pick<PendingDeposit, "btcTxid" | "vout">,
+  owner: string,
+  deps: DepositDeps,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const raw = errorMessage(e);
+  const { btcTxid, vout } = pd;
+  if (resolveContractError(raw)?.variant !== "PositionAlreadyExists" || vout === undefined) return e;
+  const depositor = await withRetry(() => deps.getDepositor(btcTxid, vout), deps, signal).catch(() => null);
+  return depositor ? new PositionAlreadyExistsError(depositor, owner, raw) : e;
 }
 
 /**
@@ -472,7 +504,7 @@ export async function registerDeposit(params: {
     }));
   } catch (e) {
     if (e instanceof TxTimedOutError) emit({ type: "timed_out", hash: e.hash });
-    throw e;
+    throw await withDepositor(e, pd, owner, deps, signal);
   }
 
   activity.removeTx(owner, hash);

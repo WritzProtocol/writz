@@ -1,6 +1,7 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN, Env, IntoVal, Val};
+use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Val};
+use spv_types::Outpoint;
 
-use crate::types::{Config, Position, ProtocolState};
+use crate::types::{Config, Ladder, Position, ProtocolState};
 
 /// Storage keys - each variant but `Guardian` maps to an isolated persistent
 /// storage entry; `Guardian` is the one entry in instance storage.
@@ -14,16 +15,19 @@ pub enum DataKey {
     Config,
     /// Singleton: global accounting state (borrowed/supplied totals).
     Protocol,
-    /// Per-deposit position, keyed by the Bitcoin txid.
-    Position(BytesN<32>),
+    /// Per-deposit position, keyed by the collateral outpoint.
+    Position(Outpoint),
+    /// The position's pre-signed liquidation transactions, keyed by the
+    /// collateral outpoint. Written with the position and extended with it.
+    Ladder(Outpoint),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
     /// The relayer-published, co-signed Path A release PSBT for a fully
-    /// repaid position, keyed by Bitcoin txid. Lets a user
+    /// repaid position, keyed by the collateral outpoint. Lets a user
     /// retrieve and broadcast their release transaction even if the Writz
     /// frontend is unavailable.
-    ReleasePsbt(BytesN<32>),
+    ReleasePsbt(Outpoint),
     /// Singleton, in instance storage: the guardian allowed to pause the
     /// pool, absent until the admin sets one with `set_guardian`.
     Guardian,
@@ -151,18 +155,15 @@ pub fn get_protocol(env: &Env) -> ProtocolState {
             state
         }
         // No ProtocolState written yet (lazy-initialized on first activity).
-        // `last_keeper_heartbeat` defaults to "now", not epoch zero - this
-        // starts the stale-keeper window fresh from first contact
-        // rather than having liquidation open to anyone immediately after
-        // `initialize()`, before the keeper has had any chance to act.
         None => ProtocolState {
             reserve_usdc: 0,
             total_scaled_supply: 0,
             supply_index: crate::rates::INDEX_ONE,
             total_borrowed: 0,
-            last_keeper_heartbeat: env.ledger().timestamp(),
             borrow_index: crate::rates::INDEX_ONE,
             index_ledger: env.ledger().sequence(),
+            unabsorbed_loss: 0,
+            recovery_index: 0,
         },
     }
 }
@@ -196,32 +197,68 @@ pub fn refresh_protocol_ttl(env: &Env) {
 /// Reads a position and, when it is near the end of its window, tops it
 /// back up, so a loan that is being borrowed against, repaid or liquidated
 /// stays live without a separate refresh.
-pub fn get_position(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Position> {
-    let key = DataKey::Position(txid.clone());
+pub fn get_position(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Position> {
+    let key = DataKey::Position(outpoint.clone());
     let result: Option<Position> = env.storage().persistent().get(&key);
     if result.is_some() {
         touch(env, &key, ttl);
+        extend_ladder(env, outpoint, ttl, touch);
     }
     result
 }
 
-pub fn set_position(env: &Env, txid: &BytesN<32>, pos: &Position, ttl: u32) {
-    let key = DataKey::Position(txid.clone());
+pub fn set_position(env: &Env, outpoint: &Outpoint, pos: &Position, ttl: u32) {
+    let key = DataKey::Position(outpoint.clone());
     env.storage().persistent().set(&key, pos);
     touch(env, &key, ttl);
 }
 
-/// Extend the TTL of a position entry to the full configured window.
+/// Extend the TTL of a position entry, and of its ladder, to the full
+/// configured window.
 ///
 /// Permissionless: any keeper or the borrower themselves can call this.
-/// Returns false if no position exists for the given txid.
-pub fn refresh_position_ttl(env: &Env, txid: &BytesN<32>, ttl: u32) -> bool {
-    let key = DataKey::Position(txid.clone());
+/// Returns false if no position exists for the given outpoint.
+pub fn refresh_position_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
+    let key = DataKey::Position(outpoint.clone());
     if !env.storage().persistent().has(&key) {
         return false;
     }
     refresh(env, &key, ttl);
+    extend_ladder(env, outpoint, ttl, refresh);
     true
+}
+
+// ── Ladder ────────────────────────────────────────────────────────────────────
+//
+// A ladder is created in the same call as its position and extended whenever
+// the position is, by the same rule, so no call of this contract lets one
+// expire before the other. If someone extends or restores only one of them
+// with a Stellar operation, nothing is lost: a call that needs an archived
+// entry restores it first, and never reads it as absent.
+
+/// Applies `extend` to the ladder of a position, if it has one. `set_position`
+/// does not need it: each caller reads the position first, or is `deposit`,
+/// which writes the ladder next.
+fn extend_ladder(env: &Env, outpoint: &Outpoint, ttl: u32, extend: fn(&Env, &DataKey, u32)) {
+    let key = DataKey::Ladder(outpoint.clone());
+    if env.storage().persistent().has(&key) {
+        extend(env, &key, ttl);
+    }
+}
+
+/// The ladder of a position. Reading the position is what extends it.
+pub fn get_ladder(env: &Env, outpoint: &Outpoint) -> Option<Ladder> {
+    env.storage().persistent().get(&DataKey::Ladder(outpoint.clone()))
+}
+
+pub fn has_ladder(env: &Env, outpoint: &Outpoint) -> bool {
+    env.storage().persistent().has(&DataKey::Ladder(outpoint.clone()))
+}
+
+pub fn set_ladder(env: &Env, outpoint: &Outpoint, ladder: &Ladder, ttl: u32) {
+    let key = DataKey::Ladder(outpoint.clone());
+    env.storage().persistent().set(&key, ladder);
+    touch(env, &key, ttl);
 }
 
 // ── Supply balance ────────────────────────────────────────────────────────────
@@ -263,8 +300,8 @@ pub fn refresh_supply_balance_ttl(env: &Env, lender: &Address, ttl: u32) -> bool
 
 // ── Release PSBT ─────────────────────────────────────────────────────────────
 
-pub fn get_release_psbt(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Bytes> {
-    let key = DataKey::ReleasePsbt(txid.clone());
+pub fn get_release_psbt(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Bytes> {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     let result: Option<Bytes> = env.storage().persistent().get(&key);
     if result.is_some() {
         touch(env, &key, ttl);
@@ -272,8 +309,8 @@ pub fn get_release_psbt(env: &Env, txid: &BytesN<32>, ttl: u32) -> Option<Bytes>
     result
 }
 
-pub fn set_release_psbt(env: &Env, txid: &BytesN<32>, psbt: &Bytes, ttl: u32) {
-    let key = DataKey::ReleasePsbt(txid.clone());
+pub fn set_release_psbt(env: &Env, outpoint: &Outpoint, psbt: &Bytes, ttl: u32) {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     env.storage().persistent().set(&key, psbt);
     touch(env, &key, ttl);
 }
@@ -286,9 +323,9 @@ pub fn set_release_psbt(env: &Env, txid: &BytesN<32>, psbt: &Bytes, ttl: u32) {
 /// A user who has repaid but hasn't yet fetched or broadcast their release
 /// transaction could otherwise let this entry expire with no way to bump it
 /// short of triggering another write. Returns false if no PSBT is on record
-/// for this txid.
-pub fn refresh_release_psbt_ttl(env: &Env, txid: &BytesN<32>, ttl: u32) -> bool {
-    let key = DataKey::ReleasePsbt(txid.clone());
+/// for this outpoint.
+pub fn refresh_release_psbt_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
+    let key = DataKey::ReleasePsbt(outpoint.clone());
     if !env.storage().persistent().has(&key) {
         return false;
     }
