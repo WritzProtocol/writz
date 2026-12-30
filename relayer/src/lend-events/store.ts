@@ -6,6 +6,8 @@
  * happened on the contract a week ago. Rows and the cursor are written in one
  * transaction, so a crash can leave neither a gap nor a double read, and the
  * RPC event ID is the primary key, so reading an event twice changes nothing.
+ * Each contract has its own cursor, so after a redeploy the new one is read
+ * from its deployment ledger and not from where the previous one stopped.
  *
  * `raw_xdr` keeps the event as the chain returned it. The decoded columns are
  * a convenience; anything that must be certain re-decodes it.
@@ -30,9 +32,9 @@ export interface LendEventRow {
 }
 
 export interface LendEventStore {
-  readCursor(): string | null;
-  /** Writes `rows` and advances the cursor, atomically. */
-  commit(rows: LendEventRow[], cursor: string): void;
+  readCursor(contractId: string): string | null;
+  /** Writes `rows` and advances the contract's cursor, atomically. */
+  commit(contractId: string, rows: LendEventRow[], cursor: string): void;
   list(contractId: string): LendEventRow[];
   /** The rows and the cursor read in one transaction, so they describe the same moment. */
   snapshot(contractId: string): { rows: LendEventRow[]; cursor: string | null };
@@ -62,18 +64,20 @@ export function openLendEventStore(dbPath: string): LendEventStore {
   `);
   db.exec("CREATE INDEX IF NOT EXISTS idx_lend_events_contract ON lend_events (contract_id, ledger)");
   db.exec(`
-    CREATE TABLE IF NOT EXISTS lend_events_cursor (
-      id     INTEGER PRIMARY KEY CHECK (id = 1),
-      cursor TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS lend_events_cursors (
+      contract_id TEXT PRIMARY KEY,
+      cursor      TEXT NOT NULL
     )
   `);
+  // The single cursor of older builds does not say which contract it followed.
+  db.exec("DROP TABLE IF EXISTS lend_events_cursor");
 
-  const readCursorQuery = db.query<{ cursor: string }, []>(
-    "SELECT cursor FROM lend_events_cursor WHERE id = 1",
+  const readCursorQuery = db.query<{ cursor: string }, [string]>(
+    "SELECT cursor FROM lend_events_cursors WHERE contract_id = ?",
   );
-  const writeCursorStmt = db.prepare<void, [string]>(
-    "INSERT INTO lend_events_cursor (id, cursor) VALUES (1, ?) " +
-      "ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor",
+  const writeCursorStmt = db.prepare<void, [string, string]>(
+    "INSERT INTO lend_events_cursors (contract_id, cursor) VALUES (?, ?) " +
+      "ON CONFLICT(contract_id) DO UPDATE SET cursor = excluded.cursor",
   );
   const insertStmt = db.prepare<void, [string, string, number, string, string, string, string, string]>(
     `INSERT OR IGNORE INTO lend_events (id, contract_id, ledger, tx_hash, name, subject, data, raw_xdr)
@@ -88,22 +92,22 @@ export function openLendEventStore(dbPath: string): LendEventStore {
     "SELECT MAX(ledger) AS ledger FROM lend_events WHERE contract_id = ?",
   );
 
-  const commit = db.transaction((rows: LendEventRow[], cursor: string) => {
+  const commit = db.transaction((contractId: string, rows: LendEventRow[], cursor: string) => {
     for (const r of rows) {
       insertStmt.run(r.id, r.contractId, r.ledger, r.txHash, r.name, r.subject, r.data, r.rawXdr);
     }
     assertValidCursor(cursor);
-    writeCursorStmt.run(cursor);
+    writeCursorStmt.run(contractId, cursor);
   });
   const snapshot = db.transaction((contractId: string) => ({
     rows: listQuery.all(contractId),
-    cursor: readCursorQuery.get()?.cursor ?? null,
+    cursor: readCursorQuery.get(contractId)?.cursor ?? null,
   }));
 
   return {
-    readCursor: () => readCursorQuery.get()?.cursor ?? null,
-    commit: (rows, cursor) => {
-      commit(rows, cursor);
+    readCursor: (contractId) => readCursorQuery.get(contractId)?.cursor ?? null,
+    commit: (contractId, rows, cursor) => {
+      commit(contractId, rows, cursor);
     },
     list: (contractId) => listQuery.all(contractId),
     snapshot: (contractId) => snapshot(contractId),

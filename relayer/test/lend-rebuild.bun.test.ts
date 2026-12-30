@@ -118,7 +118,7 @@ describe("rebuildLendState", () => {
     const report = await run(serverWith(history()), honestChain(), s);
     expect(report).toMatchObject({ events: 9, positions: 3, suppliers: 1, totalScaled: 700n, repaidInFull: 1, swapped: true });
     expect(openLendEventStore(s.archivePath).list(CONTRACT)).toHaveLength(9);
-    expect(openReleaseStore(s.watcherPath).readCursor()).not.toBeNull();
+    expect(openReleaseStore(s.watcherPath).readCursor(CONTRACT)).not.toBeNull();
     noTemp(s.dir);
   });
 
@@ -177,7 +177,7 @@ describe("rebuildLendState", () => {
     test(`${name} fails and leaves the live data alone`, async () => {
       const s = setup();
       const live = openLendEventStore(s.archivePath);
-      live.commit([row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
+      live.commit(CONTRACT, [row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
       live.close();
       const liveBytes = fs.readFileSync(s.archivePath);
       const failure = await run(serverWith(events()), honestChain(chain), s).catch((e: unknown) => e);
@@ -237,7 +237,7 @@ describe("rebuildLendState", () => {
   test("a rebuild over an existing archive replaces it, with pending releases kept", async () => {
     const s = setup();
     const live = openLendEventStore(s.archivePath);
-    live.commit([row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
+    live.commit(CONTRACT, [row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
     live.close();
     openReleaseStore(s.watcherPath).recordBatch(CONTRACT, [at(T1)], cursorN(99), 1);
     await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s);

@@ -41,14 +41,14 @@ describe("runPollCycle", () => {
   test("records a repay_full and advances the cursor without publishing anything", async () => {
     const store = fresh();
     await poll(store, serverWith([fakeEvent("repay_full", AA)], cursorN(1)));
-    expect(store.readCursor()).toBe(cursorN(1));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(1));
     expect(store.due(CONTRACT, Date.now()).map((r) => [r.txid, r.vout])).toEqual([[AA, VOUT]]);
   });
 
   test("ignores events that are not repay_full, and still advances", async () => {
     const store = fresh();
     await poll(store, serverWith([fakeEvent("deposit", AA)], cursorN(2)));
-    expect(store.readCursor()).toBe(cursorN(2));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(2));
     expect(store.summary(CONTRACT).pending).toBe(0);
   });
 
@@ -68,33 +68,43 @@ describe("runPollCycle", () => {
       runPollCycle({ server, contractId: CONTRACT, store, deployLedger: undefined, decodeEvent }),
     ).rejects.toThrow("WRITZ_LEND_DEPLOY_LEDGER");
     expect(server.getEvents).not.toHaveBeenCalled();
-    expect(store.readCursor()).toBeNull();
+    expect(store.readCursor(CONTRACT)).toBeNull();
   });
 
   test("a stored cursor does not need the deployment ledger", async () => {
     const store = fresh();
-    store.writeCursor(cursorN(5));
+    store.writeCursor(CONTRACT, cursorN(5));
     const server = serverWith([], cursorN(6));
     await poll(store, server, undefined);
     expect(server.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ cursor: cursorN(5) })]);
   });
 
+  test("a new contract is read from its deployment ledger, not from where the previous one stopped", async () => {
+    const store = fresh();
+    await poll(store, serverWith([], cursorN(5)));
+    const server = serverWith([fakeEvent("repay_full", BB)], cursorN(6));
+    await runPollCycle({ server, contractId: "CNEXT", store, deployLedger: DEPLOY_LEDGER + 1, decodeEvent });
+    expect(server.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ startLedger: DEPLOY_LEDGER + 1 })]);
+    expect(store.due("CNEXT", Date.now()).map((r) => r.txid)).toEqual([BB]);
+    expect([store.readCursor(CONTRACT), store.readCursor("CNEXT")]).toEqual([cursorN(5), cursorN(6)]);
+  });
+
   test("an RPC failure leaves the cursor where it was", async () => {
     const store = fresh();
-    store.writeCursor(cursorN(7));
+    store.writeCursor(CONTRACT, cursorN(7));
     const server = serverWith([], cursorN(8));
     server.getEvents.mockImplementation(async () => {
       throw new Error("startLedger must be within the ledger range");
     });
     await expect(poll(store, server)).rejects.toThrow("ledger range");
-    expect(store.readCursor()).toBe(cursorN(7));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(7));
   });
 
   test("a batch that cannot be written leaves neither rows nor a new cursor", async () => {
     const store = fresh();
-    store.writeCursor(cursorN(9));
+    store.writeCursor(CONTRACT, cursorN(9));
     await expect(poll(store, serverWith([fakeEvent("repay_full", AA)], "not-a-cursor"))).rejects.toThrow("Invalid");
-    expect(store.readCursor()).toBe(cursorN(9));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(9));
     expect(store.summary(CONTRACT).pending).toBe(0);
   });
 
@@ -117,7 +127,7 @@ describe("runPollCycle", () => {
     const file = dbFile();
     await poll(openReleaseStore(file), serverWith([fakeEvent("repay_full", AA)], cursorN(12)));
     const reopened = openReleaseStore(file);
-    expect(reopened.readCursor()).toBe(cursorN(12));
+    expect(reopened.readCursor(CONTRACT)).toBe(cursorN(12));
     expect(reopened.due(CONTRACT, Date.now()).map((r) => r.txid)).toEqual([AA]);
   });
 });
@@ -364,11 +374,12 @@ describe("a release table keyed by txid", () => {
     old.close();
   };
 
-  test("is rebuilt under the outpoint key, keeping its rows, their history and the cursor", () => {
+  test("is rebuilt under the outpoint key, keeping its rows and their history", () => {
     const file = dbFile();
     legacy(file);
     const store = openReleaseStore(file);
-    expect(store.readCursor()).toBe(cursorN(29));
+    // The old cursor does not say which contract it followed, so it is not trusted.
+    expect(store.readCursor(CONTRACT)).toBeNull();
     expect(store.due(CONTRACT, 10)).toEqual([
       { txid: AA, vout: null, firstSeenAt: 7, attempts: 3, lastError: "esplora unavailable" },
     ]);

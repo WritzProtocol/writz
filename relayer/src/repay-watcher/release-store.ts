@@ -3,6 +3,10 @@
  * The repay watcher's durable state: its RPC events cursor and the releases
  * still owed to borrowers who repaid in full.
  *
+ * Each contract has its own cursor. After a redeploy the new contract is read
+ * from its deployment ledger: continuing from where the previous one stopped
+ * would skip every repayment made before the relayer moved to it.
+ *
  * Both live in one database, because they must move together. A `repay_full`
  * is recorded in the same transaction that advances the cursor, so a crash
  * can neither skip a repayment nor lose track of one. Publishing happens
@@ -58,8 +62,8 @@ export interface ReleaseSummary {
 }
 
 export interface ReleaseStore {
-  readCursor(): string | null;
-  writeCursor(cursor: string): void;
+  readCursor(contractId: string): string | null;
+  writeCursor(contractId: string, cursor: string): void;
   /** Records `repaid` and advances the cursor, atomically. */
   recordBatch(contractId: string, repaid: RepaidPosition[], cursor: string, now: number): void;
   /** Rows ready to retry, oldest first. */
@@ -76,11 +80,13 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA journal_mode=WAL");
   db.exec(`
-    CREATE TABLE IF NOT EXISTS watcher_cursor (
-      id     INTEGER PRIMARY KEY CHECK (id = 1),
-      cursor TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS watcher_cursors (
+      contract_id TEXT PRIMARY KEY,
+      cursor      TEXT NOT NULL
     )
   `);
+  // The single cursor of older builds does not say which contract it followed.
+  db.exec("DROP TABLE IF EXISTS watcher_cursor");
   // The default keeps a rolled-back build, whose insert names no output, from
   // losing the row to OR IGNORE while it advances the cursor.
   const createReleases = (table: string) =>
@@ -113,12 +119,12 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
     })();
   }
 
-  const readCursorQuery = db.query<{ cursor: string }, []>(
-    "SELECT cursor FROM watcher_cursor WHERE id = 1",
+  const readCursorQuery = db.query<{ cursor: string }, [string]>(
+    "SELECT cursor FROM watcher_cursors WHERE contract_id = ?",
   );
-  const writeCursorStmt = db.prepare<void, [string]>(
-    "INSERT INTO watcher_cursor (id, cursor) VALUES (1, ?) " +
-      "ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor",
+  const writeCursorStmt = db.prepare<void, [string, string]>(
+    "INSERT INTO watcher_cursors (contract_id, cursor) VALUES (?, ?) " +
+      "ON CONFLICT(contract_id) DO UPDATE SET cursor = excluded.cursor",
   );
   const insertStmt = db.prepare<void, [string, string, number, number, number]>(
     `INSERT OR IGNORE INTO pending_releases (contract_id, txid, vout, first_seen_at, next_attempt)
@@ -149,22 +155,22 @@ export function openReleaseStore(dbPath: string): ReleaseStore {
      FROM pending_releases WHERE contract_id = ?`,
   );
 
-  const writeCursor = (cursor: string) => {
+  const writeCursor = (contractId: string, cursor: string) => {
     // Rejected here rather than at the next poll: a malformed cursor stalls
     // the watcher silently, and the RPC's own error message points at ledger
     // ranges instead of at the cursor. See ../rpc-cursor.ts.
     assertValidCursor(cursor);
-    writeCursorStmt.run(cursor);
+    writeCursorStmt.run(contractId, cursor);
   };
   const recordBatch = db.transaction(
     (contractId: string, repaid: RepaidPosition[], cursor: string, now: number) => {
       for (const { txid, vout } of repaid) insertStmt.run(contractId, txid, stored(vout), now, now);
-      writeCursor(cursor);
+      writeCursor(contractId, cursor);
     },
   );
 
   return {
-    readCursor: () => readCursorQuery.get()?.cursor ?? null,
+    readCursor: (contractId) => readCursorQuery.get(contractId)?.cursor ?? null,
     writeCursor,
     recordBatch: (contractId, repaid, cursor, now) => {
       recordBatch(contractId, repaid, cursor, now);
