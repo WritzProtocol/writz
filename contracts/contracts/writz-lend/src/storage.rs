@@ -1,7 +1,7 @@
 use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Val};
 use spv_types::Outpoint;
 
-use crate::types::{Config, Escrow, Ladder, Position, ProtocolState};
+use crate::types::{Config, Escrow, Ladder, Position, ProtocolState, RungCosignature};
 
 /// Storage keys - each variant but `Guardian` maps to an isolated persistent
 /// storage entry; `Guardian` is the one entry in instance storage.
@@ -23,6 +23,9 @@ pub enum DataKey {
     /// The liquidation of a position, keyed by the collateral outpoint. Kept
     /// after it settles.
     Escrow(Outpoint),
+    /// The protocol's signature for the rung a liquidation selected, keyed by
+    /// the collateral outpoint. Written once and never replaced.
+    RungCosignature(Outpoint),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
@@ -46,7 +49,7 @@ pub const LEDGERS_PER_DAY: u32 = 17_280;
 pub(crate) const PERSISTENT_BUMP:      u32 = 90  * LEDGERS_PER_DAY;
 pub(crate) const PERSISTENT_THRESHOLD: u32 = 30  * LEDGERS_PER_DAY;
 
-// Per-user entries (Position, Escrow, SupplyBalance, ReleasePsbt) are kept live for
+// Per-user entries (Position, Escrow, RungCosignature, SupplyBalance, ReleasePsbt) are kept live for
 // `Config::entry_ttl_ledgers`, set at deployment. Each deposit, supply or
 // release creates one, and the rent for that window is paid by the
 // transaction that creates it, at whatever rate the network charges then.
@@ -283,6 +286,23 @@ pub fn get_escrow(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Escrow> {
 pub fn set_escrow(env: &Env, outpoint: &Outpoint, escrow: &Escrow, ttl: u32) {
     let key = DataKey::Escrow(outpoint.clone());
     env.storage().persistent().set(&key, escrow);
+    touch(env, &key, ttl);
+}
+
+// ── Rung co-signature ─────────────────────────────────────────────────────────
+
+pub fn get_rung_cosignature(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<RungCosignature> {
+    let key = DataKey::RungCosignature(outpoint.clone());
+    let result: Option<RungCosignature> = env.storage().persistent().get(&key);
+    if result.is_some() {
+        touch(env, &key, ttl);
+    }
+    result
+}
+
+pub fn set_rung_cosignature(env: &Env, outpoint: &Outpoint, cosignature: &RungCosignature, ttl: u32) {
+    let key = DataKey::RungCosignature(outpoint.clone());
+    env.storage().persistent().set(&key, cosignature);
     touch(env, &key, ttl);
 }
 

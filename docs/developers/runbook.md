@@ -53,7 +53,7 @@ The contract Wasm files are gitignored, so a fresh clone has to build them first
 ```bash
 docker run -d --rm --name writz-local-stellar -p 8000:8000 \
   stellar/quickstart:latest --local --enable rpc
-(cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend)
+(cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend && stellar contract build --locked --package mock-oracle)
 (cd scripts/deploy && bun install --frozen-lockfile)
 node scripts/deploy/e2e_local.mjs
 ```

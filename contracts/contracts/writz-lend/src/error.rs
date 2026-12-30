@@ -136,8 +136,8 @@ pub enum WritzLendError {
     /// A ladder signature is not by `user_pubkey` over the rung the contract
     /// rebuilds.
     LadderSignatureInvalid = 62,
-    /// A ladder signature has an s value in the upper half of the curve
-    /// order, which Bitcoin nodes do not relay.
+    /// A ladder signature, or the co-signature of a rung, has an s value in the
+    /// upper half of the curve order, which Bitcoin nodes do not relay.
     LadderSignatureHighS = 63,
     /// The deposit is too small: an output of some rung would be below the
     /// Bitcoin dust limit.
@@ -148,6 +148,17 @@ pub enum WritzLendError {
     /// The transaction pays the deposit script in more than one output, so
     /// the output to use as collateral is ambiguous.
     VaultOutputAmbiguous = 66,
+    /// `publish_rung_cosignature` was called for a position with no open
+    /// liquidation: never liquidated, or already settled.
+    CosignTargetNotOpen = 67,
+    /// The rung given to `publish_rung_cosignature` is not the one the
+    /// liquidation selected.
+    RungNotSelected = 68,
+    /// The co-signature is not by `Config::protocol_pubkey` over the selected
+    /// rung.
+    CosignatureInvalid = 69,
+    /// The liquidation already has its co-signature, which is never replaced.
+    AlreadyCosigned = 70,
     /// `publish_release_psbt` was called for a position that is not
     /// `Closed`: it still owes debt, was never closed, is being liquidated,
     /// or was liquidated or written off.

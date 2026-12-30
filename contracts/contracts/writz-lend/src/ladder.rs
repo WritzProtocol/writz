@@ -9,14 +9,15 @@
 use soroban_sdk::{Bytes, BytesN, Env, Vec};
 use spv_types::{
     ladder::{
-        rung_amounts, rung_sighashes, rung_txid, rung_unsigned_tx, LadderError, LadderInput, LADDER_RUNGS_BP,
+        rung_amounts, rung_sighashes, rung_txid, rung_unsigned_tx, rung_witness_tx, LadderError, LadderInput,
+        LADDER_RUNGS_BP,
     },
     script, sig,
 };
 
 use crate::{
     error::WritzLendError,
-    types::{Ladder, LadderView, Position},
+    types::{Ladder, LadderView, Position, RungCosignature},
 };
 
 impl From<LadderError> for WritzLendError {
@@ -82,6 +83,40 @@ pub fn view(env: &Env, protocol_pubkey: &BytesN<33>, pos: Position, ladder: Ladd
 pub fn rung_tx(env: &Env, protocol_pubkey: &BytesN<33>, pos: &Position, ladder: &Ladder, rung: u32) -> Option<Bytes> {
     let witness_script = witness_script(env, protocol_pubkey, pos);
     rung_unsigned_tx(env, &input(pos, ladder, &witness_script), rung).ok()
+}
+
+/// Checks that `cosignature` is the protocol's over the rung it names, rebuilt
+/// from the position and its ladder.
+///
+/// Two malformed signatures abort the call instead of returning an error (see
+/// `spv_types::sig::check_signature`).
+pub fn check_cosignature(
+    env: &Env,
+    protocol_pubkey: &BytesN<33>,
+    pos: &Position,
+    ladder: &Ladder,
+    cosignature: &RungCosignature,
+) -> Result<(), WritzLendError> {
+    let witness_script = witness_script(env, protocol_pubkey, pos);
+    let digests = rung_sighashes(env, &input(pos, ladder, &witness_script))?;
+    let digest = digests.get(cosignature.rung as usize).ok_or(WritzLendError::RungNotSelected)?;
+    sig::check_signature(env, digest, &cosignature.sig, protocol_pubkey).map_err(|error| match error {
+        LadderError::SignatureInvalid => WritzLendError::CosignatureInvalid,
+        other => other.into(),
+    })
+}
+
+/// The complete transaction of a co-signed rung, ready to broadcast.
+pub fn signed_rung_tx(
+    env: &Env,
+    protocol_pubkey: &BytesN<33>,
+    pos: &Position,
+    ladder: &Ladder,
+    cosignature: &RungCosignature,
+) -> Option<Bytes> {
+    let witness_script = witness_script(env, protocol_pubkey, pos);
+    let user_sig = ladder.sigs.get(cosignature.rung)?;
+    rung_witness_tx(env, &input(pos, ladder, &witness_script), cosignature.rung, &user_sig, &cosignature.sig).ok()
 }
 
 /// Satoshis each rung pays the keeper, in rung order.

@@ -294,6 +294,26 @@ pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Resu
 // { trigger, debt, rung, keeper_sats, keeper_pays, overshoot, shortfall, rung_txid }
 ```
 
+### `publish_rung_cosignature`
+
+Stores the protocol's signature for the rung an open liquidation selected. With the borrower's, stored at the deposit, it completes a Bitcoin transaction that anyone can read with `get_liquidation_tx` and broadcast.
+
+Permissionless: `submitter` signs the call but needs no role, and it works while the pool is paused. The contract rebuilds the rung from the position and its ladder, and checks `sig` against the protocol key in its configuration, so only a signature by that key over that exact transaction, with SIGHASH_ALL, is stored. `sig` has the form of the ladder's signatures: `r || s || recovery_id`, 65 bytes. Each liquidation takes one co-signature, and it is never replaced.
+
+Refused, in this order, with:
+
+- `PositionNotFound`, or `LadderMissing` when the position has no stored ladder.
+- `CosignTargetNotOpen` when the position has no open liquidation: never liquidated, already settled, closed or written off.
+- `RungNotSelected` when `rung` is not the one the liquidation selected.
+- `AlreadyCosigned` when the co-signature is already stored, whatever `sig` is.
+- `LadderSignatureHighS`, or `CosignatureInvalid` when the signature is not the protocol key's over the rung.
+
+Emits `rung_cosigned`. The testnet instance deployed on 2026-12-30 has neither this call nor its two views, `get_liquidation_tx` and `is_rung_cosigned`.
+
+```rust
+pub fn publish_rung_cosignature(submitter: Address, outpoint: Outpoint, rung: u32, sig: BytesN<65>) -> Result<(), WritzLendError>
+```
+
 ### `settle_liquidation`
 
 Settles an open liquidation on an SPV proof that the selected rung confirmed on Bitcoin. Permissionless: anyone can submit the proof, no signature is required, and it works while the pool is paused. The proof is checked by `bitcoin-spv` as `deposit`'s is, with the same `min_confirmations`, and `raw_tx` is the rung's serialization without witness data, as `get_rung_tx` returns it. The age of the tip is not checked, and there is no height limit: a rung that confirmed settles its liquidation however late the proof comes.
@@ -500,6 +520,22 @@ Returns the unsigned serialization of rung `rung` (0 to 9) of a position's ladde
 pub fn get_rung_tx(outpoint: Outpoint, rung: u32) -> Option<Bytes>
 ```
 
+### `get_liquidation_tx`
+
+Returns the rung a liquidation selected as a complete Bitcoin transaction, witness included, ready to broadcast, or `None` until its co-signature is stored. It is still returned after the liquidation settles. Its txid is the `rung_txid` of the escrow. `settle_liquidation` takes the serialization without witness data instead, from `get_rung_tx`.
+
+```rust
+pub fn get_liquidation_tx(outpoint: Outpoint) -> Option<Bytes>
+```
+
+### `is_rung_cosigned`
+
+Whether the protocol's signature for the selected rung is stored.
+
+```rust
+pub fn is_rung_cosigned(outpoint: Outpoint) -> bool
+```
+
 ### `get_health_ratio_bp`
 
 Returns the health ratio (in basis points) for a position, on its debt with interest accrued to the current ledger (the same debt `get_position` returns). `15000` is 150%; below `12000` the position is under the liquidation threshold (from its maturity an unpaid position is liquidatable at any ratio); `i128::MAX` means no debt.
@@ -643,6 +679,7 @@ Topic fields are in **bold**.
 | `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey, vout |
 | `RepayEvent` | `repay` | **txid**, usdc_amount, vout |
 | `LiquidationOpenedEvent` | `liquidation_opened` | **txid**, **keeper**, vout, trigger, debt, keeper_pays, price, rung, keeper_sats, rung_txid, tip_height |
+| `RungCosignedEvent` | `rung_cosigned` | **txid**, vout, rung, rung_txid, sig |
 | `LiquidationSettledEvent` | `liquidation_settled` | **txid**, vout, rung_txid, block_hash, block_height, confirmations, to_lenders, overshoot, shortfall, overshoot_paid (`false` when the overshoot waits for `claim_overshoot`) |
 | `OvershootClaimedEvent` | `overshoot_claimed` | **txid**, **depositor**, vout, amount |
 | `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, vout, impaired_after, recovery_index |
@@ -717,10 +754,14 @@ Every admin setter emits its `_set` event with the new value. The testnet instan
 | 60 | `LadderMissing` | `deposit` was called with no ladder signatures, or `borrow`, `liquidate` or `quote_liquidation` for a position with no stored ladder. |
 | 61 | `LadderLength` | The ladder does not have exactly one signature for each of the 10 rungs. |
 | 62 | `LadderSignatureInvalid` | A ladder signature is not by `user_pubkey` over the rung the contract rebuilds. |
-| 63 | `LadderSignatureHighS` | A ladder signature has an s value in the upper half of the curve order, which Bitcoin nodes do not relay. |
+| 63 | `LadderSignatureHighS` | A ladder signature, or the co-signature of a rung, has an s value in the upper half of the curve order, which Bitcoin nodes do not relay. |
 | 64 | `LadderAmountTooSmall` | The deposit is too small: an output of some rung would be below the Bitcoin dust limit. |
 | 65 | `InvalidPayoutScript` | `payout_spk` is not a P2WPKH, P2WSH or P2TR scriptPubKey, or is the deposit's own script or the keeper's. |
 | 66 | `VaultOutputAmbiguous` | The transaction pays the deposit script in more than one output, so the output to use as collateral is ambiguous. |
+| 67 | `CosignTargetNotOpen` | `publish_rung_cosignature` was called for a position with no open liquidation: never liquidated, or already settled. |
+| 68 | `RungNotSelected` | The rung given to `publish_rung_cosignature` is not the one the liquidation selected. |
+| 69 | `CosignatureInvalid` | The co-signature is not by the protocol key over the selected rung. |
+| 70 | `AlreadyCosigned` | The liquidation already has its co-signature, which is never replaced. |
 | 80 | `PositionNotClosed` | `publish_release_psbt` was called for a position that is not `Closed`: it still owes debt, was never closed, is being liquidated, or was liquidated or written off. |
 | 81 | `ReleaseAlreadyPublished` | `publish_release_psbt` was called with a PSBT that differs from the release already stored for the position. A stored release is never replaced; publishing the same bytes again succeeds. |
 | 82 | `BitcoinTipNotUpdated` | `borrow` was refused because the `bitcoin-spv` tip last changed more than `max_tip_age_secs` of ledger time ago: the light client has stopped receiving headers, whatever time its tip header claims. |

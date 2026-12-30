@@ -56,6 +56,12 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
 pub fn quote_liquidation(outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError>
 
+// Co-sign: stores the protocol's signature for the selected rung. Anyone may submit it, because the contract checks it
+// against the protocol key. From then on get_liquidation_tx returns the signed transaction, ready to broadcast.
+pub fn publish_rung_cosignature(submitter: Address, outpoint: Outpoint, rung: u32, sig: BytesN<65>) -> Result<(), WritzLendError>
+pub fn get_liquidation_tx(outpoint: Outpoint) -> Option<Bytes>
+pub fn is_rung_cosigned(outpoint: Outpoint) -> bool
+
 // Settle: anyone, with an SPV proof that the selected rung confirmed on Bitcoin. Releases the escrow to the lenders,
 // sends what the keeper paid above the debt to the borrower, and takes any shortfall from the reserve, then the lenders.
 // If the borrower's account cannot receive USDC, the amount waits for claim_overshoot, which anyone may call.
@@ -73,11 +79,12 @@ pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
 - `key_sig` is a BIP-137 signature by `user_pubkey` over a message naming this contract, the depositor and the txid, so nobody can register someone else's deposit
 - The timelock must lie 1,008..=105,000 blocks above the confirming block
 - A liquidation pays no USDC bonus: the keeper's gain is the Bitcoin its rung pays, and the lenders receive the keeper's USDC only once that rung is proven on Bitcoin. The testnet instance deployed on 2026-11-19 predates the escrow: the keeper pays the debt at once, receives a USDC bonus from the reserve, and no BTC moves (GHSA-5rxp-7f9g-r66x)
+- Only the protocol's signature for the rung a liquidation selected is stored: no other rung can be co-signed through the contract, and a stored co-signature is never replaced (`RungNotSelected`, `AlreadyCosigned`)
 - `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
-- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `claim_overshoot` or `publish_release_psbt`
+- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate`, `publish_rung_cosignature`, `settle_liquidation`, `claim_overshoot` or `publish_release_psbt`
 - The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance deployed on 2026-11-19 predates the guardian role
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidation_opened`, `liquidation_settled`, `overshoot_claimed`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates `ladder_stored`, `written_off`, `loss_covered` and the last five, and emits `liquidate` instead of the three liquidation events.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidation_opened`, `rung_cosigned`, `liquidation_settled`, `overshoot_claimed`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates `ladder_stored`, `written_off`, `loss_covered` and the last five, and emits `liquidate` instead of the three liquidation events.
 
 **Deployed:** `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
 
@@ -193,6 +200,7 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `repay` | writz-lend | Loan partially repaid |
 | `repay_full` | writz-lend | Loan fully repaid, position closed (emitted instead of `repay`) |
 | `liquidation_opened` | writz-lend | Liquidation opened, at the loan's maturity or below 120% (`trigger`), with the keeper's USDC in escrow |
+| `rung_cosigned` | writz-lend | The protocol's signature for the selected rung stored, so anyone can broadcast it |
 | `liquidation_settled` | writz-lend | The selected rung proven on Bitcoin, the escrow released to the lenders |
 | `overshoot_claimed` | writz-lend | The borrower paid what settlement could not deliver |
 | `written_off` | writz-lend | A defaulted position's debt written off; the reserve absorbs the loss first, then the lenders |
