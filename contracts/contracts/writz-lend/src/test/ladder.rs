@@ -23,7 +23,7 @@ pub(super) fn vector(id: &str) -> Value {
     file["vectors"].as_array().unwrap().iter().find(|v| v["id"] == id).unwrap_or_else(|| panic!("{id}")).clone()
 }
 
-fn bytes(env: &Env, hex: &Value) -> Bytes {
+pub(super) fn bytes(env: &Env, hex: &Value) -> Bytes {
     let hex = hex.as_str().unwrap();
     let raw: std::vec::Vec<u8> =
         (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
@@ -54,7 +54,7 @@ fn error_of(vector: &Value) -> WritzLendError {
 }
 
 /// Test keys are not in the file: each is sha256 of its label.
-fn vector_key(env: &Env, label: &str) -> k256::ecdsa::SigningKey {
+pub(super) fn vector_key(env: &Env, label: &str) -> k256::ecdsa::SigningKey {
     let secret = env.crypto().sha256(&Bytes::from_slice(env, label.as_bytes())).to_array();
     k256::ecdsa::SigningKey::from_slice(&secret).unwrap()
 }

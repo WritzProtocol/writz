@@ -15,18 +15,23 @@
  *   - a deposit without its pre-signed liquidation transactions, or with one
  *     signature in the place of another
  *
- * The deposit's instructions, bytes, transaction size and resource fee are
- * printed from the simulation, which meters the Wasm build.
+ * Then the depositor borrows, the price falls, the keeper liquidates, and an
+ * account with no role publishes the protocol's signature for the selected
+ * liquidation transaction, which the contract returns ready to broadcast.
+ *
+ * What the deposit and that signature cost (instructions, bytes, transaction
+ * size, resource fee) is printed from the simulation, which meters the Wasm
+ * build.
  *
  * Unit tests run with mocked auth; this runs with real auth, including the
  * lending contract calling bitcoin-spv's outpoint registry on its own
- * behalf, with no registration step. Borrow and repay read the oracle, so they are covered by
- * writz-lend's unit tests against a mock oracle, not here.
+ * behalf, with no registration step. The oracle is a mock with a price this
+ * script sets (contracts/test-support/mock-oracle).
  *
  * Usage:
  *   docker run -d --rm --name writz-local-stellar -p 8000:8000 \
  *     stellar/quickstart:latest --local --enable rpc
- *   (cd contracts && stellar contract build)
+ *   (cd contracts && for p in bitcoin-spv writz-lend mock-oracle; do stellar contract build --package $p; done)
  *   node scripts/deploy/e2e_local.mjs
  *
  * It refuses to run against anything but the local standalone network.
@@ -63,18 +68,18 @@ const EASY_BITS = 0x207f_ffff;
 const CHECKPOINT_HEIGHT = 100_000;
 const DEPOSIT_HEIGHT = CHECKPOINT_HEIGHT + 1;   // the first mined header holds the deposit
 const TIMELOCK = DEPOSIT_HEIGHT + 52_560;      // ~1 year, inside 1,008..=105,000 above it
-// Compressed secp256k1 encodings; the contracts check the prefix, not the point.
-const PROTOCOL_PUBKEY = Buffer.concat([Buffer.from([0x02]), Buffer.alloc(32, 0x11)]);
 const KEEPER_SCRIPT = Buffer.concat([Buffer.from([0x00, 0x14]), Buffer.alloc(20, 0x22)]); // P2WPKH
 const PAYOUT_SCRIPT = Buffer.concat([Buffer.from([0x00, 0x14]), Buffer.alloc(20, 0x33)]); // P2WPKH
 // Real Bitcoin keys: deposits must be signed by the key they name (GHSA-862g).
 const USER_KEY = Buffer.alloc(32, 0x42);
 const OTHER_KEY = Buffer.alloc(32, 0x77);
+const PROTOCOL_KEY = Buffer.alloc(32, 0x11);
+const PROTOCOL_PUBKEY = Buffer.from(secp256k1.getPublicKey(PROTOCOL_KEY, true));
 const USER_PUBKEY = Buffer.from(secp256k1.getPublicKey(USER_KEY, true));
 const OTHER_PUBKEY = Buffer.from(secp256k1.getPublicKey(OTHER_KEY, true));
 
 // Error numbers, from writz-lend and from bitcoin-spv through its registry.
-const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, OutpointAlreadyConsumed: 37, BlockDepthUnknown: 33, LadderMissing: 60, LadderSignatureInvalid: 62 };
+const ERR = { BadKeySig: 25, ScriptMismatch: 21, BadTimelock: 22, OutpointAlreadyConsumed: 37, BlockDepthUnknown: 33, LadderMissing: 60, LadderSignatureInvalid: 62, CosignTargetNotOpen: 67, RungNotSelected: 68, CosignatureInvalid: 69, AlreadyCosigned: 70 };
 
 // ── output ───────────────────────────────────────────────────────────────────
 let passed = 0;
@@ -340,11 +345,12 @@ async function main() {
     ...deployer, wasm: WASM('bitcoin_spv'), constructorArgs: [addr(admin.publicKey()), u32(EASY_BITS), u32(90 * 17_280), u32(90 * 17_280)],
   });
   ok(`bitcoin-spv  ${spvId}`);
-  // The oracle is only read by borrow and liquidate, which this run does not call.
+  const oracleId = await deployWithConstructor({ ...deployer, wasm: WASM('mock_oracle'), constructorArgs: [] });
+  ok(`mock oracle  ${oracleId}`);
   const deployLender = () => deployWithConstructor({
     ...deployer, wasm: WASM('writz_lend'),
     constructorArgs: [
-      addr(admin.publicKey()), addr(spvId), addr(nativeSac), addr(admin.publicKey()),
+      addr(admin.publicKey()), addr(spvId), addr(nativeSac), addr(oracleId),
       addr(admin.publicKey()), bytes(KEEPER_SCRIPT), addr(admin.publicKey()), bytes(PROTOCOL_PUBKEY),
       u32(6), nativeToScVal(100_000n, { type: 'u64' }), u32(180 * 17_280),
     ],
@@ -389,10 +395,9 @@ async function main() {
   const depositScript = bytes(writzScriptPubKey(PROTOCOL_PUBKEY, USER_PUBKEY, TIMELOCK));
   const signFor = (key, contractId, who = borrower.publicKey()) => signDeposit(key, contractId, who, txid);
   // The same ladder for every lender: they share the keeper and the protocol key.
-  const depositLadder = signLadder(USER_KEY, {
-    txidInternal: txid, vout: 0, sats: COLLATERAL, redeemScript: writzRedeemScript(PROTOCOL_PUBKEY, USER_PUBKEY, TIMELOCK),
-    keeperSpk: KEEPER_SCRIPT, payoutSpk: PAYOUT_SCRIPT,
-  });
+  const redeemScript = writzRedeemScript(PROTOCOL_PUBKEY, USER_PUBKEY, TIMELOCK);
+  const vault = { txidInternal: txid, vout: 0, sats: COLLATERAL, redeemScript, keeperSpk: KEEPER_SCRIPT, payoutSpk: PAYOUT_SCRIPT };
+  const depositLadder = signLadder(USER_KEY, vault);
   const depositArgs = (contractId, {
     pubkey = USER_PUBKEY, timelock = TIMELOCK, script = depositScript, keySig = signFor(USER_KEY, contractId), ladder = depositLadder,
   } = {}) => [
@@ -443,6 +448,43 @@ async function main() {
   const laterLendId = await deployLender();
   await expectError(borrower, laterLendId, 'deposit', depositArgs(laterLendId), ERR.OutpointAlreadyConsumed,
     'the same output deposited into a lender deployed after the deposit, with no setup call');
+
+  step('Liquidation: borrow, a price fall, and the co-signature of the selected transaction');
+  await invoke(admin, oracleId, 'set_usd', [u32(60_000)]);
+  await invoke(borrower, lendId, 'borrow', [addr(borrower.publicKey()), outpoint, i128(2_000_000_000n)]);
+  ok('the depositor borrowed 200 against 600 of collateral');
+  const cosignatures = signLadder(PROTOCOL_KEY, vault);
+  const cosignArgs = (rung, sig = cosignatures[rung]) => [addr(attacker.publicKey()), outpoint, u32(rung), bytes(sig)];
+  await expectError(attacker, lendId, 'publish_rung_cosignature', cosignArgs(8), ERR.CosignTargetNotOpen,
+    'a co-signature with no liquidation open');
+  await invoke(admin, oracleId, 'set_usd', [u32(23_900)]);
+  const receipt = await invoke(admin, lendId, 'liquidate', [addr(admin.publicKey()), outpoint, i128(3_000_000_000n)]);
+  if (receipt.rung !== 8) throw new Error(`expected rung 8 to be selected, got ${receipt.rung}`);
+  ok('the keeper opened the liquidation at 23,900 and the contract selected rung 8');
+  await expectError(attacker, lendId, 'publish_rung_cosignature', cosignArgs(9), ERR.RungNotSelected,
+    'a co-signature of a transaction the contract did not select');
+  await expectError(attacker, lendId, 'publish_rung_cosignature', cosignArgs(8, depositLadder[8]), ERR.CosignatureInvalid,
+    'a co-signature by a key other than the protocol key');
+  if ((await simulate(admin, lendId, 'get_liquidation_tx', [outpoint])) != null) throw new Error('a transaction was returned before its co-signature');
+  console.log('  cost of the co-signature:');
+  await printResources(attacker, lendId, 'publish_rung_cosignature', cosignArgs(8));
+  await invoke(attacker, lendId, 'publish_rung_cosignature', cosignArgs(8));
+  if (!(await simulate(admin, lendId, 'is_rung_cosigned', [outpoint]))) throw new Error('the co-signature was not stored');
+  ok('an account that is neither the relayer nor the keeper published the co-signature');
+  await expectError(attacker, lendId, 'publish_rung_cosignature', cosignArgs(8), ERR.AlreadyCosigned, 'a second co-signature');
+
+  // Version, marker and flag, inputs and outputs, the witness, locktime.
+  const unsigned = Buffer.from(await simulate(admin, lendId, 'get_rung_tx', [outpoint, u32(8)]));
+  if (!sha256d(unsigned).equals(Buffer.from(receipt.rung_txid))) throw new Error('the receipt names another transaction');
+  const der = (sig) => Buffer.from([...secp256k1.Signature.fromCompact(sig.subarray(0, 64)).toDERRawBytes(), 0x01]);
+  const witness = [der(depositLadder[8]), der(cosignatures[8]), Buffer.from([0x01]), redeemScript];
+  const expectedTx = Buffer.concat([
+    unsigned.subarray(0, 4), Buffer.from([0x00, 0x01]), unsigned.subarray(4, -4),
+    Buffer.from([witness.length]), ...witness.flatMap((item) => [Buffer.from([item.length]), item]), unsigned.subarray(-4),
+  ]);
+  const signedTx = await simulate(admin, lendId, 'get_liquidation_tx', [outpoint]);
+  if (!expectedTx.equals(Buffer.from(signedTx))) throw new Error('get_liquidation_tx is not the signed transaction');
+  ok('get_liquidation_tx returns that transaction with both signatures, ready to broadcast');
 
   console.log(`\nAll ${passed} checks passed on the local network.`);
 }

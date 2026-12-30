@@ -13,7 +13,7 @@
 
 ## The pause
 
-A pause stops new deposits, borrows and USDC supply on `writz-lend`. `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `claim_overshoot` and `publish_release_psbt` keep working, and every borrower can still spend the time-lock path with their own key. It changes nothing in `bitcoin-spv`.
+A pause stops new deposits, borrows and USDC supply on `writz-lend`. `repay`, `withdraw_supply`, `liquidate`, `publish_rung_cosignature`, `settle_liquidation`, `claim_overshoot` and `publish_release_psbt` keep working, and every borrower can still spend the time-lock path with their own key. It changes nothing in `bitcoin-spv`.
 
 - **Automatic.** With pause mode on (`WATCHTOWER_PAUSE_MODE=on`), the watchtower calls `guardian_pause` for every new incident: a `critical` finding of W1, W2 (6 blocks or 2 hours), W3, W5, W6 (6 blocks or more), W9, W10 (its critical cap share) or W11 (spent below the time lock). The call is sent for every new incident whatever the pool's state; on a pool already paused it changes nothing. Each pause arrives as a `critical` notice from `guardian` with its transaction hash and the incidents it covers. A `page` finding never pauses.
 - **Manual.** The admin pauses with `set_paused(admin, true)` whenever a procedure below says to pause and the pool is not paused yet, including when pause mode is off.

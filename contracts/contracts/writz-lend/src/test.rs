@@ -16,6 +16,7 @@ use crate::{
     WritzLendContract, WritzLendContractClient,
 };
 
+mod cosignature;
 mod escrow;
 mod ladder;
 mod liquidation;

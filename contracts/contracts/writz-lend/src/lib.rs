@@ -18,8 +18,8 @@ use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
     GuardianSetEvent, LadderStoredEvent, LiquidationOpenedEvent, LiquidationSettledEvent,
     LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
-    OvershootClaimedEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent, SupplyEvent,
-    WithdrawEvent, WrittenOffEvent,
+    OvershootClaimedEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, RungCosignedEvent,
+    SpvContractSetEvent, SupplyEvent, WithdrawEvent, WrittenOffEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
@@ -28,10 +28,11 @@ use soroban_sdk::{
     Vec,
 };
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
-use storage::{get_config, get_escrow, get_ladder, get_position, get_protocol, get_release_psbt, get_supply_balance,
-               has_ladder, set_config, set_escrow, set_ladder, set_position, set_protocol, set_release_psbt, set_supply_balance};
+use storage::{get_config, get_escrow, get_ladder, get_position, get_protocol, get_release_psbt, get_rung_cosignature,
+               get_supply_balance, has_ladder, set_config, set_escrow, set_ladder, set_position, set_protocol,
+               set_release_psbt, set_rung_cosignature, set_supply_balance};
 use types::{Config, Escrow, EscrowStatus, KeeperInfo, Ladder, LadderView, LiquidationQuote, LiquidationReceipt,
-            LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition};
+            LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState, RungCosignature, SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
@@ -816,6 +817,65 @@ impl WritzLendContract {
         })
     }
 
+    /// Stores the protocol's signature for the rung an open liquidation
+    /// selected, which makes that rung a transaction anyone can broadcast
+    /// (`get_liquidation_tx`).
+    ///
+    /// Anyone may submit it, and it works while the pool is paused. The
+    /// submitter signs the call but has no role: the authority is the
+    /// signature itself, checked against `protocol_pubkey` over the rung the
+    /// contract rebuilds from the position and its ladder. A liquidation takes
+    /// one co-signature, for one transaction, and never replaces it.
+    ///
+    /// Refused, checked in this order, with:
+    /// - `PositionNotFound`, or `LadderMissing` for a position with no ladder;
+    /// - `CosignTargetNotOpen` when the position has no open liquidation;
+    /// - `RungNotSelected` when `rung` is not the selected one;
+    /// - `AlreadyCosigned`, whatever `sig` is;
+    /// - `LadderSignatureHighS`, or `CosignatureInvalid` when `sig` is not the
+    ///   protocol key's over that rung with SIGHASH_ALL. Two malformed values
+    ///   abort the call instead, with nothing written (see
+    ///   `spv_types::sig::recovers_to`).
+    ///
+    /// # Parameters
+    /// - `sig` - `r || s || recovery_id`, as in `deposit`'s `ladder`.
+    pub fn publish_rung_cosignature(
+        env: Env,
+        submitter: Address,
+        outpoint: Outpoint,
+        rung: u32,
+        sig: BytesN<65>,
+    ) -> Result<(), WritzLendError> {
+        submitter.require_auth();
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let ladder = get_ladder(&env, &outpoint).ok_or(WritzLendError::LadderMissing)?;
+        let escrow = get_escrow(&env, &outpoint, ttl)
+            .filter(|escrow| pos.status == PositionStatus::Liquidating && escrow.status == EscrowStatus::Open)
+            .ok_or(WritzLendError::CosignTargetNotOpen)?;
+        if rung != escrow.rung {
+            return Err(WritzLendError::RungNotSelected);
+        }
+        if get_rung_cosignature(&env, &outpoint, ttl).is_some() {
+            return Err(WritzLendError::AlreadyCosigned);
+        }
+        let cosignature = RungCosignature { rung, sig };
+        ladder::check_cosignature(&env, &config.protocol_pubkey, &pos, &ladder, &cosignature)?;
+        set_rung_cosignature(&env, &outpoint, &cosignature, ttl);
+
+        RungCosignedEvent {
+            txid: outpoint.txid,
+            vout: outpoint.vout,
+            rung,
+            rung_txid: escrow.rung_txid,
+            sig: cosignature.sig,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
     /// Settles an open liquidation on an SPV proof that its selected rung
     /// confirmed on Bitcoin. Permissionless: anyone may submit the proof, it
     /// needs no signature, and it works while the pool is paused.
@@ -1292,9 +1352,9 @@ impl WritzLendContract {
     /// Pauses or unpauses new deposits/borrows/USDC supply. Admin only.
     ///
     /// A pause never affects existing positions: `repay`, `withdraw_supply`,
-    /// `liquidate`, `settle_liquidation`, `claim_overshoot`, and
-    /// `publish_release_psbt` all ignore `Config::paused` by
-    /// design, so users can always exit. This is an emergency brake on new
+    /// `liquidate`, `publish_rung_cosignature`, `settle_liquidation`,
+    /// `claim_overshoot`, and `publish_release_psbt` all ignore
+    /// `Config::paused` by design, so users can always exit. This is an emergency brake on new
     /// exposure, not a freeze - see `docs/architecture/contract-migration-runbook.md`.
     pub fn set_paused(
         env: Env,
@@ -1339,8 +1399,8 @@ impl WritzLendContract {
     ///
     /// Sets the same `Config::paused` flag as `set_paused`, so the pause has
     /// exactly its semantics: `repay`, `withdraw_supply`, `liquidate`,
-    /// `settle_liquidation`, `claim_overshoot` and `publish_release_psbt`
-    /// keep working and every user can still exit.
+    /// `publish_rung_cosignature`, `settle_liquidation`, `claim_overshoot` and
+    /// `publish_release_psbt` keep working and every user can still exit.
     /// The guardian cannot unpause; only the admin can, with `set_paused`.
     /// A stolen guardian key can therefore cause a pause and nothing more.
     ///
@@ -1486,6 +1546,22 @@ impl WritzLendContract {
     /// settled, or `None` if it was never liquidated.
     pub fn get_escrow(env: Env, outpoint: Outpoint) -> Option<Escrow> {
         get_escrow(&env, &outpoint, storage::entry_ttl(&env))
+    }
+
+    /// The rung a liquidation selected as a complete Bitcoin transaction, with
+    /// both signatures and ready to broadcast, or `None` until the protocol's
+    /// is stored (`publish_rung_cosignature`). Still returned after it settles.
+    pub fn get_liquidation_tx(env: Env, outpoint: Outpoint) -> Option<Bytes> {
+        let config = get_config(&env)?;
+        let ttl = config.entry_ttl_ledgers;
+        let cosignature = get_rung_cosignature(&env, &outpoint, ttl)?;
+        let pos = get_position(&env, &outpoint, ttl)?;
+        ladder::signed_rung_tx(&env, &config.protocol_pubkey, &pos, &get_ladder(&env, &outpoint)?, &cosignature)
+    }
+
+    /// Whether the protocol's signature for the selected rung is stored.
+    pub fn is_rung_cosigned(env: Env, outpoint: Outpoint) -> bool {
+        get_rung_cosignature(&env, &outpoint, storage::entry_ttl(&env)).is_some()
     }
 
     /// The registered keeper's Stellar address and Bitcoin output script.

@@ -353,30 +353,39 @@ fn quote_needs_no_signature_and_works_while_paused() {
     assert_eq!(quote(&s, &outpoint).unwrap().2, 8);
 }
 
-/// Every rung of the vectors' position, selected by a debt and a price that
-/// need it: `rung_txid` is the txid of `test-vectors/ladder/v1.json`.
+/// A debt and a price, in whole dollars, that select each rung of the vectors'
+/// position.
+const SELECTS: [(i128, i128); 10] = [
+    (100_000_000, 60_000), (160_000_000, 60_000), (200_000_000, 60_000), (250_000_000, 60_000),
+    (300_000_000, 60_000), (375_000_000, 60_000), (400_000_000, 60_000), (400_000_000, 51_000),
+    (400_000_000, 48_000), (400_000_000, 45_000),
+];
+
+/// The vectors' position with a liquidation open on `rung`.
+pub(super) fn liquidated_on_rung(rung: u32) -> (Case, Outpoint, LiquidationReceipt) {
+    let (debt, price) = SELECTS[rung as usize];
+    let case = Case::main();
+    let (s, env) = (&case.s, &case.s.env);
+    let oracle = env.register(MockReflectorSettable, ());
+    s.client.set_oracle(&s.admin, &oracle);
+    s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
+    let outpoint = case.deposit().unwrap();
+    s.client.borrow(&s.depositor, &outpoint, &debt);
+    MockReflectorSettableClient::new(env, &oracle).set_usd(&price);
+    spv_mock(s).set_tip(&(case.timelock - 4_320));
+    let receipt = s.client.liquidate(&s.keeper, &outpoint, &MAX_USDC_IN);
+    assert_eq!((receipt.rung, receipt.debt), (rung, debt));
+    (case, outpoint, receipt)
+}
+
+/// Every rung of the vectors' position: `rung_txid` is the txid of
+/// `test-vectors/ladder/v1.json`.
 #[test]
 fn liquidation_receipt_names_the_rung_txid_of_the_ladder() {
-    let rows: [(i128, i128); 10] = [
-        (100_000_000, 60_000), (160_000_000, 60_000), (200_000_000, 60_000), (250_000_000, 60_000),
-        (300_000_000, 60_000), (375_000_000, 60_000), (400_000_000, 60_000), (400_000_000, 51_000),
-        (400_000_000, 48_000), (400_000_000, 45_000),
-    ];
-    for (rung, (debt, price)) in rows.into_iter().enumerate() {
-        let case = Case::main();
-        let (s, env) = (&case.s, &case.s.env);
-        let oracle = env.register(MockReflectorSettable, ());
-        s.client.set_oracle(&s.admin, &oracle);
-        s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
-        let outpoint = case.deposit().unwrap();
-        s.client.borrow(&s.depositor, &outpoint, &debt);
-        MockReflectorSettableClient::new(env, &oracle).set_usd(&price);
-        spv_mock(s).set_tip(&(case.timelock - 4_320));
-
-        let receipt = s.client.liquidate(&s.keeper, &outpoint, &MAX_USDC_IN);
+    for rung in 0..10 {
+        let (case, _, receipt) = liquidated_on_rung(rung);
         let expected = &vector(&format!("tx-main-rung-{rung}"))["expected"];
-        assert_eq!((receipt.rung, receipt.debt), (rung as u32, debt));
-        assert_eq!(receipt.rung_txid, array(env, &expected["txid_internal"]), "rung {rung}");
+        assert_eq!(receipt.rung_txid, array(&case.s.env, &expected["txid_internal"]), "rung {rung}");
         // The first output of the vector's transaction, after its version,
         // input and output count, is what the rung pays the keeper.
         let tx = expected["unsigned_tx"].as_str().unwrap();

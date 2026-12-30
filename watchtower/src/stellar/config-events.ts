@@ -46,10 +46,11 @@ export const CONFIG_EVENTS: Record<WatchedContract, Record<string, EventShape>> 
  * `ladder_stored` follows each `deposit` with its pre-signed transactions.
  * `written_off` is the permissionless write-off of a defaulted position, and
  * `loss_covered` the permissionless cover of a loss with the payer's own USDC.
- * `liquidation_settled` and `overshoot_claimed` are permissionless too.
+ * `rung_cosigned`, `liquidation_settled` and `overshoot_claimed` are
+ * permissionless too.
  * `liquidate` is what instances from before the escrow emit.
  */
-export const LEND_USER_EVENTS: ReadonlySet<string> = new Set(["deposit", "ladder_stored", "borrow", "repay", "repay_full", "liquidate", "liquidation_opened", "liquidation_settled", "overshoot_claimed", "written_off", "loss_covered", "supply", "withdraw"]);
+export const LEND_USER_EVENTS: ReadonlySet<string> = new Set(["deposit", "ladder_stored", "borrow", "repay", "repay_full", "liquidate", "liquidation_opened", "rung_cosigned", "liquidation_settled", "overshoot_claimed", "written_off", "loss_covered", "supply", "withdraw"]);
 
 export interface ConfigEvent {
   contract: WatchedContract;

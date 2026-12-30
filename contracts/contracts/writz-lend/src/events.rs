@@ -83,6 +83,21 @@ pub struct LiquidationOpenedEvent {
     pub tip_height:  u32,
 }
 
+/// Emitted when the protocol's signature for the selected rung is stored
+/// (`publish_rung_cosignature`). From here on `get_liquidation_tx` returns a
+/// transaction anyone can broadcast.
+#[contractevent(topics = ["rung_cosigned"])]
+pub struct RungCosignedEvent {
+    #[topic]
+    pub txid:      BytesN<32>,
+    pub vout:      u32,
+    pub rung:      u32,
+    /// Txid of the rung, internal byte order. Signing does not change it.
+    pub rung_txid: BytesN<32>,
+    /// `r || s || recovery_id`.
+    pub sig:       BytesN<65>,
+}
+
 /// Emitted when a proof of the selected rung settles a liquidation.
 ///
 /// The lenders can use `to_lenders` from here on. `shortfall` is the debt it

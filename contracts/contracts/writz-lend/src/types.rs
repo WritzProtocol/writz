@@ -277,6 +277,15 @@ pub struct Escrow {
     pub status: EscrowStatus,
 }
 
+/// The protocol's signature for the rung a liquidation selected.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RungCosignature {
+    pub rung: u32,
+    /// `r || s || recovery_id`, as the signatures of a [`Ladder`].
+    pub sig: BytesN<65>,
+}
+
 /// The registered keeper (`get_keeper`).
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -333,7 +342,8 @@ pub struct Config {
     pub min_confirmations: u32,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
     /// are refused. `repay`/`withdraw_supply`/`liquidate`/
-    /// `settle_liquidation`/`claim_overshoot`/`write_off`/
+    /// `publish_rung_cosignature`/`settle_liquidation`/`claim_overshoot`/
+    /// `write_off`/
     /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
     /// new exposure, not a freeze on existing positions. Admin-gated via
     /// `set_paused`. See `docs/architecture/contract-migration-runbook.md`,

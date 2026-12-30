@@ -1,0 +1,13 @@
+[package]
+name = "mock-oracle"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "BTC/USD oracle with a price anyone can set. For a local Stellar network only."
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
