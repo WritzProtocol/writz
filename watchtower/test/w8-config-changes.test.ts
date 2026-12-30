@@ -131,7 +131,7 @@ describe("W8 configuration events", () => {
     writtenOff.topics = ["written_off", new Uint8Array(32)];
     const covered = recorded(LEND_ID, "loss_covered", ADMIN, map({ used: nativeToScVal(953n, { type: "i128" }) }));
     const failed = { ...recorded(LEND_ID, "paused_set", ADMIN, map({ paused: xdr.ScVal.scvBool(true) })), inSuccessfulContractCall: false };
-    const liquidation = ["liquidation_opened", "rung_cosigned", "liquidation_settled", "overshoot_claimed", "liquidate"].map((name) => ({ ...recorded(LEND_ID, name, ADMIN, map({})), topics: [name, new Uint8Array(32)] }));
+    const liquidation = ["liquidation_opened", "rung_cosigned", "liquidation_settled", "liquidation_refunded", "overshoot_claimed", "keeper_refund_claimed", "liquidate"].map((name) => ({ ...recorded(LEND_ID, name, ADMIN, map({})), topics: [name, new Uint8Array(32)] }));
     expect(await run(stellarWith(), store, { lend: [deposit, ladder, writtenOff, covered, ...liquidation, failed] })).toEqual([]);
   });
 

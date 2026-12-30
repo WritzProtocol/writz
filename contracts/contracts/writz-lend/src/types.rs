@@ -149,8 +149,8 @@ pub struct ProtocolState {
     /// lifts the index back to one tenth, which ends the recovery.
     pub recovery_index: i128,
     /// Sum of the debt of every open liquidation escrow (stroops). It left
-    /// `total_borrowed` and earns no interest, and until it settles it is
-    /// neither liquidity nor room under `Config::max_total_borrowed`.
+    /// `total_borrowed` and earns no interest, and until it settles or is
+    /// refunded it is neither liquidity nor room under `Config::max_total_borrowed`.
     pub total_pending_liquidation: i128,
 }
 
@@ -218,6 +218,8 @@ pub struct LiquidationReceipt {
     pub shortfall: i128,
     /// Txid of that rung, internal byte order.
     pub rung_txid: BytesN<32>,
+    /// `Escrow::deadline_height`.
+    pub deadline_height: u32,
 }
 
 /// The terms `liquidate` would accept now (`quote_liquidation`), with the
@@ -233,6 +235,7 @@ pub struct LiquidationQuote {
     pub overshoot: i128,
     pub shortfall: i128,
     pub rung_txid: BytesN<32>,
+    pub deadline_height: u32,
 }
 
 /// Where a liquidation escrow stands.
@@ -243,12 +246,15 @@ pub enum EscrowStatus {
     Open,
     /// The rung was proven and the USDC released to the lenders.
     Settled,
-    /// The USDC went back to the keeper. No entry point does this yet.
+    /// The rung was not co-signed by the deadline: the position is `Active`
+    /// again and the USDC is the keeper's, paid or waiting for
+    /// `claim_keeper_refund`.
     Refunded,
 }
 
 /// The liquidation of a position (`get_escrow`), on the terms it was opened
-/// with. Kept after it settles, as the record. USDC amounts are in stroops.
+/// with. Kept after it settles or is refunded, as the record, until another
+/// liquidation of the position replaces it. USDC amounts are in stroops.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Escrow {
@@ -274,6 +280,9 @@ pub struct Escrow {
     /// What the depositor can still collect with `claim_overshoot`. Non-zero
     /// only once settled, when the payment of `overshoot` failed.
     pub overshoot_due: i128,
+    /// `bitcoin-spv` tip height from which `refund_liquidation` accepts it,
+    /// while its rung is not co-signed.
+    pub deadline_height: u32,
     pub status: EscrowStatus,
 }
 
@@ -342,8 +351,8 @@ pub struct Config {
     pub min_confirmations: u32,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
     /// are refused. `repay`/`withdraw_supply`/`liquidate`/
-    /// `publish_rung_cosignature`/`settle_liquidation`/`claim_overshoot`/
-    /// `write_off`/
+    /// `publish_rung_cosignature`/`settle_liquidation`/`refund_liquidation`/
+    /// `claim_overshoot`/`claim_keeper_refund`/`write_off`/
     /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
     /// new exposure, not a freeze on existing positions. Admin-gated via
     /// `set_paused`. See `docs/architecture/contract-migration-runbook.md`,
@@ -364,8 +373,8 @@ pub struct Config {
     /// via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
     /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
-    /// `borrow` and `liquidate` to measure a timelock against it (6 hours by
-    /// default): its header time for both, and for `borrow` also the ledger
+    /// `borrow`, `liquidate` and `refund_liquidation` to rely on it (6 hours
+    /// by default): its header time for all, and for `borrow` also the ledger
     /// time it last changed. Admin-mutable via `set_max_tip_age`.
     pub max_tip_age_secs: u64,
 }

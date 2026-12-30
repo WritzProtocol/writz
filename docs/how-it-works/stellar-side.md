@@ -52,7 +52,7 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 // max_usdc_in, returns nothing and has no quote_liquidation.
 // Returns the smallest pre-signed rung that covers the debt and the bonus at the oracle price, or the top one,
 // and is refused when it would cost the keeper more than max_usdc_in. quote_liquidation returns the same terms.
-// The keeper's USDC waits in escrow, neither lent nor withdrawn, until the rung is proven.
+// The keeper's USDC waits in escrow, neither lent nor withdrawn, until the rung is proven or the liquidation refunded.
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
 pub fn quote_liquidation(outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError>
 
@@ -69,6 +69,12 @@ pub fn settle_liquidation(outpoint: Outpoint, /* SPV proof args */) -> Result<()
 pub fn claim_overshoot(outpoint: Outpoint) -> Result<i128, WritzLendError>
 pub fn get_escrow(outpoint: Outpoint) -> Option<Escrow>
 
+// Refund: anyone, from 144 blocks above the tip the liquidation opened at, while its rung is not co-signed.
+// The keeper gets its USDC back and the loan is open again, with the debt it had.
+// If the keeper's account cannot receive USDC, the amount waits for claim_keeper_refund, which anyone may call.
+pub fn refund_liquidation(outpoint: Outpoint) -> Result<(), WritzLendError>
+pub fn claim_keeper_refund(keeper: Address) -> Result<i128, WritzLendError>
+
 // Relayer only: store the co-signed Path A release PSBT for a repaid position; anyone can read it back.
 pub fn publish_release_psbt(relayer: Address, outpoint: Outpoint, psbt: Bytes) -> Result<(), WritzLendError>
 pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
@@ -81,10 +87,10 @@ pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
 - A liquidation pays no USDC bonus: the keeper's gain is the Bitcoin its rung pays, and the lenders receive the keeper's USDC only once that rung is proven on Bitcoin. The testnet instance deployed on 2026-12-30 predates the escrow: the keeper pays the debt at once, receives a USDC bonus from the reserve, and no BTC moves (GHSA-5rxp-7f9g-r66x)
 - Only the protocol's signature for the rung a liquidation selected is stored: no other rung can be co-signed through the contract, and a stored co-signature is never replaced (`RungNotSelected`, `AlreadyCosigned`)
 - `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
-- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate`, `publish_rung_cosignature`, `settle_liquidation`, `claim_overshoot` or `publish_release_psbt`
+- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate`, `publish_rung_cosignature`, `settle_liquidation`, `refund_liquidation`, `claim_overshoot`, `claim_keeper_refund` or `publish_release_psbt`
 - The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance has no guardian set
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidation_opened`, `rung_cosigned`, `liquidation_settled`, `overshoot_claimed`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-12-30 predates `ladder_stored` and emits `liquidate` instead of the four liquidation events.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidation_opened`, `rung_cosigned`, `liquidation_settled`, `liquidation_refunded`, `overshoot_claimed`, `keeper_refund_claimed`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-12-30 predates `ladder_stored` and emits `liquidate` instead of the liquidation events.
 
 **Deployed:** `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`
 
@@ -125,7 +131,7 @@ else:
 
 Supply APR = borrow APR x utilization x (1 - 15%), as in `contracts/contracts/writz-lend/src/rates.rs`.
 
-Interest accrues per ledger through a global borrow index. Every call that changes the pool (supply, withdraw, borrow, repay, liquidate, settle) first brings the index up to date, so each interval is priced at the utilization that held during it.
+Interest accrues per ledger through a global borrow index. Every call that changes the pool (supply, withdraw, borrow, repay, liquidate, settle, refund) first brings the index up to date, so each interval is priced at the utilization that held during it.
 
 ---
 
@@ -160,6 +166,7 @@ The transaction that creates an entry pays rent for its whole window, at the rat
 | Rung co-signature (by outpoint) | writz-lend | the same, counted from the liquidation | 180 days | 40 to 180 days |
 | Liquidation escrow (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Per-lender supply balances | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
+| USDC refunds owed to a keeper (by address) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Published release PSBT (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Header and height index (two per block) | bitcoin-spv | `header_ttl_ledgers` | 90 days | 7 days |
 | Consumed outpoint | bitcoin-spv | `consumed_ttl_ledgers` | 90 days | 7 days |
@@ -206,7 +213,9 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `liquidation_opened` | writz-lend | Liquidation opened, at the loan's maturity or below 120% (`trigger`), with the keeper's USDC in escrow |
 | `rung_cosigned` | writz-lend | The protocol's signature for the selected rung stored, so anyone can broadcast it |
 | `liquidation_settled` | writz-lend | The selected rung proven on Bitcoin, the escrow released to the lenders |
+| `liquidation_refunded` | writz-lend | The rung not co-signed by the deadline: the keeper's USDC returned, the loan open again |
 | `overshoot_claimed` | writz-lend | The borrower paid what settlement could not deliver |
+| `keeper_refund_claimed` | writz-lend | A keeper paid the refunds that could not be delivered |
 | `written_off` | writz-lend | A defaulted position's debt written off; the reserve absorbs the loss first, then the lenders |
 | `loss_covered` | writz-lend | Someone brought USDC into an impaired pool to repair a loss (`cover_loss`) |
 | `supply` | writz-lend | Lender supplied USDC to the pool |

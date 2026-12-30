@@ -21,6 +21,7 @@ mod escrow;
 mod ladder;
 mod lifetime;
 mod liquidation;
+mod refund;
 
 // ── Mock SPV contract ─────────────────────────────────────────────────────────
 // Returns the SHA256d of the raw_tx as the txid (mirroring the real contract),
@@ -429,11 +430,13 @@ const TEST_TIMELOCK: u32 = 2_905_328;
 /// deposit has its 6 confirmations and `TEST_TIMELOCK` is 5,323 blocks ahead.
 const MOCK_TIP_HEIGHT: u32 = MOCK_BLOCK_HEIGHT + 5;
 
-/// A fake 33-byte compressed key standing in for the protocol co-signing key.
+/// The protocol's co-signing key in this suite.
+fn protocol_signing_key() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_slice(&[0x11u8; 32]).unwrap()
+}
+
 fn fake_protocol_pubkey(env: &Env) -> BytesN<33> {
-    let mut buf = [0x11u8; 33];
-    buf[0] = 0x03;
-    BytesN::from_array(env, &buf)
+    pubkey_of(env, &protocol_signing_key())
 }
 
 /// The keeper's P2WPKH output script.
@@ -862,6 +865,17 @@ fn position_events_carry_the_vout() {
     assert_eq!(topics_and_vout(&s, &last_pool_event(&s)), (topics, 1));
     assert_eq!(try_settle(&s, &liquidated), Ok(()));
     expect("liquidation_settled", &liquidated);
+
+    let refunded = deposit(0xa4);
+    s.client.borrow(&s.depositor, &refunded, &100_000_000_i128);
+    spv.set_tip(&TEST_MATURITY);
+    s.client.liquidate(&s.keeper, &refunded, &MAX_USDC_IN);
+    spv.set_tip(&(TEST_MATURITY + 144));
+    s.client.refund_liquidation(&refunded);
+    let topics: Vec<soroban_sdk::Val> =
+        (Symbol::new(&s.env, "liquidation_refunded"), refunded.txid.clone(), s.keeper.clone()).into_val(&s.env);
+    assert_eq!(topics_and_vout(&s, &last_pool_event(&s)), (topics, 1));
+    spv.set_tip(&MOCK_TIP_HEIGHT);
 
     let written_off = deposit(0xa3);
     s.client.borrow(&s.depositor, &written_off, &100_000_000_i128);
@@ -3136,6 +3150,47 @@ fn try_settle_with(s: &Setup, outpoint: &Outpoint, txid: &BytesN<32>) -> Result<
     }
 }
 
+fn try_refund(s: &Setup, outpoint: &Outpoint) -> Result<(), WritzLendError> {
+    match s.client.try_refund_liquidation(outpoint) {
+        Ok(Ok(())) => Ok(()),
+        Err(Ok(err)) => Err(err),
+        other => panic!("unexpected refund_liquidation result: {other:?}"),
+    }
+}
+
+/// Publishes the protocol's signature for the rung the open liquidation
+/// selected.
+fn cosign_selected_rung(s: &Setup, outpoint: &Outpoint) {
+    assert_eq!(try_cosign_selected_rung(s, outpoint), Ok(()));
+}
+
+fn try_cosign_selected_rung(s: &Setup, outpoint: &Outpoint) -> Result<(), WritzLendError> {
+    let (pos, ladder) = s.env.as_contract(&s.client.address, || {
+        let pos = crate::storage::get_position(&s.env, outpoint, MAINNET_ENTRY_TTL).unwrap();
+        (pos, crate::storage::get_ladder(&s.env, outpoint).unwrap())
+    });
+    let digests = spv_types::ladder::rung_sighashes(
+        &s.env,
+        &spv_types::ladder::LadderInput {
+            outpoint_txid: &pos.btc_txid,
+            vout: pos.collateral_vout,
+            collateral_sats: pos.btc_satoshis,
+            witness_script: &spv_types::script::redeem_script(
+                &s.env, &fake_protocol_pubkey(&s.env), &pos.user_pubkey, pos.timelock_height,
+            ),
+            keeper_spk: &ladder.keeper_spk,
+            payout_spk: &ladder.payout_spk,
+        },
+    ).unwrap();
+    let rung = s.client.get_escrow(outpoint).unwrap().rung;
+    let sig = sign_rung(&s.env, &protocol_signing_key(), &digests[rung as usize]);
+    match s.client.try_publish_rung_cosignature(&s.relayer, outpoint, &rung, &sig) {
+        Ok(Ok(())) => Ok(()),
+        Err(Ok(err)) => Err(err),
+        other => panic!("unexpected publish_rung_cosignature result: {other:?}"),
+    }
+}
+
 /// A position borrowed near the limit and left to accrue until it is below
 /// the 120% liquidation threshold (same numbers as
 /// `liquidation_of_undercollateralized_position`).
@@ -3476,6 +3531,7 @@ fn assert_liquidated_by(s: &Setup, outpoint: &Outpoint, trigger: LiquidationTrig
         keeper_sats: quote.keeper_sats,
         rung_txid: quote.rung_txid,
         tip_height,
+        deadline_height: tip_height + 144,
     };
     assert_eq!(last_pool_event(s), expected.to_xdr(&s.env, &s.client.address));
     let pos = stored_position(s, outpoint);
@@ -4077,8 +4133,8 @@ fn one_test_can_hold_several_positions() {
 // ── Lender yield invariants, property test (#258) ─────────────────────────────
 //
 // Random sequences of supply, partial and full withdraw, borrow, partial and
-// full repay, liquidation at any price, settlement, overshoot claim, ledger
-// advances and Bitcoin tip advances, over 1 to 5 lenders and 1 to 3 positions.
+// full repay, liquidation at any price, co-signature, settlement, refund,
+// overshoot and keeper refund claims, ledger advances and Bitcoin tip advances, over 1 to 5 lenders and 1 to 3 positions.
 // After a tip advance every position it put in default is written off at once,
 // as a prompt keeper would. After every call, six
 // invariants must hold; a call the contract rejects must leave them holding
@@ -4182,6 +4238,11 @@ struct Pool<'a> {
 struct Settled {
     overshoot_paid: u64,
     overshoot_claimed: u64,
+    refund_paid: u64,
+    refund_unpaid: u64,
+    refund_claimed: u64,
+    /// Refunds past the deadline refused because the rung was co-signed.
+    refund_barred: u64,
     shortfall: u64,
     /// Shortfalls the reserve did not cover.
     lender_losses: u64,
@@ -4222,7 +4283,8 @@ impl Pool<'_> {
             broken.push(std::format!("1: claims {claims} > assets {assets}"));
         }
 
-        // 2. Solvency, with what is held for open escrows and unpaid depositors.
+        // 2. Solvency, with what is held for open escrows, unpaid depositors
+        // and an unpaid keeper.
         let held = TokenClient::new(&self.s.env, &self.s.usdc).balance(&self.s.client.address);
         let escrows: std::vec::Vec<_> = self.positions.iter().filter_map(|t| self.s.client.get_escrow(t)).collect();
         let open = |field: fn(&crate::types::Escrow) -> i128| -> i128 {
@@ -4232,7 +4294,8 @@ impl Pool<'_> {
         if pending != open(|e| e.debt) {
             broken.push(std::format!("2: pending {pending} is not the debt of the open escrows"));
         }
-        let due: i128 = escrows.iter().map(|e| e.overshoot_due).sum();
+        let keeper_due = self.s.client.get_keeper_refund_due(&self.s.keeper);
+        let due: i128 = escrows.iter().map(|e| e.overshoot_due).sum::<i128>() + keeper_due;
         let owed = assets + p.reserve + open(|e| e.keeper_pays) + due
             - p.total_borrowed - pending - p.stored.unabsorbed_loss;
         if owed > held {
@@ -4284,6 +4347,25 @@ impl Pool<'_> {
     }
 }
 
+/// Writes off every position in default.
+fn write_off_defaults(pool: &mut Pool) {
+    let s = pool.s;
+    for outpoint in pool.positions.clone() {
+        let before = s.client.get_supply_index();
+        if s.client.try_write_off(&outpoint).is_ok() {
+            let event = last_pool_event(s);
+            assert_eq!(event_i128(&event, "supply_index_before"), before);
+            let from = pool.lost.map_or(before, |(from, _)| from);
+            pool.lost = Some((from, event_i128(&event, "supply_index_after")));
+            pool.from_reserve += event_i128(&event, "from_reserve");
+            pool.write_offs += 1;
+            if event_i128(&event, "from_lenders") > 0 {
+                pool.lender_losses += 1;
+            }
+        }
+    }
+}
+
 /// Runs one generated operation. Returns whether the contract accepted it.
 fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
     let s = pool.s;
@@ -4292,23 +4374,10 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
         // written off in the same ledger.
         pool.tip += rng.range(0, 3_000) as u32;
         spv_mock(s).set_tip(&pool.tip);
-        for outpoint in pool.positions.clone() {
-            let before = s.client.get_supply_index();
-            if s.client.try_write_off(&outpoint).is_ok() {
-                let event = last_pool_event(s);
-                assert_eq!(event_i128(&event, "supply_index_before"), before);
-                let from = pool.lost.map_or(before, |(from, _)| from);
-                pool.lost = Some((from, event_i128(&event, "supply_index_after")));
-                pool.from_reserve += event_i128(&event, "from_reserve");
-                pool.write_offs += 1;
-                if event_i128(&event, "from_lenders") > 0 {
-                    pool.lender_losses += 1;
-                }
-            }
-        }
+        write_off_defaults(pool);
         return true;
     }
-    match rng.range(0, 10) {
+    match rng.range(0, 12) {
         8 => {
             // Liquidated at a price of the moment, which borrowing does not see.
             let outpoint = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
@@ -4318,6 +4387,9 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
             let ok = match s.client.try_liquidate(&s.keeper, &outpoint, &(10_000 * STROOPS_PER_USDC as i128)) {
                 Ok(Ok(receipt)) => {
                     assert_eq!(pool_cash(s) - cash, receipt.keeper_pays);
+                    if rng.range(0, 3) == 0 {
+                        cosign_selected_rung(s, &outpoint);
+                    }
                     true
                 }
                 _ => false,
@@ -4362,6 +4434,41 @@ fn run_op(pool: &mut Pool, p: &Projection, rng: &mut Lcg) -> bool {
             assert_eq!(claimed, due > 0);
             assert_eq!((cash - pool_cash(s), usdc_balance(s, &s.depositor) - paid), (due, due));
             pool.settled.overshoot_claimed += claimed as u64;
+            claimed
+        }
+        11 => {
+            let outpoint = pool.positions[rng.range(0, pool.positions.len() as u64 - 1) as usize].clone();
+            let Some(escrow) = s.client.get_escrow(&outpoint) else { return false };
+            let cosigned = s.env.as_contract(&s.client.address, || crate::storage::has_rung_cosignature(&s.env, &outpoint));
+            let blocked = rng.range(0, 1) == 0;
+            let usdc = StellarAssetClient::new(&s.env, &s.usdc);
+            let balances = || (pool_cash(s), usdc_balance(s, &s.keeper), s.client.get_keeper_refund_due(&s.keeper));
+            let (cash, paid, due) = balances();
+            usdc.set_authorized(&s.keeper, &!blocked);
+            let refunded = try_refund(s, &outpoint).is_ok();
+            usdc.set_authorized(&s.keeper, &true);
+            let past = escrow.status == crate::types::EscrowStatus::Open && pool.tip >= escrow.deadline_height;
+            assert_eq!(refunded, past && !cosigned);
+            pool.settled.refund_barred += (past && cosigned) as u64;
+            if !refunded {
+                return false;
+            }
+            let (sent, owed) = if blocked { (0, escrow.keeper_pays) } else { (escrow.keeper_pays, 0) };
+            assert_eq!(balances(), (cash - sent, paid + sent, due + owed));
+            pool.settled.refund_paid += !blocked as u64;
+            pool.settled.refund_unpaid += blocked as u64;
+            assert_eq!(s.client.get_position(&outpoint).unwrap().usdc_debt, escrow.debt);
+            write_off_defaults(pool);
+            true
+        }
+        12 => {
+            let (cash, paid) = (pool_cash(s), usdc_balance(s, &s.keeper));
+            let due = s.client.get_keeper_refund_due(&s.keeper);
+            let claimed = s.client.try_claim_keeper_refund(&s.keeper).is_ok();
+            assert_eq!(claimed, due > 0);
+            assert_eq!((cash - pool_cash(s), usdc_balance(s, &s.keeper) - paid), (due, due));
+            assert_eq!(s.client.get_keeper_refund_due(&s.keeper), 0);
+            pool.settled.refund_claimed += claimed as u64;
             claimed
         }
         0 => {
@@ -4483,13 +4590,20 @@ fn lender_yield_invariants_hold_over_random_sequences() {
         lender_losses += pool.lender_losses;
         settled.overshoot_paid += pool.settled.overshoot_paid;
         settled.overshoot_claimed += pool.settled.overshoot_claimed;
+        settled.refund_paid += pool.settled.refund_paid;
+        settled.refund_unpaid += pool.settled.refund_unpaid;
+        settled.refund_claimed += pool.settled.refund_claimed;
+        settled.refund_barred += pool.settled.refund_barred;
         settled.shortfall += pool.settled.shortfall;
         settled.lender_losses += pool.settled.lender_losses;
     }
     // The run must reach write-offs, and some must go past the reserve.
     assert!(write_offs > 0 && lender_losses > 0, "write-offs {write_offs}, past the reserve {lender_losses}");
-    // And every way a liquidation can settle.
-    let counts = [settled.overshoot_paid, settled.overshoot_claimed, settled.shortfall, settled.lender_losses];
+    // And every way a liquidation can end.
+    let counts = [
+        settled.overshoot_paid, settled.overshoot_claimed, settled.shortfall, settled.lender_losses,
+        settled.refund_paid, settled.refund_unpaid, settled.refund_claimed, settled.refund_barred,
+    ];
     assert!(counts.iter().all(|&n| n > 0), "{settled:?}");
 }
 

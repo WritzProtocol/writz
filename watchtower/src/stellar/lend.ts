@@ -95,7 +95,6 @@ export async function readSelectedRung(stellar: StellarReader, lendId: string, t
   return displayHash(struct(raw, "escrow").rung_txid, "escrow rung_txid");
 }
 
-/** `Refunded` has no entry point in writz-lend yet. */
 export type EscrowStatus = "Open" | "Settled" | "Refunded";
 
 const ESCROW_STATUSES: readonly EscrowStatus[] = ["Open", "Settled", "Refunded"];

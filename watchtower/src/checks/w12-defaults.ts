@@ -83,7 +83,8 @@ interface Due {
  * `unpaidBlocks` of their write-off height, and those never read, are read
  * again: at most `readsPerRun` per run, closest to their write-off height
  * first. A position being liquidated cannot be written off: it raises
- * nothing, and is read until it settles, after every other one. A position read as closed,
+ * nothing, and is read until it settles or is refunded, which makes it an
+ * unpaid loan again, after every other one. A position read as closed,
  * liquidated or written off is never read again. A run that could not read
  * every position it needed is inconclusive.
  */

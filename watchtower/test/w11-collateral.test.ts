@@ -159,6 +159,18 @@ describe("W11 collateral spent while its loan is open", () => {
     expect(settled.store.watchedCollateral(10)).toEqual([]);
   });
 
+  test("a refunded liquidation is watched as an open loan: a spend by the transaction it had selected is critical", async () => {
+    const quiet = await run(liquidating(RUNG), [source("a", unspent), source("b", unspent), source("c", unspent)]);
+    expect(quiet.findings).toEqual([]);
+    const sources = () => [source("a", spentBy(RUNG)), source("b", spentBy(RUNG)), source("c", spentCore)];
+    const { findings, store } = await run(liquidating(RUNG, "Active"), sources(), quiet.store);
+    expect(findings).toMatchObject([{ key: `collateral:${TXID}`, severity: "critical", values: { spendHeight: TIMELOCK - 1 } }]);
+    expect(findings[0]!.summary).toContain(`by ${RUNG}`);
+    expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+    const refundedMeanwhile = await run(liquidating(RUNG, "Liquidating", "Active"), sources());
+    expect(refundedMeanwhile.findings).toMatchObject([{ severity: "critical" }]);
+  });
+
   test("a written-off position whose collateral is spent before the time lock is critical, and is still watched", async () => {
     const { findings, store } = await run(stellarWith("Defaulted"), [source("a", spentAt(TIMELOCK - 1)), source("b", spentAt(TIMELOCK - 1)), source("c", spentCore)]);
     expect(findings).toHaveLength(1);

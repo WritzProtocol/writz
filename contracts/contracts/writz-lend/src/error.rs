@@ -87,9 +87,10 @@ pub enum WritzLendError {
     /// time is left before the timelock to borrow.
     TimelockTooSoon = 30,
     /// The current Bitcoin height is not known well enough to measure a
-    /// timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and
-    /// `liquidate`, its tip header is older than `max_tip_age_secs`, or, for
-    /// `write_off`, a chain switch is still rewriting its height index.
+    /// timelock against: `bitcoin-spv` has no tip yet, or, for `borrow`,
+    /// `liquidate` and `refund_liquidation`, its tip header is older than
+    /// `max_tip_age_secs`, or, for `write_off`, a chain switch is still
+    /// rewriting its height index.
     StaleBitcoinTip = 31,
     /// Fewer than `LIQUIDATION_CUTOFF_BLOCKS` (288) blocks remain between the
     /// `bitcoin-spv` tip and the position's timelock height, so the
@@ -113,18 +114,25 @@ pub enum WritzLendError {
     NothingToLiquidate = 38,
     /// The position was never liquidated, so it has no escrow.
     EscrowNotFound = 39,
-    /// The position's escrow is already settled.
+    /// The position's escrow is already settled or refunded.
     EscrowNotOpen = 40,
     /// The transaction proven to `settle_liquidation` is not the rung the
     /// liquidation selected.
     SettlementTxMismatch = 41,
     /// `liquidate` would cost the keeper more USDC than its `max_usdc_in`.
     SlippageExceeded = 42,
+    /// `refund_liquidation` was called while the `bitcoin-spv` tip is still
+    /// below the escrow's `deadline_height`.
+    SettlementDeadlineNotReached = 43,
+    /// `refund_liquidation` was refused because the selected rung is
+    /// co-signed: it can confirm on Bitcoin, so only a settlement closes the
+    /// escrow.
+    RungCosigned = 44,
     /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
     /// scriptPubKey.
     InvalidKeeperScript = 45,
     /// `claim_overshoot` was called for an escrow that owes the depositor
-    /// nothing.
+    /// nothing, or `claim_keeper_refund` for a keeper that is owed nothing.
     NothingToClaim = 46,
     /// `deposit` was called with no ladder signatures, or `borrow`,
     /// `liquidate` or `quote_liquidation` for a position with no stored
@@ -149,7 +157,7 @@ pub enum WritzLendError {
     /// the output to use as collateral is ambiguous.
     VaultOutputAmbiguous = 66,
     /// `publish_rung_cosignature` was called for a position with no open
-    /// liquidation: never liquidated, or already settled.
+    /// liquidation: never liquidated, already settled or refunded.
     CosignTargetNotOpen = 67,
     /// The rung given to `publish_rung_cosignature` is not the one the
     /// liquidation selected.

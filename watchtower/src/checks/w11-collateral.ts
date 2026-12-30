@@ -35,7 +35,8 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * - `Liquidating`: the transaction its liquidation selected is the one spend
  *   expected, and raises nothing. Any other spend is `critical`, whatever its
  *   height: the keeper's USDC is in escrow for that transaction. A spend no
- *   agreeing source names is not judged. Watched until read `Liquidated`.
+ *   agreeing source names is not judged. Watched until read `Liquidated`, or
+ *   as an open loan once refunded back to `Active`.
  * - Spent, and still `Active` when read again after the spend was seen: the
  *   spend height (the spending block's, when a source agreeing on the spend
  *   names it, otherwise the sources' current tip, as for a spend still in the

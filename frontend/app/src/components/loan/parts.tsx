@@ -1095,7 +1095,7 @@ export function ClosedNotice({ status, position }: { status: PositionStatus; pos
       return (
         <Notice tone="danger" label="Liquidation in progress">
           <p>
-            <b>This loan is being liquidated.</b> It can no longer be repaid or borrowed against. The liquidation is not final yet.
+            <b>This loan is being liquidated.</b> It cannot be repaid or borrowed against meanwhile. The liquidation is not final yet.
           </p>
           <div className={ui.cx(ui.actions, "mt-1.5")}>
             <ExternalLink href={LIQUIDATION_DOCS_URL} className={ui.cx(ui.btn("text"), ui.noteTextAlign)}>

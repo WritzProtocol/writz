@@ -2105,10 +2105,10 @@ impl Liquidating<'_> {
     /// Mines a block with `payment` on the best tip, `on_top` more blocks
     /// after it, and records its depth.
     fn mine(&self, env: &Env, payment: &[u8], on_top: usize) -> Proof {
-        let tip = self.d.light.client.get_best_tip().unwrap();
+        let tip = self.d.light.client.get_tip_status().unwrap();
         let mut roots = std::vec![payment_root(env, payment)];
         roots.extend(roots_tagged(0x40, on_top));
-        let headers = mine_chain(env, &tip.hash.to_array(), &roots, T0 + 100);
+        let headers = mine_chain(env, &tip.hash.to_array(), &roots, tip.header_time + 1);
         for c in headers.chunks(16) {
             self.d.light.client.submit_headers(&to_sdk_headers(env, c));
         }
@@ -2313,6 +2313,53 @@ fn settle_twice_is_refused() {
     const ESCROW_NOT_OPEN: u32 = 40;
     assert_eq!(l.refusal(&proof), ESCROW_NOT_OPEN);
     assert_eq!(l.balance(&l.d.depositor), LIQUIDATED_DEBT + LIQUIDATED_OVERSHOOT);
+}
+
+/// The deadline is measured in the blocks of a real light client. After the
+/// refund, a proof of the rung no longer settles.
+#[test]
+fn refund_opens_at_the_deadline_on_the_best_chain() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    const NOT_REACHED: u32 = 43;
+    const ESCROW_NOT_OPEN: u32 = 40;
+    let refund = || match l.pool.try_refund_liquidation(&l.outpoint) {
+        Ok(Ok(())) => Ok(()),
+        Err(Ok(err)) => Err(err as u32),
+        other => panic!("unexpected refund_liquidation result: {:?}", other.is_ok()),
+    };
+    let escrow = l.pool.get_escrow(&l.outpoint).unwrap();
+    assert_eq!(escrow.deadline_height, l.d.light.client.get_best_tip().unwrap().height + 144);
+    let keeper = l.balance(&escrow.keeper);
+
+    l.mine(&env, &payment_tx(0x31), 142);
+    assert_eq!(refund(), Err(NOT_REACHED));
+    let proof = l.mine(&env, &l.rung_tx, 0);
+    env.set_auths(&[]);
+    assert_eq!(refund(), Ok(()));
+    assert_eq!(l.status(), "Active Refunded");
+    assert_eq!(l.balance(&escrow.keeper) - keeper, LIQUIDATED_DEBT + LIQUIDATED_OVERSHOOT);
+    assert_eq!(l.refusal(&proof), ESCROW_NOT_OPEN);
+}
+
+/// While the light client rewrites its height index its tip is already that
+/// of the heavier chain, which is what the deadline is measured on.
+#[test]
+fn refund_measures_the_heavier_chain_during_a_switch() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let light = &l.d.light.client;
+    let fork = light.get_best_tip().unwrap();
+    l.mine(&env, &payment_tx(0x31), 142);
+    assert!(l.pool.try_refund_liquidation(&l.outpoint).is_err());
+    let heavier = mine_chain(&env, &fork.hash.to_array(), &roots_tagged(0xb0, 144), T0 + 300);
+    for c in heavier.chunks(16) {
+        light.submit_headers(&to_sdk_headers(&env, c));
+    }
+    assert!(light.get_pending_reorg().is_some());
+    assert_eq!(light.get_best_tip().unwrap().height, fork.height + 144);
+    l.pool.refund_liquidation(&l.outpoint);
+    assert_eq!(l.status(), "Active Refunded");
 }
 
 /// Prints the resources of a settlement proven on a real light client

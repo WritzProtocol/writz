@@ -81,6 +81,8 @@ pub struct LiquidationOpenedEvent {
     /// Txid of the rung, internal byte order.
     pub rung_txid:   BytesN<32>,
     pub tip_height:  u32,
+    /// Tip height from which the escrow can be refunded (`refund_liquidation`).
+    pub deadline_height: u32,
 }
 
 /// Emitted when the protocol's signature for the selected rung is stored
@@ -117,6 +119,33 @@ pub struct LiquidationSettledEvent {
     /// `false` when the depositor could not receive `overshoot`, which then
     /// waits for `claim_overshoot`. `true` when there was none.
     pub overshoot_paid: bool,
+}
+
+/// Emitted when an open liquidation is undone because its rung was not
+/// co-signed in time (`refund_liquidation`). The position is `Active` again
+/// with the debt the liquidation opened with.
+#[contractevent(topics = ["liquidation_refunded"])]
+pub struct LiquidationRefundedEvent {
+    #[topic]
+    pub txid:        BytesN<32>,
+    #[topic]
+    pub keeper:      Address,
+    pub vout:        u32,
+    /// `Escrow::keeper_pays`, whole.
+    pub amount:      i128,
+    /// The `bitcoin-spv` tip height the deadline was measured against.
+    pub tip_height:  u32,
+    /// `false` when the keeper could not receive `amount`, which then waits
+    /// for `claim_keeper_refund`.
+    pub refund_paid: bool,
+}
+
+/// Emitted when `claim_keeper_refund` pays a keeper what refunds could not.
+#[contractevent(topics = ["keeper_refund_claimed"])]
+pub struct KeeperRefundClaimedEvent {
+    #[topic]
+    pub keeper: Address,
+    pub amount: i128,
 }
 
 /// Emitted when `claim_overshoot` pays the depositor what settlement could not.

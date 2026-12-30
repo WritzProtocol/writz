@@ -205,14 +205,14 @@ fn select_rung_properties_hold_over_a_random_sweep() {
 
 // ── The contract ─────────────────────────────────────────────────────────────
 
-type Terms = (LiquidationTrigger, i128, u32, u64, i128, i128, i128, BytesN<32>);
+type Terms = (LiquidationTrigger, i128, u32, u64, i128, i128, i128, BytesN<32>, u32);
 
 fn receipt_terms(r: LiquidationReceipt) -> Terms {
-    (r.trigger, r.debt, r.rung, r.keeper_sats, r.keeper_pays, r.overshoot, r.shortfall, r.rung_txid)
+    (r.trigger, r.debt, r.rung, r.keeper_sats, r.keeper_pays, r.overshoot, r.shortfall, r.rung_txid, r.deadline_height)
 }
 
 fn quote_terms(q: LiquidationQuote) -> Terms {
-    (q.trigger, q.debt, q.rung, q.keeper_sats, q.keeper_pays, q.overshoot, q.shortfall, q.rung_txid)
+    (q.trigger, q.debt, q.rung, q.keeper_sats, q.keeper_pays, q.overshoot, q.shortfall, q.rung_txid, q.deadline_height)
 }
 
 fn quote(s: &Setup, outpoint: &Outpoint) -> Result<Terms, WritzLendError> {

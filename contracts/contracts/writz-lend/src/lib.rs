@@ -16,7 +16,8 @@ mod test;
 use error::WritzLendError;
 use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
-    GuardianSetEvent, LadderStoredEvent, LiquidationOpenedEvent, LiquidationSettledEvent,
+    GuardianSetEvent, KeeperRefundClaimedEvent, LadderStoredEvent, LiquidationOpenedEvent,
+    LiquidationRefundedEvent, LiquidationSettledEvent,
     LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
     OvershootClaimedEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, RungCosignedEvent,
     SpvContractSetEvent, SupplyEvent, WithdrawEvent, WrittenOffEvent,
@@ -60,9 +61,14 @@ pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
 /// liquidation is accepted: `liquidate` requires
 /// `H >= tip + LIQUIDATION_CUTOFF_BLOCKS`.
 pub const LIQUIDATION_CUTOFF_BLOCKS: u32 = 288;
-/// Default oldest age, in seconds, of the `bitcoin-spv` tip that `borrow`
-/// and `liquidate` will measure a timelock against: of its header time for
-/// both, and for `borrow` also of the ledger time the tip last changed.
+/// Blocks (about 1 day) after a liquidation opens from which
+/// `refund_liquidation` accepts it, if its rung is still not co-signed.
+/// Below `LIQUIDATION_CUTOFF_BLOCKS`, so the deadline is always at least 144
+/// blocks before the timelock height.
+pub const SETTLEMENT_WINDOW_BLOCKS: u32 = 144;
+/// Default oldest age, in seconds, of the `bitcoin-spv` tip that `borrow`,
+/// `liquidate` and `refund_liquidation` will rely on: of its header time for
+/// all, and for `borrow` also of the ledger time the tip last changed.
 pub const DEFAULT_MAX_TIP_AGE_SECS: u64 = 6 * 60 * 60;
 /// Bounds of `set_max_tip_age`: 1 to 48 hours.
 pub const MIN_MAX_TIP_AGE_SECS: u64 = 60 * 60;
@@ -681,7 +687,7 @@ impl WritzLendContract {
 
     /// Opens the liquidation of an unpaid position that is due or
     /// undercollateralized, and holds the keeper's USDC in escrow until
-    /// `settle_liquidation`.
+    /// `settle_liquidation` or `refund_liquidation`.
     ///
     /// Two triggers make an `Active` position with debt liquidatable, and the
     /// `liquidation_opened` event records which one applied:
@@ -725,6 +731,9 @@ impl WritzLendContract {
     ///   and stops earning interest.
     /// - The position is `Liquidating`: `borrow`, `repay` and `write_off`
     ///   refuse it.
+    /// - From `deadline_height`, `SETTLEMENT_WINDOW_BLOCKS` (144) above the
+    ///   tip, anyone can undo it with `refund_liquidation` if the rung is not
+    ///   co-signed. A liquidation of a refunded position replaces its escrow.
     ///
     /// A liquidation is accepted only while the position's timelock height H
     /// is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv`
@@ -786,6 +795,7 @@ impl WritzLendContract {
                 opened_tip: tip_height,
                 status: EscrowStatus::Open,
                 overshoot_due: 0,
+                deadline_height: terms.deadline_height,
             },
             ttl,
         );
@@ -802,6 +812,7 @@ impl WritzLendContract {
             keeper_sats: terms.keeper_sats,
             rung_txid: terms.rung_txid.clone(),
             tip_height,
+            deadline_height: terms.deadline_height,
         }
         .publish(&env);
 
@@ -814,6 +825,7 @@ impl WritzLendContract {
             overshoot: terms.overshoot,
             shortfall: terms.shortfall,
             rung_txid: terms.rung_txid,
+            deadline_height: terms.deadline_height,
         })
     }
 
@@ -903,7 +915,7 @@ impl WritzLendContract {
     ///
     /// Refused with:
     /// - `EscrowNotFound` when the position was never liquidated, and
-    ///   `EscrowNotOpen` when its escrow is settled;
+    ///   `EscrowNotOpen` when its escrow is settled or refunded;
     /// - `SettlementTxMismatch` when the proven transaction is not the
     ///   selected rung;
     /// - the error of `bitcoin-spv` when the proof does not hold. It carries
@@ -949,15 +961,7 @@ impl WritzLendContract {
 
         // The depositor's account must not decide whether the lenders are
         // paid. What a failed payment leaves owed is recorded only after it.
-        let overshoot_paid = escrow.overshoot == 0
-            || matches!(
-                token::Client::new(&env, &config.usdc_token).try_transfer(
-                    &env.current_contract_address(),
-                    &pos.depositor,
-                    &escrow.overshoot,
-                ),
-                Ok(Ok(()))
-            );
+        let overshoot_paid = try_pay(&env, &config, &pos.depositor, escrow.overshoot);
         if !overshoot_paid {
             escrow.overshoot_due = escrow.overshoot;
             set_escrow(&env, &outpoint, &escrow, ttl);
@@ -987,9 +991,9 @@ impl WritzLendContract {
     ///
     /// Refused with `EscrowNotFound` when the position was never liquidated,
     /// and with `NothingToClaim` when nothing is owed: the escrow is still
-    /// open, had no overshoot, or was already paid. While the depositor's
-    /// account still cannot receive USDC the call fails with the token's
-    /// error, and the amount stays owed.
+    /// open, was refunded, had no overshoot, or was already paid. While the
+    /// depositor's account still cannot receive USDC the call fails with the
+    /// token's error, and the amount stays owed.
     pub fn claim_overshoot(env: Env, outpoint: Outpoint) -> Result<i128, WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         let ttl = config.entry_ttl_ledgers;
@@ -1010,6 +1014,119 @@ impl WritzLendContract {
         );
 
         OvershootClaimedEvent { txid: outpoint.txid, depositor, vout: outpoint.vout, amount }.publish(&env);
+
+        Ok(amount)
+    }
+
+    /// Undoes an open liquidation whose selected rung was not co-signed in
+    /// time: the keeper gets its USDC back and the position its debt.
+    /// Permissionless: anyone may call it, it needs no signature, and it works
+    /// while the pool is paused.
+    ///
+    /// Accepted from `Escrow::deadline_height` on, `SETTLEMENT_WINDOW_BLOCKS`
+    /// (144) above the tip the liquidation opened at, measured on a
+    /// `bitcoin-spv` tip whose header is no older than `max_tip_age_secs`,
+    /// and only while the rung is not co-signed. A co-signed rung can confirm
+    /// on Bitcoin at any time, so its escrow never goes back to the keeper.
+    ///
+    /// A co-signature is public from the moment its transaction is submitted,
+    /// even if it lands after the refund: the co-signer must stop signing well
+    /// before `deadline_height`, measured on the higher of Bitcoin's own tip
+    /// and the light client's, and submit with short time bounds.
+    ///
+    /// On success:
+    /// - `keeper_pays`, whole, is sent to the escrow's keeper. If that account
+    ///   cannot receive USDC (no trustline, at its limit, not authorized), the
+    ///   refund still goes ahead and the amount waits for
+    ///   `claim_keeper_refund`.
+    /// - The debt the liquidation opened with goes back from
+    ///   `total_pending_liquidation` to `total_borrowed`. It earned nothing in
+    ///   escrow, and earns interest again from this ledger.
+    /// - The escrow is `Refunded` and the position `Active`: it can be
+    ///   repaid, liquidated again, or written off once in default. `overshoot`
+    ///   and `shortfall` have no effect.
+    ///
+    /// Refused, in this order, with:
+    /// - `EscrowNotFound` when the position was never liquidated, and
+    ///   `EscrowNotOpen` when its escrow is settled or refunded;
+    /// - `StaleBitcoinTip` when the tip is missing or too old, which can only
+    ///   delay a refund, and `SettlementDeadlineNotReached` below the deadline;
+    /// - `RungCosigned` when the rung is co-signed.
+    pub fn refund_liquidation(env: Env, outpoint: Outpoint) -> Result<(), WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let mut escrow = get_escrow(&env, &outpoint, ttl).ok_or(WritzLendError::EscrowNotFound)?;
+        if escrow.status != EscrowStatus::Open {
+            return Err(WritzLendError::EscrowNotOpen);
+        }
+        let tip_height = fresh_tip(&env, &config)?.height;
+        if tip_height < escrow.deadline_height {
+            return Err(WritzLendError::SettlementDeadlineNotReached);
+        }
+        if storage::has_rung_cosignature(&env, &outpoint) {
+            return Err(WritzLendError::RungCosigned);
+        }
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
+
+        let mut proto = get_protocol(&env);
+        accrue_global(&env, &mut proto);
+        proto.total_pending_liquidation = proto.total_pending_liquidation.saturating_sub(escrow.debt);
+        proto.total_borrowed = proto.total_borrowed.saturating_add(escrow.debt);
+        pos.usdc_debt = escrow.debt;
+        pos.debt_index = proto.borrow_index;
+        pos.last_update_ledger = env.ledger().sequence();
+        pos.status = PositionStatus::Active;
+        escrow.status = EscrowStatus::Refunded;
+
+        set_protocol(&env, &proto);
+        set_position(&env, &outpoint, &pos, ttl);
+        set_escrow(&env, &outpoint, &escrow, ttl);
+
+        // The keeper's account must not decide whether the loan reopens. What
+        // is owed is kept by keeper: the next liquidation replaces the escrow.
+        let refund_paid = try_pay(&env, &config, &escrow.keeper, escrow.keeper_pays);
+        if !refund_paid {
+            let due = storage::get_keeper_refund_due(&env, &escrow.keeper, ttl);
+            storage::set_keeper_refund_due(&env, &escrow.keeper, due.saturating_add(escrow.keeper_pays), ttl);
+        }
+
+        LiquidationRefundedEvent {
+            txid: outpoint.txid,
+            keeper: escrow.keeper,
+            vout: outpoint.vout,
+            amount: escrow.keeper_pays,
+            tip_height,
+            refund_paid,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Pays a keeper every refund `refund_liquidation` could not deliver, in
+    /// one amount, and returns it. Permissionless: anyone may call it, it
+    /// needs no signature, it works while the pool is paused, and it never
+    /// pays anyone but `keeper`.
+    ///
+    /// Refused with `NothingToClaim` when that keeper is owed nothing. While
+    /// its account still cannot receive USDC the call fails with the token's
+    /// error, and the amount stays owed.
+    pub fn claim_keeper_refund(env: Env, keeper: Address) -> Result<i128, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let amount = storage::get_keeper_refund_due(&env, &keeper, ttl);
+        if amount <= 0 {
+            return Err(WritzLendError::NothingToClaim);
+        }
+
+        storage::set_keeper_refund_due(&env, &keeper, 0, ttl);
+        token::Client::new(&env, &config.usdc_token).transfer(
+            &env.current_contract_address(),
+            &keeper,
+            &amount,
+        );
+
+        KeeperRefundClaimedEvent { keeper, amount }.publish(&env);
 
         Ok(amount)
     }
@@ -1232,10 +1349,11 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`
-    /// and `liquidate` to rely on it: its header time for both, and for
-    /// `borrow` also the ledger time it last changed. Admin only; 1 to 48
-    /// hours.
+    /// Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`,
+    /// `liquidate` and `refund_liquidation` to rely on it: its header time for
+    /// all, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48
+    /// hours. The refund deadline counts from that tip, so a limit near a day
+    /// or above can leave a liquidation no time to be co-signed.
     pub fn set_max_tip_age(env: Env, caller: Address, secs: u64) -> Result<(), WritzLendError> {
         caller.require_auth();
         let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1333,7 +1451,8 @@ impl WritzLendContract {
     /// submitted, not when it was opened, and a rung mined at or below the
     /// new contract's checkpoint can never be proven there. Change it only
     /// while `total_pending_liquidation` is zero; pointing back to the
-    /// previous contract makes the escrow provable again.
+    /// previous contract makes the escrow provable again. The deadline of
+    /// `refund_liquidation` is measured on the contract set, too.
     pub fn set_spv_contract(
         env: Env,
         caller: Address,
@@ -1354,8 +1473,9 @@ impl WritzLendContract {
     ///
     /// A pause never affects existing positions: `repay`, `withdraw_supply`,
     /// `liquidate`, `publish_rung_cosignature`, `settle_liquidation`,
-    /// `claim_overshoot`, and `publish_release_psbt` all ignore
-    /// `Config::paused` by design, so users can always exit. This is an emergency brake on new
+    /// `refund_liquidation`, `claim_overshoot`, `claim_keeper_refund` and
+    /// `publish_release_psbt` all ignore `Config::paused` by
+    /// design, so users can always exit. This is an emergency brake on new
     /// exposure, not a freeze - see `docs/architecture/contract-migration-runbook.md`.
     pub fn set_paused(
         env: Env,
@@ -1400,8 +1520,9 @@ impl WritzLendContract {
     ///
     /// Sets the same `Config::paused` flag as `set_paused`, so the pause has
     /// exactly its semantics: `repay`, `withdraw_supply`, `liquidate`,
-    /// `publish_rung_cosignature`, `settle_liquidation`, `claim_overshoot` and
-    /// `publish_release_psbt` keep working and every user can still exit.
+    /// `publish_rung_cosignature`, `settle_liquidation`, `refund_liquidation`,
+    /// `claim_overshoot`, `claim_keeper_refund` and `publish_release_psbt`
+    /// keep working and every user can still exit.
     /// The guardian cannot unpause; only the admin can, with `set_paused`.
     /// A stolen guardian key can therefore cause a pause and nothing more.
     ///
@@ -1543,8 +1664,8 @@ impl WritzLendContract {
         Ok(liquidation_terms(&env, &config, &outpoint)?.terms)
     }
 
-    /// The liquidation of a position on the terms it was opened with, open or
-    /// settled, or `None` if it was never liquidated.
+    /// The latest liquidation of a position on the terms it was opened with,
+    /// open, settled or refunded, or `None` if it was never liquidated.
     pub fn get_escrow(env: Env, outpoint: Outpoint) -> Option<Escrow> {
         get_escrow(&env, &outpoint, storage::entry_ttl(&env))
     }
@@ -1565,6 +1686,13 @@ impl WritzLendContract {
         get_rung_cosignature(&env, &outpoint, storage::entry_ttl(&env)).is_some()
     }
 
+    /// USDC stroops of refunds a keeper can still collect with
+    /// `claim_keeper_refund`. Zero unless a payment by `refund_liquidation`
+    /// failed.
+    pub fn get_keeper_refund_due(env: Env, keeper: Address) -> i128 {
+        storage::get_keeper_refund_due(&env, &keeper, storage::entry_ttl(&env))
+    }
+
     /// The registered keeper's Stellar address and Bitcoin output script.
     pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1580,8 +1708,8 @@ impl WritzLendContract {
             .borrow_timelock_margin_blocks)
     }
 
-    /// Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow` and
-    /// `liquidate` to rely on it (see `set_max_tip_age`).
+    /// Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow`,
+    /// `liquidate` and `refund_liquidation` to rely on it (see `set_max_tip_age`).
     pub fn get_max_tip_age(env: Env) -> Result<u64, WritzLendError> {
         Ok(get_config(&env)
             .ok_or(WritzLendError::NotInitialized)?
@@ -1699,10 +1827,11 @@ impl WritzLendContract {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// The `bitcoin-spv` tip, if its header is recent enough to measure a
-/// timelock against. Fails closed: no tip, a tip whose header is not stored,
-/// or a header time more than `max_tip_age_secs` behind the ledger time is
+/// timelock or a deadline against. Fails closed: no tip, a tip whose header
+/// is not stored, or a header time more than `max_tip_age_secs` behind the ledger time is
 /// `StaleBitcoinTip`. The ledger time of the tip's last change is returned
-/// for the caller to check: `borrow` does, `liquidate` does not.
+/// for the caller to check: `borrow` does, `liquidate` and
+/// `refund_liquidation` do not.
 fn fresh_tip(env: &Env, config: &Config) -> Result<TipStatus, WritzLendError> {
     let tip: Option<TipStatus> = env.invoke_contract(
         &config.spv_contract,
@@ -1745,13 +1874,27 @@ fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
 /// Debt pending in a liquidation counts as lent, so the keeper's USDC in
 /// escrow is never liquidity. What the contract holds always covers it:
 /// `balance >= lender assets + reserve_usdc + keeper_pays of open escrows
-/// + overshoot_due - total_borrowed - total_pending_liquidation
-/// - unabsorbed_loss`, where the excess is rounding.
+/// + overshoot_due + refunds due to keepers - total_borrowed
+/// - total_pending_liquidation - unabsorbed_loss`. The excess is rounding.
 fn available(proto: &ProtocolState) -> i128 {
     total_supply_assets(proto, proto.supply_index)
         .saturating_sub(proto.total_borrowed)
         .saturating_sub(proto.total_pending_liquidation)
         .max(0)
+}
+
+/// Sends USDC from the pool and returns whether it arrived, so an account
+/// that cannot receive it never fails the call. Zero counts as paid.
+fn try_pay(env: &Env, config: &Config, to: &Address, amount: i128) -> bool {
+    amount == 0
+        || matches!(
+            token::Client::new(env, &config.usdc_token).try_transfer(
+                &env.current_contract_address(),
+                to,
+                &amount,
+            ),
+            Ok(Ok(()))
+        )
 }
 
 /// Proves with `bitcoin-spv` that a Bitcoin transaction is confirmed. An error
@@ -1808,6 +1951,7 @@ fn liquidation_terms(
         overshoot: selection.overshoot_usdc,
         shortfall: selection.shortfall_usdc,
         rung_txid: ladder::txid(env, &config.protocol_pubkey, &pos, &ladder, selection.rung)?,
+        deadline_height: tip_height.saturating_add(SETTLEMENT_WINDOW_BLOCKS),
     };
     Ok(Liquidation { proto, pos, terms, price, tip_height })
 }
