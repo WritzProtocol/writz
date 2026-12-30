@@ -50,6 +50,23 @@ async function boot(file: string, stellar: FakeStellar, startLedger?: number) {
 }
 
 describe("restart", () => {
+  test("a state file is refused for another writz-lend, and left as it was", () => {
+    const file = stateFile();
+    const first = new StateStore(file);
+    first.claim(LEND_ID);
+    first.setLendCursor({ cursor: endCursor(200), ledger: 200 }, 0);
+    first.close();
+
+    const other = new StateStore(file);
+    expect(() => other.claim(SPV_ID)).toThrow(`belongs to writz-lend ${LEND_ID}`);
+    other.close();
+
+    const again = new StateStore(file);
+    again.claim(LEND_ID);
+    expect(again.lendCursor()?.ledger).toBe(200);
+    again.close();
+  });
+
   test("resumes from the stored cursor: no event replayed or missed, no alert repeated", async () => {
     const file = stateFile();
     const stellar = new FakeStellar();

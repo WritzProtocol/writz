@@ -192,6 +192,8 @@ interface DepositRow {
 }
 
 const LEND_CURSOR = "writz-lend.events";
+/** The writz-lend a state file belongs to. */
+const OWNER_MARKER = "writz-lend";
 
 export class StateStore {
   private readonly db: Database;
@@ -343,6 +345,20 @@ export class StateStore {
     // A deposit found clean before its block was recorded is verified again,
     // so the checks that need its block (W6) know it.
     this.db.exec("UPDATE deposits SET verdict = 'pending' WHERE verdict = 'clean' AND txid NOT IN (SELECT txid FROM deposit_blocks)");
+  }
+
+  /**
+   * Tie the file to one writz-lend, on its first start, and refuse it for any
+   * other: its cursor would skip what happened on the new contract before the
+   * change, and its deposits and loans are not that contract's. bitcoin-spv
+   * may change, since an admin can point the same writz-lend at another one.
+   */
+  claim(writzLendId: string): void {
+    const owner = this.textMarker(OWNER_MARKER);
+    if (owner === null) this.setTextMarker(OWNER_MARKER, writzLendId);
+    else if (owner !== writzLendId) {
+      throw new Error(`the state file belongs to writz-lend ${owner}, not ${writzLendId}: start the watchtower with a new one (WATCHTOWER_STATE_PATH)`);
+    }
   }
 
   lendCursor(): StoredCursor | null {
