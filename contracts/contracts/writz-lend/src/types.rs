@@ -185,6 +185,45 @@ pub enum LiquidationTrigger {
     Price,
 }
 
+/// The terms a liquidation was accepted on (`liquidate`). USDC amounts are in
+/// stroops.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationReceipt {
+    pub trigger: LiquidationTrigger,
+    /// Outstanding debt, interest included.
+    pub debt: i128,
+    /// The selected rung: the smallest whose keeper output covers the debt
+    /// plus the bonus at the oracle price, or the top one if none does.
+    pub rung: u32,
+    /// Satoshis that rung pays the keeper.
+    pub keeper_sats: u64,
+    /// What the keeper owes for that rung: its value less the bonus.
+    pub keeper_pays: i128,
+    /// The part of `keeper_pays` above the debt, owed to the borrower.
+    pub overshoot: i128,
+    /// Debt that `keeper_pays` leaves uncovered. Zero unless not even the top
+    /// rung covers.
+    pub shortfall: i128,
+    /// Txid of that rung, internal byte order.
+    pub rung_txid: BytesN<32>,
+}
+
+/// The terms `liquidate` would accept now (`quote_liquidation`), with the
+/// fields of [`LiquidationReceipt`].
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationQuote {
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    pub rung: u32,
+    pub keeper_sats: u64,
+    pub keeper_pays: i128,
+    pub overshoot: i128,
+    pub shortfall: i128,
+    pub rung_txid: BytesN<32>,
+}
+
 /// The registered keeper (`get_keeper`).
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]

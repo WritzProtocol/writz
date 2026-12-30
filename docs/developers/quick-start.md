@@ -50,7 +50,7 @@ cd contracts
 cargo test
 ```
 
-Expected output: 527 tests pass across `bitcoin-spv` (136), `writz-lend` (337), and `spv-types` (54).
+Expected output: 542 tests pass across `bitcoin-spv` (136), `writz-lend` (352), and `spv-types` (54).
 
 ### Bitcoin script toolkit (TypeScript, Bun)
 
@@ -77,7 +77,7 @@ cd ../../relayer && bun install && bun run test
 
 Expected output: 441 tests pass.
 
-### All together: 1091 tests, all passing.
+### All together: 1106 tests, all passing.
 
 ---
 
@@ -171,6 +171,7 @@ contracts/
     writz-lend/src/
       lib.rs        - lending contract
       ladder.rs     - the pre-signed liquidation transactions a deposit carries
+      liquidation.rs - which of them a liquidation uses, and what the keeper owes for it
       oracle.rs     - Reflector BTC price read
       rates.rs      - kinked interest rate model
     writz-spv-client/src/ - the published Soroban client for bitcoin-spv

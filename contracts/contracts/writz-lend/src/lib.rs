@@ -3,6 +3,7 @@
 mod error;
 mod events;
 mod ladder;
+mod liquidation;
 mod loss;
 mod oracle;
 mod rates;
@@ -28,8 +29,8 @@ use soroban_sdk::{
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
 use storage::{get_config, get_ladder, get_position, get_protocol, get_release_psbt, get_supply_balance,
                has_ladder, set_config, set_ladder, set_position, set_protocol, set_release_psbt, set_supply_balance};
-use types::{Config, KeeperInfo, Ladder, LadderView, LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState,
-            SupplyPosition};
+use types::{Config, KeeperInfo, Ladder, LadderView, LiquidationQuote, LiquidationReceipt, LiquidationTrigger, PoolTotals,
+            Position, PositionStatus, ProtocolState, SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
@@ -710,6 +711,20 @@ impl WritzLendContract {
     /// No one can liquidate in the keeper's place: a loan it leaves unpaid
     /// runs to `write_off`.
     ///
+    /// The receipt names the rung of the position's ladder the liquidation
+    /// uses: the smallest whose keeper output is worth the debt plus
+    /// `liquidation_bonus_bp` at the oracle price, or the top one if none is
+    /// (see `liquidation::select_rung`). `quote_liquidation` returns the same
+    /// terms beforehand. A position with no stored ladder is refused with
+    /// `LadderMissing`.
+    ///
+    /// Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays`
+    /// is above `max_usdc_in`, so a price that moves after the quote never
+    /// costs the keeper more than it agreed to.
+    ///
+    /// The USDC transferred is the whole debt, not `keeper_pays`, so the debt
+    /// must not be above `max_usdc_in` either.
+    ///
     /// The keeper must have pre-approved a USDC transfer of at least
     /// `pos.usdc_debt` (after accrual) to this contract.
     ///
@@ -732,23 +747,21 @@ impl WritzLendContract {
         env: Env,
         keeper: Address,
         outpoint: Outpoint,
-    ) -> Result<(), WritzLendError> {
+        max_usdc_in: i128,
+    ) -> Result<LiquidationReceipt, WritzLendError> {
         keeper.require_auth();
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
         if keeper != config.keeper {
             return Err(WritzLendError::NotKeeper);
         }
 
-        let mut proto = get_protocol(&env);
-        let ttl = config.entry_ttl_ledgers;
-        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
-        let tip_height = fresh_tip(&env, &config)?.height;
-        accrue_position_interest(&env, &mut pos, &mut proto);
-        let price = get_btc_price_stroops(&env, &config.oracle)?;
-        let trigger = liquidation_trigger(&config, &pos, tip_height, price)?;
+        let (mut proto, mut pos, terms) = liquidation_terms(&env, &config, &outpoint)?;
+        let debt = terms.debt;
+        if terms.keeper_pays.max(debt) > max_usdc_in {
+            return Err(WritzLendError::SlippageExceeded);
+        }
 
         // Keeper pays the full outstanding debt.
-        let debt = pos.usdc_debt;
         let token = token::Client::new(&env, &config.usdc_token);
         token.transfer(&keeper, &env.current_contract_address(), &debt);
 
@@ -766,13 +779,28 @@ impl WritzLendContract {
         pos.usdc_debt = 0;
         pos.status = PositionStatus::Liquidated;
 
-        set_position(&env, &outpoint, &pos, ttl);
+        set_position(&env, &outpoint, &pos, config.entry_ttl_ledgers);
         set_protocol(&env, &proto);
 
-        LiquidateEvent { txid: outpoint.txid, keeper, bonus_paid, vout: outpoint.vout, trigger }
+        LiquidateEvent {
+            txid: outpoint.txid,
+            keeper,
+            bonus_paid,
+            vout: outpoint.vout,
+            trigger: terms.trigger.clone(),
+        }
         .publish(&env);
 
-        Ok(())
+        Ok(LiquidationReceipt {
+            trigger: terms.trigger,
+            debt,
+            rung: terms.rung,
+            keeper_sats: terms.keeper_sats,
+            keeper_pays: terms.keeper_pays,
+            overshoot: terms.overshoot,
+            shortfall: terms.shortfall,
+            rung_txid: terms.rung_txid,
+        })
     }
 
     // ── Write-off ─────────────────────────────────────────────────────────────
@@ -1287,6 +1315,16 @@ impl WritzLendContract {
         Ok(health_ratio_bp(collateral, pos.usdc_debt))
     }
 
+    /// The terms `liquidate` would accept for a position now, on its debt with
+    /// interest accrued to the current ledger, or the error it would return.
+    /// Anyone may call it. It has no caller and no bound to check, so it never
+    /// returns `NotKeeper` or `SlippageExceeded`.
+    pub fn quote_liquidation(env: Env, outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let (_, _, terms) = liquidation_terms(&env, &config, &outpoint)?;
+        Ok(terms)
+    }
+
     /// The registered keeper's Stellar address and Bitcoin output script.
     pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1458,6 +1496,38 @@ fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
         return Err(WritzLendError::StaleBitcoinTip);
     }
     Ok(tip.height)
+}
+
+/// The terms a position can be liquidated on now, or the reason it cannot,
+/// with the protocol state and the position accrued to the current ledger.
+/// Stores none of it: `liquidate` does, `quote_liquidation` does not.
+fn liquidation_terms(
+    env: &Env,
+    config: &Config,
+    outpoint: &Outpoint,
+) -> Result<(ProtocolState, Position, LiquidationQuote), WritzLendError> {
+    let mut proto = get_protocol(env);
+    let mut pos =
+        get_position(env, outpoint, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
+    let tip_height = fresh_tip(env, config)?.height;
+    accrue_position_interest(env, &mut pos, &mut proto);
+    let price = get_btc_price_stroops(env, &config.oracle)?;
+    let trigger = liquidation_trigger(config, &pos, tip_height, price)?;
+
+    let ladder = get_ladder(env, outpoint).ok_or(WritzLendError::LadderMissing)?;
+    let keeper_sats = ladder::keeper_sats(&pos, &ladder)?;
+    let selection = liquidation::select_rung(&keeper_sats, pos.usdc_debt, config.liquidation_bonus_bp, price)?;
+    let terms = LiquidationQuote {
+        trigger,
+        debt: pos.usdc_debt,
+        rung: selection.rung,
+        keeper_sats: selection.keeper_sats,
+        keeper_pays: selection.keeper_pays_usdc,
+        overshoot: selection.overshoot_usdc,
+        shortfall: selection.shortfall_usdc,
+        rung_txid: ladder::txid(env, &config.protocol_pubkey, &pos, &ladder, selection.rung)?,
+    };
+    Ok((proto, pos, terms))
 }
 
 /// Why `pos` can be liquidated now, or the reason it cannot. The caller has

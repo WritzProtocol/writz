@@ -18,7 +18,7 @@ const FILE: &str = include_str!("../../../../../test-vectors/ladder/v1.json");
 /// The position every contract-level vector is a change of.
 const BASE: &str = "tx-main-rung-0";
 
-fn vector(id: &str) -> Value {
+pub(super) fn vector(id: &str) -> Value {
     let file: Value = serde_json::from_str(FILE).unwrap();
     file["vectors"].as_array().unwrap().iter().find(|v| v["id"] == id).unwrap_or_else(|| panic!("{id}")).clone()
 }
@@ -30,7 +30,7 @@ fn bytes(env: &Env, hex: &Value) -> Bytes {
     Bytes::from_slice(env, &raw)
 }
 
-fn array<const N: usize>(env: &Env, hex: &Value) -> BytesN<N> {
+pub(super) fn array<const N: usize>(env: &Env, hex: &Value) -> BytesN<N> {
     bytes(env, hex).try_into().unwrap()
 }
 
@@ -61,8 +61,8 @@ fn vector_key(env: &Env, label: &str) -> k256::ecdsa::SigningKey {
 
 /// A deposit about to be made into a pool with its own keys. Tests change a
 /// field and call `deposit`.
-struct Case {
-    s: Setup,
+pub(super) struct Case {
+    pub(super) s: Setup,
     user: k256::ecdsa::SigningKey,
     protocol: BytesN<33>,
     keeper_spk: Bytes,
@@ -70,14 +70,14 @@ struct Case {
     raw_tx: Bytes,
     vout: u32,
     collateral_sats: u64,
-    timelock: u32,
+    pub(super) timelock: u32,
     payout_spk: Bytes,
     sigs: Vec<BytesN<65>>,
 }
 
 impl Case {
     /// The vectors' position, with the borrower's signatures of the file.
-    fn main() -> Self {
+    pub(super) fn main() -> Self {
         let mut s = setup();
         let env = s.env.clone();
         let base = &vector(BASE)["input"];
@@ -131,7 +131,7 @@ impl Case {
         self.sigs = Vec::from_iter(env, digests.unwrap().iter().map(|digest| sign_rung(env, &self.user, digest)));
     }
 
-    fn deposit(&self) -> Result<Outpoint, WritzLendError> {
+    pub(super) fn deposit(&self) -> Result<Outpoint, WritzLendError> {
         let (s, env) = (&self.s, &self.s.env);
         let key_sig = sign_with(env, &self.user, &s.client.address, &s.depositor, &self.txid);
         match s.client.try_deposit(
@@ -632,7 +632,7 @@ fn the_ladder_is_extended_with_the_position_on_every_path() {
     let borrowed: Call = |s, o| s.client.borrow(&s.depositor, o, &1_000_000_000_i128);
     let closed: Call = |s, o| s.client.repay(&s.depositor, o, &0_i128);
     let unchanged: Call = |_, _| {};
-    let paths: [(&str, Call, Call); 13] = [
+    let paths: [(&str, Call, Call); 14] = [
         ("deposit of the same output", unchanged, |s, _| {
             // Refused, so it extends neither.
             assert_eq!(try_deposit_signed(s, &sign_deposit(s)), Err(WritzLendError::PositionAlreadyExists));
@@ -647,7 +647,11 @@ fn the_ladder_is_extended_with_the_position_on_every_path() {
         ("close", unchanged, closed),
         ("liquidate", borrowed, |s, o| {
             MockSpvClient::new(&s.env, &s.spv).set_tip(&TEST_MATURITY);
-            s.client.liquidate(&s.keeper, o);
+            s.client.liquidate(&s.keeper, o, &i128::MAX);
+        }),
+        ("quote_liquidation", borrowed, |s, o| {
+            MockSpvClient::new(&s.env, &s.spv).set_tip(&TEST_MATURITY);
+            s.client.quote_liquidation(o);
         }),
         ("write_off", borrowed, |s, o| {
             MockSpvClient::new(&s.env, &s.spv).set_tip(&(TEST_TIMELOCK - 287));

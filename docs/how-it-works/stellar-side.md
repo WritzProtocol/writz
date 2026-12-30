@@ -50,7 +50,10 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 // below 120% at the oracle price before it. Refused within 288 blocks of the timelock.
 // The testnet instance deployed on 2026-11-19 predates liquidation at maturity and still opens
 // liquidation to anyone after 24 hours without keeper activity.
-pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
+// Returns the smallest pre-signed rung that covers the debt and the bonus at the oracle price, or the top one,
+// and is refused when it would cost the keeper more than max_usdc_in. quote_liquidation returns the same terms.
+pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
+pub fn quote_liquidation(outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError>
 
 // Relayer only: store the co-signed Path A release PSBT for a repaid position; anyone can read it back.
 pub fn publish_release_psbt(relayer: Address, outpoint: Outpoint, psbt: Bytes) -> Result<(), WritzLendError>
