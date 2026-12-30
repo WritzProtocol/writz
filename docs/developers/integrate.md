@@ -48,16 +48,16 @@ Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The snippets 
 | Soroban RPC | `https://soroban-testnet.stellar.org` |
 | Bitcoin network | Signet |
 | Writz relayer | `https://api.testnet.writz.xyz` |
-| `bitcoin-spv` | `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB` |
-| `writz-lend` | `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q` |
+| `bitcoin-spv` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| `writz-lend` | `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO` |
 | Test USDC (Stellar Asset Contract for `USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`) | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | BTC price oracle read by `writz-lend` (Reflector) | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` |
 
 The source of truth for every ID, with deploy transactions and wasm hashes, is [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md). The same values, machine-readable, are in [`contracts/deployments/testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json) and in the `@writz/sdk` network preset, both generated from that file. Writz contracts are never upgraded in place: a new version gets a new ID, recorded there.
 
-The `bitcoin-spv` checkpoint is signet block **331,476**. Only blocks after it can be proven.
+The `bitcoin-spv` checkpoint is signet block **337,352**. Only blocks after it can be proven.
 
-The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
 
 ---
 
@@ -66,7 +66,7 @@ The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Both tak
 Install the [Stellar CLI](https://developers.stellar.org/docs/tools/cli) (`brew install stellar-cli`). Read calls are simulated, never submitted, so the source account only has to be a valid address; it is not charged and does not sign.
 
 ```bash
-SPV=CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
+SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
 READER=GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT   # any G... address
 
 stellar contract invoke --id $SPV --network testnet --source-account $READER --send=no -- get_best_tip
@@ -141,7 +141,7 @@ Without it, the quickest typed client is generated from the deployed contract:
 
 ```bash
 stellar contract bindings typescript --network testnet \
-  --contract-id CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB \
+  --contract-id CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX \
   --output-dir bitcoin-spv-client
 cd bitcoin-spv-client && bun install && bun run build
 ```
@@ -168,7 +168,7 @@ console.log(result.isOk() ? result.unwrap() : result.unwrapErr());
 // { block_hash: <Buffer ae 4c ...>, block_height: 331477, confirmations: 6, txid: <Buffer 91 4b ...> }
 ```
 
-The same command generates a client for `writz-lend` (`--contract-id CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`). Generate bindings from the deployed contract ID, not from the source on `main`: the source can be ahead of what is deployed.
+The same command generates a client for `writz-lend` (`--contract-id CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`). Generate bindings from the deployed contract ID, not from the source on `main`: the source can be ahead of what is deployed.
 
 ## 5. From your Soroban contract
 
@@ -221,14 +221,14 @@ spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_spk);
 ```
 
-And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`); the testnet instance deployed on 2026-11-19 predates it.
+And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`).
 
 The complete contract, with tests, is [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check): it accepts a Bitcoin payment of at least N sats to a given scriptPubKey, once per txid. It was deployed to testnet and run against the real `bitcoin-spv` with the proof above; its README has the commands.
 
 ## 6. Read the Writz lending pool
 
 ```bash
-LEND=CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+LEND=CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_protocol_state
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_borrow_rate_bp
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_supply_balance --lender $READER
@@ -240,7 +240,7 @@ stellar contract invoke --id $LEND --network testnet --source-account $READER --
 "50007069"
 ```
 
-`last_keeper_heartbeat` is specific to the testnet instance deployed on 2026-11-19: the current contract no longer has it. `READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `50007069` is 5.0007069 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take the position's collateral outpoint, `{ txid, vout }`: the deposit txid in internal byte order and the index of the output that holds the collateral (the testnet instance deployed on 2026-11-19 predates this and takes the txid alone); `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
+`READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `50007069` is 5.0007069 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take the position's collateral outpoint, `{ txid, vout }`: the deposit txid in internal byte order and the index of the output that holds the collateral; `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
 
 `supply_usdc` and `withdraw_supply` are permissionless writes signed by the supplier; [section 7](#7-earn-yield-on-usdc-as-a-lender) covers them. Borrowing needs a real signet deposit to the Writz script, which is what the [testnet app](https://testnet.writz.xyz) does for you.
 
@@ -249,7 +249,7 @@ stellar contract invoke --id $LEND --network testnet --source-account $READER --
 Yield on Writz is the lender side of `writz-lend`. Lenders supply USDC to the pool that Bitcoin borrowers draw from, and the interest those borrowers pay is the lenders' yield. You need no contract of your own: the user's wallet signs `supply_usdc` and `withdraw_supply`, and your app reads the balance and the rate by simulation. The asset is the same test USDC as the rest of this page (`USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`), and the user's account needs a trustline to it.
 
 ```bash
-LEND=CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+LEND=CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 stellar contract invoke --id $LEND --network testnet --source-account me --send=no -- get_supply_rate_bp
 stellar contract invoke --id $LEND --network testnet --source-account me -- supply_usdc --supplier $(stellar keys address me) --amount 100000000
 stellar contract invoke --id $LEND --network testnet --source-account me --send=no -- get_supply_balance --lender $(stellar keys address me)
@@ -299,7 +299,7 @@ From `bitcoin-spv` (simulation fails with `Error(Contract, #N)`):
 | 5 | `MerkleProofInvalid` | Wrong `tx_index`, siblings in display order, or a `raw_tx` with witness data |
 | 7 | `EmptyTransaction` | `raw_tx` is empty |
 | 15 | `AmbiguousTransactionLength` | `raw_tx` is exactly 64 bytes, never accepted |
-| 22 | `HeaderNotFound` | The block is not in the light client: before the checkpoint (331,476), not a signet block, `block_hash` in display order, or mined in the last minutes and not submitted yet (check `get_best_tip`) |
+| 22 | `HeaderNotFound` | The block is not in the light client: before the checkpoint (337,352), not a signet block, `block_hash` in display order, or mined in the last minutes and not submitted yet (check `get_best_tip`) |
 | 23 | `NotOnBestChain` | The block was orphaned |
 | 24 | `BlockNotAfterCheckpoint` | The block is the checkpoint or older |
 | 29 | `ReorgPending` | The light client is switching to a heavier chain; retry shortly |

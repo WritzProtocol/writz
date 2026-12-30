@@ -24,7 +24,7 @@ const RPC_URL = "https://soroban-testnet.stellar.org";
 const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
 const RELAYER_URL = "https://api.testnet.writz.xyz";
 const BITCOIN_SPV_ID =
-  "CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB";
+  "CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX";
 
 // A confirmed signet transaction, used when no txid is given.
 const DEFAULT_TXID =

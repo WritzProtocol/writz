@@ -28,7 +28,7 @@ stellar contract build   # stellar-cli 30 or later, which soroban-sdk 30 require
 stellar keys generate me --network testnet --fund
 stellar contract deploy --wasm target/wasm32v1-none/release/spv_payment_check.wasm \
   --source-account me --network testnet -- \
-  --spv CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB --min_confirmations 6
+  --spv CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX --min_confirmations 6
 # prints your contract ID; use it as $ID below
 
 TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91

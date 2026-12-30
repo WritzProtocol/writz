@@ -19,7 +19,7 @@ Verifies Bitcoin transactions on Soroban using Simplified Payment Verification. 
 
 It also holds the outpoint replay registry: `consume_writz_outpoint` records a Bitcoin output (`txid`, `vout`) in the Writz namespace the first time a lending pool credits it, so the same output can never back two positions. The namespace is defined by the Writz script itself: the output must be locked under it, and the call needs the depositor's key proof naming the calling pool, so every Writz pool on the light client shares it with no registration step. Any other contract records outputs in its own namespace with `consume_outpoint`.
 
-**Deployed:** `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`
+**Deployed:** `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`
 
 ---
 
@@ -48,8 +48,8 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 
 // Liquidate: the registered keeper only (`NotKeeper`). Needs an unpaid loan at its maturity, or one
 // below 120% at the oracle price before it. Refused within 288 blocks of the timelock.
-// The testnet instance deployed on 2026-11-19 predates liquidation at maturity and still opens
-// liquidation to anyone after 24 hours without keeper activity.
+// The testnet instance deployed on 2026-12-30 predates the rung selection below: it takes no
+// max_usdc_in, returns nothing and has no quote_liquidation.
 // Returns the smallest pre-signed rung that covers the debt and the bonus at the oracle price, or the top one,
 // and is refused when it would cost the keeper more than max_usdc_in. quote_liquidation returns the same terms.
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
@@ -67,11 +67,11 @@ pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
 - Liquidation pays the liquidator a USDC bonus from the protocol reserve and never moves BTC (GHSA-5rxp-7f9g-r66x)
 - `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
 - A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
-- The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance deployed on 2026-11-19 predates the guardian role
+- The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance has no guardian set
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-11-19 predates `ladder_stored`, `written_off`, `loss_covered` and the last five.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-12-30 predates `ladder_stored`.
 
-**Deployed:** `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
+**Deployed:** `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`
 
 ---
 
@@ -156,7 +156,7 @@ Testnet runs short windows because its live state is above the network's target 
 
 The admin can change these windows without a redeploy (`set_entry_ttl` on writz-lend, `set_ttls` on bitcoin-spv, same bounds as the constructors), so they can follow the rent rate. A change applies to entries written or touched after it; existing entries keep their TTL until a call tops them up or refreshes them.
 
-**Contract instance and code:** every `writz-lend` call, and every `bitcoin-spv` call that ingests headers or verifies a transaction, reads the contract's configuration, and that read also extends the contract instance and its wasm code entry once less than 30 days remain, so any activity keeps the contract itself live. `refresh_protocol_ttl` (writz-lend) and `refresh_ttl` (bitcoin-spv) extend both to the full window. Without this, the instance and code keep only the network minimum TTL they get at deployment, and once archived every call fails until they are restored. The testnet contracts deployed on 2026-11-19 carry this change; the superseded `CD3BRE32…` and `CBX23YKC…`, which predate it and still hold open loans, are kept live with `stellar contract extend`.
+**Contract instance and code:** every `writz-lend` call, and every `bitcoin-spv` call that ingests headers or verifies a transaction, reads the contract's configuration, and that read also extends the contract instance and its wasm code entry once less than 30 days remain, so any activity keeps the contract itself live. `refresh_protocol_ttl` (writz-lend) and `refresh_ttl` (bitcoin-spv) extend both to the full window. Without this, the instance and code keep only the network minimum TTL they get at deployment, and once archived every call fails until they are restored. The testnet contracts deployed on 2026-11-19 and 2026-12-30 carry this change; the superseded `CD3BRE32…` and `CBX23YKC…`, which predate it and still hold open loans, are kept live with `stellar contract extend`.
 
 **Permissionless refresh:** positions, supply balances, release PSBTs, the protocol accounting and `bitcoin-spv`'s singletons each have a public `refresh_*` function that extends their TTL to the full window. Anyone (Writz's keeper, a third party, or the user) can call them; no permission is required. A position, balance or PSBT is also topped up when a call that uses it reads or writes it, but an idle entry (a position nobody touches for months) is only kept live by these functions. Stored headers other than the tip, and consumed-deposit markers, have no refresh function: once archived they are restored when next read.
 
@@ -224,7 +224,7 @@ Events are the primary mechanism for the Writz backend to detect loan repayments
 6. `ladder` holds `user_pubkey`'s signature over each of the 10 liquidation transactions the contract rebuilds for that output, which return the remainder to `payout_spk`.
 7. `bitcoin-spv.consume_writz_outpoint(writz-lend, depositor, raw_tx, vout, ...)` checks the output's script and the key proof again and records (`txid`, `vout`) in the Writz namespace, so one output backs one position.
 
-It then stores `position[(txid, vout)] = { depositor, btc_satoshis, user_pubkey, collateral_vout, timelock_height, maturity_height, debt: 0 }` and `ladder[(txid, vout)] = { payout_spk, keeper_spk, sigs }`, emits `DepositEvent { txid, btc_satoshis, timelock_height, vout, maturity_height }` and `LadderStoredEvent { txid, vout, payout_spk, keeper_spk, rung_txids, sigs }`, and returns the outpoint. The two entries are extended together, by the same calls. The testnet instance deployed on 2026-11-19 predates the ladder: its `deposit` takes neither `payout_spk` nor `ladder`. A second deposit of the same outpoint is refused with `PositionAlreadyExists` before the registry is touched; another output of the same transaction opens its own position.
+It then stores `position[(txid, vout)] = { depositor, btc_satoshis, user_pubkey, collateral_vout, timelock_height, maturity_height, debt: 0 }` and `ladder[(txid, vout)] = { payout_spk, keeper_spk, sigs }`, emits `DepositEvent { txid, btc_satoshis, timelock_height, vout, maturity_height }` and `LadderStoredEvent { txid, vout, payout_spk, keeper_spk, rung_txids, sigs }`, and returns the outpoint. The two entries are extended together, by the same calls. The testnet instance deployed on 2026-12-30 predates the ladder: its `deposit` takes neither `payout_spk` nor `ladder`. A second deposit of the same outpoint is refused with `PositionAlreadyExists` before the registry is touched; another output of the same transaction opens its own position.
 
 On full repayment, `writz-lend.repay(...)` emits `RepayFullEvent { txid, repayer, p2wsh_script_pubkey, vout }`. The relayer's repay watcher builds and co-signs the Path A PSBT and calls `writz-lend.publish_release_psbt(outpoint, psbt)` for the outpoint the event names. The user reads it with `writz-lend.get_release_psbt(outpoint)`, signs it with the Bitcoin wallet and broadcasts it.
 

@@ -15,10 +15,10 @@ wire up both, use `scripts/deploy/deploy_stack.mjs`.
 
 | Contract | Address |
 |---|---|
-| `bitcoin-spv` | `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB` |
-| `writz-lend` | `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q` |
+| `bitcoin-spv` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| `writz-lend` | `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO` |
 
-Both were deployed on 2026-11-19; the
+Both were deployed on 2026-12-30; the
 deployment record, with superseded IDs, is `contracts/deployments/testnet.md`.
 
 Storage windows are deployment parameters, so testnet runs short ones and
@@ -113,7 +113,7 @@ pub fn get_best_tip() -> Option<BestTip>
 
 ### `get_tip_status`
 
-Returns how fresh the best tip is: its `height` and `hash`, the `header_time` in its Bitcoin header, and `updated_at`, the ledger timestamp of the last change of the tip. `None` before the checkpoint is set. A header time is set by its miner and can be up to two hours ahead, so a consumer that measures time against the tip checks both. The testnet instances deployed on 2026-11-19 predate this.
+Returns how fresh the best tip is: its `height` and `hash`, the `header_time` in its Bitcoin header, and `updated_at`, the ledger timestamp of the last change of the tip. `None` before the checkpoint is set. A header time is set by its miner and can be up to two hours ahead, so a consumer that measures time against the tip checks both.
 
 ```rust
 pub fn get_tip_status() -> Option<TipStatus>
@@ -203,7 +203,7 @@ Runs exactly once, atomically, as part of deployment (`__constructor`): no separ
 pub fn __constructor(admin: Address, spv_contract: Address, usdc_token: Address, oracle: Address, keeper: Address, keeper_script_pubkey: Bytes, relayer: Address, protocol_pubkey: BytesN<33>, min_confirmations: u32, min_deposit_satoshis: u64, entry_ttl_ledgers: u32)
 ```
 
-`keeper` and `keeper_script_pubkey`, the Bitcoin output script pre-signed liquidation transactions will pay the keeper to, are fixed for the contract's lifetime: changing either is a redeploy. The script must be P2WPKH, P2WSH or P2TR, else `InvalidKeeperScript`. The testnet instance deployed on 2026-11-19 predates `keeper_script_pubkey` and `get_keeper`, and still has the removed `set_keeper`.
+`keeper` and `keeper_script_pubkey`, the Bitcoin output script pre-signed liquidation transactions will pay the keeper to, are fixed for the contract's lifetime: changing either is a redeploy. The script must be P2WPKH, P2WSH or P2TR, else `InvalidKeeperScript`.
 
 ### `deposit`
 
@@ -211,7 +211,7 @@ Register a BTC deposit by submitting an SPV proof. `user_pubkey` must differ fro
 
 The position is keyed by its collateral outpoint, the deposit transaction's txid and the index of the output locked under the script, and `deposit` returns it: `Outpoint { txid: BytesN<32>, vout: u32 }`, the txid in internal byte order. Every call that names a position takes that outpoint. Two outputs of one transaction are two positions; a second deposit of the same outpoint is refused with `PositionAlreadyExists`.
 
-The position stores `maturity_height`, the Bitcoin height at which the loan is due: `timelock_height` minus the `borrow_timelock_margin_blocks` in force at the deposit (4,320 by default), or zero if the margin is larger. It never changes. A deposit whose maturity is already reached is accepted: it can never borrow, and its depositor closes it with a zero `repay`. The testnet instance deployed on 2026-11-19 predates `maturity_height`, in the position and in the `deposit` event.
+The position stores `maturity_height`, the Bitcoin height at which the loan is due: `timelock_height` minus the `borrow_timelock_margin_blocks` in force at the deposit (4,320 by default), or zero if the margin is larger. It never changes. A deposit whose maturity is already reached is accepted: it can never borrow, and its depositor closes it with a zero `repay`.
 
 ```rust
 pub fn deposit(depositor: Address, block_hash: BytesN<32>, merkle_proof: Vec<BytesN<32>>, tx_index: u32, raw_tx: Bytes, p2wsh_script_pubkey: Bytes, timelock_height: u32, user_pubkey: BytesN<33>, key_sig: BytesN<65>, payout_spk: Bytes, ladder: Vec<BytesN<65>>) -> Result<Outpoint, WritzLendError>
@@ -223,7 +223,7 @@ The stored signatures are public and each needs only the protocol key's signatur
 
 The transaction must pay the deposit script in exactly one output, else `VaultOutputAmbiguous`. A transaction that pays it twice can never be registered, so that Bitcoin stays locked until its timelock: send each deposit as one output. The smallest deposit any pool can accept is 6,581 sats (`MIN_DEPOSIT_FLOOR_SATS`): below it, one of the 10 transactions would have an output under the Bitcoin dust limit.
 
-The raw transaction is carried twice in the Stellar transaction, once as an argument and once in the authorization, so the largest one a deposit can prove is about 64,000 bytes, which is about 2,060 P2WPKH outputs. The testnet instance deployed on 2026-11-19 predates `payout_spk`, `ladder`, `get_ladder`, `get_rung_tx` and the `ladder_stored` event.
+The raw transaction is carried twice in the Stellar transaction, once as an argument and once in the authorization, so the largest one a deposit can prove is about 64,000 bytes, which is about 2,060 P2WPKH outputs. The testnet instance deployed on 2026-12-30 predates `payout_spk`, `ladder`, `get_ladder`, `get_rung_tx` and the `ladder_stored` event.
 
 ### `supply_usdc`
 
@@ -243,7 +243,7 @@ pub fn withdraw_supply(supplier: Address, amount: i128) -> Result<(), WritzLendE
 
 ### `borrow`
 
-Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the `bitcoin-spv` tip to be below the position's `maturity_height` (4,320 blocks before the timelock height by default), and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. The testnet instances deployed on 2026-11-19 predate this. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero, and any borrow on a position with no stored ladder with `LadderMissing`.
+Borrow USDC against an existing BTC deposit. Every borrow, including a top-up, requires the `bitcoin-spv` tip to be below the position's `maturity_height` (4,320 blocks before the timelock height by default), and the tip to be no older than `max_tip_age_secs` (6 hours by default) by two clocks: its header time, and the ledger time it last changed (`get_tip_status`). Else `TimelockTooSoon`, `StaleBitcoinTip` when the tip is missing or its header too old, or `BitcoinTipNotUpdated` when the tip has not changed for longer than `max_tip_age_secs`. A `usdc_amount` of zero or below is refused with `InvalidBorrowAmount`, any borrow with `PoolImpaired` while the supply index is below one tenth of its starting value or `unabsorbed_loss` is not zero, and any borrow on a position with no stored ladder with `LadderMissing` (the testnet instance deployed on 2026-12-30 stores no ladder and does not require one).
 
 ```rust
 pub fn borrow(borrower: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<(), WritzLendError>
@@ -268,7 +268,7 @@ Liquidate an unpaid position that is due or undercollateralized. Only the regist
 - `Maturity`: the `bitcoin-spv` tip has reached the position's `maturity_height`, whatever its health. Reported when both hold.
 - `Price`: before that, its health ratio is below 120%.
 
-Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the position owes nothing. Both triggers need a fresh oracle price (`OraclePriceStale`, `OraclePriceUnavailable`) and work while the pool is paused. The testnet instance deployed on 2026-11-19 has only the price trigger, and its event has no `trigger`; it also opens `liquidate` to any caller after 24 hours without keeper activity, and still has the removed `keeper_heartbeat` and `set_keeper_stale_window`.
+Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the position owes nothing. Both triggers need a fresh oracle price (`OraclePriceStale`, `OraclePriceUnavailable`) and work while the pool is paused.
 
 Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
@@ -283,7 +283,7 @@ The receipt names the rung of the position's ladder the liquidation uses: the sm
 | `overshoot` | The part of `keeper_pays` above the debt, owed to the borrower. |
 | `shortfall` | Debt that `keeper_pays` leaves uncovered; zero when the rung covers. |
 
-Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays` is above `max_usdc_in`. The USDC transferred is the whole debt, not `keeper_pays`, so the call is also refused when the debt is above `max_usdc_in`. A position with no stored ladder is refused with `LadderMissing`. The testnet instance deployed on 2026-11-19 takes no `max_usdc_in`, returns no receipt and has no `quote_liquidation`.
+Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays` is above `max_usdc_in`. The USDC transferred is the whole debt, not `keeper_pays`, so the call is also refused when the debt is above `max_usdc_in`. A position with no stored ladder is refused with `LadderMissing`. The testnet instance deployed on 2026-12-30 takes no `max_usdc_in`, returns no receipt and has no `quote_liquidation`.
 
 ```rust
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
@@ -396,7 +396,7 @@ pub fn set_paused(caller: Address, paused: bool) -> Result<(), WritzLendError>
 
 ### `set_guardian`
 
-Sets the guardian, the one account besides the admin that can pause the pool, or disables the role with `None`. Admin only; emits `guardian_set`. There is no guardian until the admin sets one: the guardian is set after deployment, not by the constructor. The testnet instance deployed on 2026-11-19 predates the guardian role.
+Sets the guardian, the one account besides the admin that can pause the pool, or disables the role with `None`. Admin only; emits `guardian_set`. There is no guardian until the admin sets one: the guardian is set after deployment, not by the constructor. The testnet instance has no guardian set.
 
 ```rust
 pub fn set_guardian(caller: Address, guardian: Option<Address>) -> Result<(), WritzLendError>
@@ -620,7 +620,7 @@ Topic fields are in **bold**.
 
 `scaled_amount` is the number of scaled units minted (`supply`, rounded down) or burned (`withdraw`, rounded up, or the whole balance on a full withdrawal), and `supply_index` is the index it was scaled at, after accrual. A lender's `scaled_amount` summed over its `supply` events, minus its `withdraw` events, equals its stored scaled balance; that balance times the current supply index, divided by `10^18`, is what `get_supply_balance` returns. `total_supply_assets` is the pool's total lender assets after the call.
 
-Every admin setter emits its `_set` event with the new value. The testnet instance deployed on 2026-11-19 predates `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set` and `spv_contract_set`: on it those five setters change the configuration without an event.
+Every admin setter emits its `_set` event with the new value.
 
 ### Errors
 

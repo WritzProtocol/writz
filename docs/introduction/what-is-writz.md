@@ -63,7 +63,7 @@ Writz Lend is the only product today. Features planned for later are listed in [
 
 Writz runs on Stellar testnet today:
 
-- `bitcoin-spv` and `writz-lend` deployed on testnet, the current instances since 2026-11-19
+- `bitcoin-spv` and `writz-lend` deployed on testnet, the current instances since 2026-12-30
 - 1106 tests passing across all modules
 - Deposits and releases broadcast and confirmed on Bitcoin signet
 

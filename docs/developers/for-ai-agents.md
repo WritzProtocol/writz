@@ -25,16 +25,16 @@ NETWORK_PASSPHRASE     Test SDF Network ; September 2015
 SOROBAN_RPC_URL        https://soroban-testnet.stellar.org
 BITCOIN_NETWORK        signet
 RELAYER_URL            https://api.testnet.writz.xyz
-BITCOIN_SPV_ID         CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
-WRITZ_LEND_ID          CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+BITCOIN_SPV_ID         CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
+WRITZ_LEND_ID          CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 TEST_USDC_SAC          CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA   (USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5, 7 decimals)
-SPV_CHECKPOINT_HEIGHT  331476   (signet; only later blocks can be proven)
+SPV_CHECKPOINT_HEIGHT  337352   (signet; only later blocks can be proven)
 SOROBAN_SDK            soroban-sdk = "30"
 ```
 
 Source of truth for IDs: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md), machine-readable in [`contracts/deployments/testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json). The contracts are immutable; a new version gets a new ID there.
 
-The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Any other `bitcoin-spv` or `writz-lend` ID is superseded; do not use it. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Any other `bitcoin-spv` or `writz-lend` ID is superseded; do not use it. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
 
 ## Packages
 
@@ -152,7 +152,7 @@ The other routes the index lists (`/faucet/*`, `/metrics/onboarding`) serve the 
 **CLI** (simulation; the source account is any valid G address and is not charged):
 
 ```bash
-SPV=CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
+SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
 READER=GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT
 TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91
 curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID" > proof.json
@@ -172,7 +172,7 @@ stellar contract invoke --id $SPV --network testnet --source-account $READER --s
 import { Account, BASE_FEE, Contract, Keypair, TransactionBuilder, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 const server = new rpc.Server("https://soroban-testnet.stellar.org");
-const spv = new Contract("CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB");
+const spv = new Contract("CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX");
 const hex = (s: string) => Buffer.from(s, "hex");
 
 const txid = "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
@@ -227,7 +227,7 @@ Complete contract with tests, deployed and run against testnet: [`examples/spv-p
 ## Checklist before you answer "it works"
 
 1. `get_best_tip` returns a height near the signet tip on mempool.space.
-2. The txid is a **signet** transaction with enough confirmations, in a block above 331,476.
+2. The txid is a **signet** transaction with enough confirmations, in a block above 337,352.
 3. You passed `sorobanArgs` through unchanged (no extra byte reversal).
 4. You simulated reads (`--send=no`, `simulateTransaction`) and only signed real writes.
 5. Your contract checks the output (amount and scriptPubKey) and stores the txid.
