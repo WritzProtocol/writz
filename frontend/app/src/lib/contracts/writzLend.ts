@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { Address, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
-import { Client, type Position as RawPosition, type ProtocolState } from "@/lib/contracts/writzLendGenerated";
+import { Client, type PoolTotals, type Position as RawPosition, type ProtocolState } from "@/lib/contracts/writzLendGenerated";
 import { config, requireContract } from "@/config";
 
 /**
@@ -157,8 +157,31 @@ export async function latestLedger(): Promise<number> {
   return (await server().getLatestLedger()).sequence;
 }
 
-export async function getProtocolState(): Promise<ProtocolState> {
-  return (await writzLendClient().get_protocol_state()).result;
+type Simulated = { simulationData: { result: { retval: xdr.ScVal } } };
+
+/**
+ * `fields` of the struct a read returned, by name. The generated client
+ * decodes a struct by position, so its `result` is wrong against a deployed
+ * contract whose struct has other fields. `added` is zero where the contract
+ * predates it; any other missing field is an error.
+ */
+function structByName<T>(tx: Simulated, fields: readonly (keyof T & string)[], added: keyof T & string): T {
+  const raw = scValToNative(tx.simulationData.result.retval) as Record<string, unknown> | null;
+  const value = (f: string) => {
+    const v = raw?.[f] ?? (raw && f === added ? 0n : undefined);
+    if (v === undefined) throw new Error(`writz-lend returned no ${f}`);
+    return v;
+  };
+  return Object.fromEntries([...fields, added].map((f) => [f, value(f)])) as T;
+}
+
+/** The stored protocol state interest is projected from. */
+export async function getProtocolState(client: Pick<Client, "get_protocol_state"> = writzLendClient()): Promise<RateState> {
+  return structByName<RateState>(
+    await client.get_protocol_state(),
+    ["borrow_index", "supply_index", "index_ledger", "total_borrowed", "total_scaled_supply"],
+    "total_pending_liquidation",
+  );
 }
 
 // Outputs probed for a position known only by its txid: the most keys one
@@ -218,11 +241,11 @@ export async function readPosition(
 ): Promise<ChainPosition | null> {
   const [pos, proto, ledger] = await Promise.all([
     reads.client.get_position({ outpoint: positionOutpoint({ txid: txidDisplay, vout }) }),
-    reads.client.get_protocol_state(),
+    getProtocolState(reads.client),
     reads.latestLedger(),
   ]);
   if (!pos.result) return null;
-  const chain = toChainPosition(pos.result, proto.result, ledger);
+  const chain = toChainPosition(pos.result, proto, ledger);
   if (chain.txid !== txidDisplay.toLowerCase() || chain.vout !== vout) throw new Error("PositionMismatch");
   return chain;
 }
@@ -266,10 +289,15 @@ export interface LendPoolState extends PoolState {
   borrowRateBp: bigint;
 }
 
-export async function getLendPool(): Promise<LendPoolState> {
-  const client = writzLendClient();
+export async function getLendPool(
+  client: Pick<Client, "get_pool_totals" | "get_borrow_rate_bp"> = writzLendClient(),
+): Promise<LendPoolState> {
   const [totals, rate] = await Promise.all([client.get_pool_totals(), client.get_borrow_rate_bp()]);
-  const t = totals.result;
+  const t = structByName<PoolTotals>(
+    totals,
+    ["total_supply_assets", "total_borrowed", "reserve_usdc", "available"],
+    "pending_liquidation",
+  );
   return { totalSupplied: t.total_supply_assets, totalBorrowed: t.total_borrowed, available: t.available, borrowRateBp: rate.result };
 }
 

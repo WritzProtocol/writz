@@ -1918,7 +1918,7 @@ fn deploy_pool_with<'a>(
     let id = env.register(
         writz_lend::WritzLendContract,
         (
-            Address::generate(env),
+            d.light.admin.clone(),
             d.light.client.address.clone(),
             d.usdc.clone(),
             oracle.clone(),
@@ -2203,6 +2203,27 @@ fn settle_rejects_another_transaction() {
     };
     assert_eq!(l.refusal(&deposit), MISMATCH);
     assert_eq!(l.settle(&l.mine(&env, &l.rung_tx, 0)), Ok(()));
+}
+
+#[test]
+fn settle_after_a_repoint_needs_the_light_client_that_saw_the_rung() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let proof = l.mine(&env, &l.rung_tx, 0);
+    let old = &l.d.light;
+    let tip = old.client.get_best_tip().unwrap();
+
+    // A new light client whose checkpoint is above the old tip, two blocks on.
+    let next = mine_chain(&env, &tip.hash.to_array(), &roots_tagged(0x70, 2), T0 + 400);
+    let id = env.register(BitcoinSpvContract, (old.admin.clone(), EASY_TEST_BITS, MAINNET_TTL, MAINNET_TTL));
+    let fresh = BitcoinSpvContractClient::new(&env, &id);
+    fresh.set_checkpoint(&old.admin, &(tip.height + 1), &hash_header(&env, &next[0]), &EASY_TEST_BITS, &(T0 + 400), &T0);
+    fresh.submit_headers(&to_sdk_headers(&env, &next[1..]));
+
+    l.pool.set_spv_contract(&old.admin, &id);
+    assert_eq!(l.refusal(&proof), SPVError::HeaderNotFound as u32);
+    l.pool.set_spv_contract(&old.admin, &old.client.address);
+    assert_eq!(l.settle(&proof), Ok(()));
 }
 
 #[test]

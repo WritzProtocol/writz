@@ -105,6 +105,7 @@
   {"rule": "A liquidation settles only on a proof of the selected rung", "crate": "bitcoin-spv", "test": "test::settle_is_refused_during_a_chain_switch"},
   {"rule": "A liquidation settles only on a proof of the selected rung", "crate": "bitcoin-spv", "test": "test::settle_rejects_a_bad_merkle_proof"},
   {"rule": "A liquidation settles only on a proof of the selected rung", "crate": "bitcoin-spv", "test": "test::settle_needs_the_block_depth_recorded"},
+  {"rule": "An open liquidation settles only on the light client that saw its rung", "crate": "bitcoin-spv", "test": "test::settle_after_a_repoint_needs_the_light_client_that_saw_the_rung"},
   {"rule": "A liquidation settles once", "crate": "bitcoin-spv", "test": "test::settle_twice_is_refused"},
   {"rule": "Anyone can settle a liquidation", "crate": "bitcoin-spv", "test": "test::anyone_can_settle"},
   {"rule": "What the keeper paid above the debt goes to the borrower", "crate": "writz-lend", "test": "test::escrow::overshoot_goes_to_the_borrower"},

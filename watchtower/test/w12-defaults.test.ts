@@ -261,6 +261,25 @@ describe("W12 unpaid loans and write-off", () => {
     expect((await run(stellar, sources(W - 2_000), store)).inconclusive).toEqual([]);
   });
 
+  test("reads a position being liquidated only after every other one", async () => {
+    const stuck = ["a1", "a2"].map((b) => b.repeat(32));
+    const { stellar, tip } = chainState(W - 2_000, {
+      [stuck[0]!]: position("Liquidating", 1n, TIMELOCK - 500),
+      [stuck[1]!]: position("Liquidating", 1n, TIMELOCK - 400),
+      [TXID]: position(),
+    });
+    const store = storeWith(...stuck, TXID);
+    const { chain, calls } = fakeChain();
+    await run(stellar, sources(W - 2_000), store, chain);
+    tip.height = W;
+    // A loan never read may be in default: it goes before them too.
+    stellar.reads.set(`${LEND_ID}.get_position(${internalHex(OTHER)}:${VOUT})`, position("Active", 1n, TIMELOCK - 10));
+    store.recordDeposit({ txid: OTHER, vout: VOUT, eventId: "later", ledger: 9, closedAtMs: 0 });
+    const { inconclusive } = await run(stellar, sources(W), store, chain, { WATCHTOWER_W12_READS_PER_RUN: "2" });
+    expect(calls).toEqual([OTHER, TXID]);
+    expect(inconclusive).toEqual(["2 positions left unread: more than WATCHTOWER_W12_READS_PER_RUN need reading"]);
+  });
+
   test("a position that cannot be read, or a light client without a tip, makes the run inconclusive", async () => {
     const { stellar, tip } = chainState(W);
     stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("rpc down"));

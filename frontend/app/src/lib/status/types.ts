@@ -96,6 +96,8 @@ export type PositionStatus =
   | { kind: "released"; btcTxid: string }
   /** `txHash` is null while the liquidation transaction has not been found (older than the RPC event window). */
   | { kind: "liquidated"; txHash: string | null }
+  /** The liquidator's USDC is in escrow and the outcome is open: no debt to repay, nothing to borrow against. */
+  | { kind: "liquidating" }
   /** Not repaid by 287 Bitcoin blocks before the timelock: the debt was written off, and only the timelock path can move the BTC. */
   | { kind: "defaulted" };
 

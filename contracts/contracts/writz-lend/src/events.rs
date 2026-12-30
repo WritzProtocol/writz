@@ -266,7 +266,7 @@ pub struct RelayerSetEvent {
 }
 
 /// Emitted when the admin changes the `bitcoin-spv` contract that verifies
-/// deposits - see `set_spv_contract`.
+/// deposits and liquidation settlements - see `set_spv_contract`.
 #[contractevent(topics = ["spv_contract_set"])]
 pub struct SpvContractSetEvent {
     #[topic]

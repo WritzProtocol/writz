@@ -174,9 +174,9 @@ describe("derivePositionStatus, one test per status", () => {
     });
   });
 
-  test("a loan being liquidated reads as liquidated, with its debt still on chain", () => {
+  test("a loan being liquidated is not liquidated yet, with its debt still on chain", () => {
     const chain = openChain({ status: "liquidating", debtStroops: 1_000_000_000n });
-    expect(kindOf(inputs({ position: position() }, chain))).toEqual({ kind: "liquidated", txHash: null });
+    expect(kindOf(inputs({ position: position() }, chain))).toEqual({ kind: "liquidating" });
   });
 
   test("reclaimable: overlay once the tip reaches the timelock and the output is unspent", () => {

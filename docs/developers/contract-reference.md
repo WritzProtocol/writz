@@ -300,7 +300,7 @@ Settles an open liquidation on an SPV proof that the selected rung confirmed on 
 
 - The keeper's USDC, up to the debt, becomes liquidity of the lenders.
 - `overshoot` is sent to the position's depositor. If that account cannot receive USDC (no trustline, at its limit, not authorized), the settlement still goes ahead and the amount waits in `Escrow::overshoot_due` for `claim_overshoot`.
-- `shortfall` is a loss, absorbed in the order `write_off` uses: the reserve, then every lender through `supply_index`, then `unabsorbed_loss`. It can impair the pool the same way.
+- `shortfall` is a loss, absorbed in the order `write_off` uses: the reserve, then every lender through `supply_index`, then `unabsorbed_loss`. It can impair the pool the same way. It is known since `liquidate` but taken only at settlement: a lender who withdraws in between does not bear it, and one who supplies in between does.
 - The position becomes `Liquidated` with `usdc_debt` zero, the escrow `Settled`, and a `liquidation_settled` event records the proof and the split.
 
 Refused with `EscrowNotFound` when the position was never liquidated, `EscrowNotOpen` when its escrow is already settled, and `SettlementTxMismatch` when the proven transaction is not the selected rung. When the proof itself does not hold, the call fails with the code of the `bitcoin-spv` error (`MerkleProofInvalid`, `InsufficientConfirmations`, `NotOnBestChain`, `BlockDepthUnknown`, `ReorgPending`), which is not a `WritzLendError` even where the numbers coincide.
@@ -420,7 +420,7 @@ pub fn set_entry_ttl(caller: Address, entry_ttl_ledgers: u32) -> Result<(), Writ
 
 ### `set_spv_contract`
 
-Updates the `bitcoin-spv` contract address used for deposit verification. Admin only. It affects only deposits submitted after the change: an earlier deposit's SPV proof was already verified against the previous contract. Emits `spv_contract_set`.
+Updates the `bitcoin-spv` contract every later call reads: the proofs of `deposit` and `settle_liquidation`, and the Bitcoin tip. Admin only. Deposits already credited are not verified again. An open escrow settles against the contract set when the proof is submitted, and a rung mined at or below the new contract's checkpoint can never be proven there: change it only while `total_pending_liquidation` is zero. Pointing back to the previous contract makes the escrow provable again. Emits `spv_contract_set`.
 
 ```rust
 pub fn set_spv_contract(caller: Address, new_spv_contract: Address) -> Result<(), WritzLendError>

@@ -143,6 +143,8 @@ export interface LoanRecord {
   timelockHeight: number | null;
   /** `Closed`, `Liquidated` or `Defaulted` once read so: it is not read again. */
   finalStatus: string | null;
+  /** Read as `Liquidating` the last time. */
+  liquidating: boolean;
 }
 
 /** A `write_off` transaction W12 sent and saw confirmed. */
@@ -197,6 +199,10 @@ export class StateStore {
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { create: true, strict: true });
     this.db.exec("PRAGMA journal_mode = WAL");
+    const loanColumns = this.db.query<{ name: string }, []>("PRAGMA table_info(loans)").all();
+    if (loanColumns.length > 0 && !loanColumns.some((c) => c.name === "liquidating")) {
+      this.db.exec("ALTER TABLE loans ADD COLUMN liquidating INTEGER NOT NULL DEFAULT 0");
+    }
     const depositColumns = this.db.query<{ name: string }, []>("PRAGMA table_info(deposits)").all();
     if (depositColumns.length > 0 && !depositColumns.some((c) => c.name === "vout")) {
       throw new Error(
@@ -295,7 +301,8 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS loans (
         txid TEXT PRIMARY KEY,
         timelock_height INTEGER,
-        final_status TEXT
+        final_status TEXT,
+        liquidating INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS write_offs (
         txid TEXT PRIMARY KEY,
@@ -565,21 +572,21 @@ export class StateStore {
   /**
    * Every position W12 still follows: each deposit recorded, whatever its
    * W9 verdict, not yet read as closed, liquidated or written off, oldest
-   * deposit first, with its output index and its timelock height once read.
+   * deposit first, with its output index and what the last read found.
    */
   openLoans(): (LoanRecord & { vout: number })[] {
     return this.db
-      .query<{ txid: string; vout: number; timelock_height: number | null; final_status: string | null }, []>(
-        "SELECT d.txid, d.vout, l.timelock_height, l.final_status FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
+      .query<{ txid: string; vout: number; timelock_height: number | null; final_status: string | null; liquidating: number | null }, []>(
+        "SELECT d.txid, d.vout, l.timelock_height, l.final_status, l.liquidating FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
       )
       .all()
-      .map((r) => ({ txid: r.txid, vout: r.vout, timelockHeight: r.timelock_height, finalStatus: r.final_status }));
+      .map((r) => ({ txid: r.txid, vout: r.vout, timelockHeight: r.timelock_height, finalStatus: r.final_status, liquidating: r.liquidating === 1 }));
   }
 
   setLoan(l: LoanRecord): void {
     this.db
-      .query("INSERT INTO loans (txid, timelock_height, final_status) VALUES (?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status")
-      .run(l.txid, l.timelockHeight, l.finalStatus);
+      .query("INSERT INTO loans (txid, timelock_height, final_status, liquidating) VALUES (?, ?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status, liquidating = excluded.liquidating")
+      .run(l.txid, l.timelockHeight, l.finalStatus, l.liquidating ? 1 : 0);
   }
 
   /** Record a confirmed write-off; the first one recorded for a position is kept. */

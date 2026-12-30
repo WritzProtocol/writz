@@ -712,9 +712,9 @@ impl WritzLendContract {
     /// The contract pulls exactly `max_usdc_in`, the amount the keeper signed
     /// for, and sends back `max_usdc_in - keeper_pays` in the same call:
     /// `keeper_pays` changes with the debt every ledger, so a signature over
-    /// the exact amount would not match by the time the call lands. The keeper must hold `max_usdc_in`.
-    /// Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays`
-    /// is above it.
+    /// the exact amount would not match by the time the call lands. The
+    /// keeper must hold `max_usdc_in`. Refused with `SlippageExceeded`, and
+    /// nothing moved, when `keeper_pays` is above it.
     ///
     /// On success:
     /// - `keeper_pays` is in escrow, where it can be neither lent nor
@@ -834,7 +834,9 @@ impl WritzLendContract {
     ///   ahead and the amount waits in `Escrow::overshoot_due` for
     ///   `claim_overshoot`.
     /// - `shortfall`, the debt not even the top rung covered, is absorbed by
-    ///   `loss::absorb_loss`: the reserve first, then every lender.
+    ///   `loss::absorb_loss`: the reserve first, then every lender. It is
+    ///   known since `liquidate` but taken only here: a lender who withdraws
+    ///   in between does not bear it, and one who supplies in between does.
     /// - The escrow is `Settled` and the position `Liquidated`, with
     ///   `usdc_debt` zero.
     ///
@@ -1262,10 +1264,15 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Updates the bitcoin-spv contract address used for deposit verification.
-    /// Admin only. Changing this mid-flight affects only deposits submitted
-    /// after the change - an in-flight deposit's SPV proof was already
-    /// verified against the previous contract by the time this would run.
+    /// Updates the bitcoin-spv contract every later call reads: the proofs of
+    /// `deposit` and `settle_liquidation`, and the Bitcoin tip. Admin only.
+    /// Deposits already credited are not verified again.
+    ///
+    /// An open escrow settles against the contract set when the proof is
+    /// submitted, not when it was opened, and a rung mined at or below the
+    /// new contract's checkpoint can never be proven there. Change it only
+    /// while `total_pending_liquidation` is zero; pointing back to the
+    /// previous contract makes the escrow provable again.
     pub fn set_spv_contract(
         env: Env,
         caller: Address,
