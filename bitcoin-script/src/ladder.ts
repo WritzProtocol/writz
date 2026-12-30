@@ -305,7 +305,8 @@ function recoversTo(sighash: Buffer, sig65: Buffer, pubkey: Buffer): boolean {
   if (recoveryId > 3) return false;
   try {
     const recovered = ecc.recover(sighash, sig65.subarray(0, 64), recoveryId as 0 | 1 | 2 | 3, true);
-    return recovered !== null && pubkey.equals(recovered);
+    // ecc returns a Uint8Array, which the Buffer browsers use refuses to compare.
+    return recovered !== null && Buffer.from(recovered).equals(pubkey);
   } catch {
     return false; // r or s out of range, or no point for this r and recovery id
   }

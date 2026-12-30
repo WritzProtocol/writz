@@ -211,6 +211,19 @@ describe('ladder signatures', () => {
     });
   });
 
+  test("signatures are accepted with a browser's Buffer, whose equals takes only a Buffer", () => {
+    const { equals } = Buffer.prototype;
+    Buffer.prototype.equals = function (other: Uint8Array) {
+      if (!Buffer.isBuffer(other)) throw new TypeError('Argument must be a Buffer');
+      return equals.call(this, other);
+    };
+    try {
+      expect(ladderSubmission(signedLadder(), user.publicKey)).toHaveLength(10);
+    } finally {
+      Buffer.prototype.equals = equals;
+    }
+  });
+
   test('submission refuses non-ALL and high-S', () => {
     const { unsignedTx, psbt, sighash } = buildLadder(params)[0]!;
     const script = psbt.data.inputs[0]!.witnessScript!;
