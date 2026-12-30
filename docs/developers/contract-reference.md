@@ -432,7 +432,7 @@ pub fn set_oracle(caller: Address, new_oracle: Address) -> Result<(), WritzLendE
 
 ### `set_entry_ttl`
 
-Sets how long per-user entries (positions, supply balances, release PSBTs) are kept live, in ledgers. Admin only, same bounds as the constructor's `entry_ttl_ledgers` (17,280 to 3,110,400, else `InvalidEntryTtl`). Applies to entries written or touched after the change only; emits `entry_ttl_set`.
+Sets how long per-user entries (positions, supply balances, release PSBTs) are kept live, in ledgers. A new position and its ladder live longer than this when their timelock is further away (see [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management)). Admin only, same bounds as the constructor's `entry_ttl_ledgers` (17,280 to 3,110,400, else `InvalidEntryTtl`). Applies to entries written or touched after the change only; emits `entry_ttl_set`.
 
 ```rust
 pub fn set_entry_ttl(caller: Address, entry_ttl_ledgers: u32) -> Result<(), WritzLendError>
@@ -637,7 +637,7 @@ pub fn get_pool_totals() -> PoolTotals // { total_supply_assets, total_borrowed,
 
 ### `refresh_position_ttl`
 
-Extend the TTL of a position entry, and of its ladder and escrow, to the full `entry_ttl_ledgers` window (180 days on mainnet).
+Extend the TTL of a position entry, and of its ladder, escrow and rung co-signature, to the full `entry_ttl_ledgers` window (180 days on mainnet).
 
 ```rust
 pub fn refresh_position_ttl(outpoint: Outpoint) -> bool

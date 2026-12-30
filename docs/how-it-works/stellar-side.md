@@ -156,7 +156,9 @@ The transaction that creates an entry pays rent for its whole window, at the rat
 
 | Entry type | Contract | TTL window | Mainnet | Testnet |
 |---|---|---|---|---|
-| Position, its ladder and its liquidation escrow (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
+| Position and its ladder (by outpoint) | writz-lend | until the timelock, at least `entry_ttl_ledgers` and at most 180 days | 180 days | 40 to 180 days |
+| Rung co-signature (by outpoint) | writz-lend | the same, counted from the liquidation | 180 days | 40 to 180 days |
+| Liquidation escrow (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Per-lender supply balances | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Published release PSBT (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Header and height index (two per block) | bitcoin-spv | `header_ttl_ledgers` | 90 days | 7 days |
@@ -164,6 +166,8 @@ The transaction that creates an entry pays rent for its whole window, at the rat
 | Config / Protocol accounting | writz-lend | fixed | 90 days | 90 days |
 | Contract instance and code | writz-lend, bitcoin-spv | fixed | 90 days | 90 days |
 | Config / Checkpoint / best tip | bitcoin-spv | fixed | 90 days | 90 days |
+
+A liquidation needs the position and its pre-signed transactions until the timelock, so `deposit` keeps both live until then, at 120 ledgers per Bitcoin block, or for 180 days, the most the network allows, when the timelock is further away (about 25,920 blocks). A longer lock stays live as long as someone extends it again: any borrow, repayment or liquidation in the last third of the window does, and so does `refresh_position_ttl`. The depositor pays that rent, so on a network with expensive rent a deposit costs less with a nearer timelock. The testnet instance deployed on 2026-12-30 predates this rule: it gives every position the 40 days.
 
 The testnet contracts were redeployed with these parameters on 2026-10-25, after testnet rent rose sharply: a deposit was charged about 428 XLM in fees on the previous contracts, which used the mainnet windows, and about 89 XLM with the testnet windows (measured 2026-10-25). Positions on the previous contracts were closed and their BTC released. The constructor arguments are in the [Contract reference](/developers/contract-reference).
 

@@ -124,5 +124,12 @@
   {"rule": "A liquidation's shortfall is absorbed by the reserve, then the lenders", "crate": "writz-lend", "test": "test::escrow::shortfall_is_absorbed_by_the_reserve_then_the_lenders"},
   {"rule": "A settlement works while paused, on an old tip and past the timelock", "crate": "writz-lend", "test": "test::escrow::settlement_works_while_paused_on_an_old_tip_and_past_the_timelock"},
   {"rule": "A depositor that cannot receive USDC never blocks a settlement, and claims its overshoot once", "crate": "writz-lend", "test": "test::escrow::a_depositor_that_cannot_receive_never_blocks_the_lenders"},
-  {"rule": "An escrow is extended whenever its position is, and never read as absent", "crate": "writz-lend", "test": "test::escrow::the_escrow_is_extended_and_restored_with_its_position"}
+  {"rule": "An escrow is extended whenever its position is, and never read as absent", "crate": "writz-lend", "test": "test::escrow::the_escrow_is_extended_and_restored_with_its_position"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_window_is_the_time_to_the_timelock_within_its_bounds"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_ttl_reaches_the_timelock"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_ttl_capped_at_network_maximum"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_ttl_covers_the_demo_timelock"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_ttl_at_least_the_entry_window"},
+  {"rule": "A position and its ladder are kept live until the timelock, up to the network maximum", "crate": "writz-lend", "test": "test::lifetime::ladder_extended_when_position_is_read"},
+  {"rule": "A co-signature is kept live until the timelock and refreshed with its position", "crate": "writz-lend", "test": "test::lifetime::refresh_position_ttl_extends_ladder_and_cosignature"}
 ]
