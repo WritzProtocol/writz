@@ -13,7 +13,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * configuration events and the last configuration entry hashes; W11 what it
  * last found for each position's collateral; W12 each position's timelock
  * height, the write-offs it sent, the fees its key signed for over the
- * last day, each position's failed sends and the run of failed sends. In pause mode the guardian keeps
+ * last day, each position's failed sends and the run of failed sends; W14
+ * the liquidations it follows. In pause mode the guardian keeps
  * every incident it paused for, so a restart never pauses twice for one.
  */
 
@@ -304,6 +305,13 @@ export class StateStore {
         final_status TEXT,
         liquidating INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS liquidations (
+        txid TEXT NOT NULL,
+        vout INTEGER NOT NULL,
+        opened_tip INTEGER NOT NULL,
+        ledger INTEGER NOT NULL,
+        PRIMARY KEY (txid, vout)
+      );
       CREATE TABLE IF NOT EXISTS write_offs (
         txid TEXT PRIMARY KEY,
         tx_hash TEXT NOT NULL,
@@ -587,6 +595,33 @@ export class StateStore {
     this.db
       .query("INSERT INTO loans (txid, timelock_height, final_status, liquidating) VALUES (?, ?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status, liquidating = excluded.liquidating")
       .run(l.txid, l.timelockHeight, l.finalStatus, l.liquidating ? 1 : 0);
+  }
+
+  /** Record a liquidation that was opened; a later one of the same position replaces it. */
+  recordLiquidation(l: { txid: string; vout: number; openedTip: number; ledger: number }): void {
+    this.db
+      .query(
+        "INSERT INTO liquidations (txid, vout, opened_tip, ledger) VALUES (?, ?, ?, ?) ON CONFLICT (txid, vout) DO UPDATE SET opened_tip = excluded.opened_tip, ledger = excluded.ledger WHERE excluded.ledger > ledger",
+      )
+      .run(l.txid, l.vout, l.openedTip, l.ledger);
+  }
+
+  /** Liquidations recorded and not seen settled or refunded, oldest first, then positions W12 last read as being liquidated without a recorded event. */
+  openLiquidations(): { txid: string; vout: number; openedTip: number | null }[] {
+    return this.db
+      .query<{ txid: string; vout: number; opened_tip: number | null }, []>(
+        `SELECT txid, vout, opened_tip, ledger FROM liquidations
+         UNION ALL
+         SELECT d.txid, d.vout, NULL, NULL FROM loans l JOIN deposits d ON d.txid = l.txid
+         WHERE l.liquidating = 1 AND NOT EXISTS (SELECT 1 FROM liquidations q WHERE q.txid = d.txid AND q.vout = d.vout)
+         ORDER BY ledger NULLS LAST, txid, vout`,
+      )
+      .all()
+      .map((r) => ({ txid: r.txid, vout: r.vout, openedTip: r.opened_tip }));
+  }
+
+  closeLiquidation(txid: string, vout: number): void {
+    this.db.query("DELETE FROM liquidations WHERE txid = ? AND vout = ?").run(txid, vout);
   }
 
   /** Record a confirmed write-off; the first one recorded for a position is kept. */

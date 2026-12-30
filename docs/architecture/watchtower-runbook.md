@@ -98,6 +98,19 @@ An open loan is still unpaid as its write-off height W (`timelock_height` - 287)
 - **When to pause.** Never for W12: a default is a credit loss, and a pause does not collect it. Repeated defaults are a reason to review the liquidation margin, `borrow_timelock_margin_blocks`, and the keeper's reliability.
 - **Resume.** Nothing to lift. Record the position, the debt written off and the `written_off` event's split between reserve and lenders.
 
+### Stuck liquidation (W14)
+
+A liquidation is open and has stopped halfway: the keeper's USDC is in escrow and the lenders are not paid. The alert names the position (`txid:vout`), the Bitcoin transaction the liquidation selected and the step that is missing. `page` means it has been open for more than 144 blocks, or could have been settled for 6 blocks or more. `critical` means 144 blocks or fewer are left to `timelock_height`; once Bitcoin reaches it, the borrower can also spend the collateral.
+
+- **Confirm.** Read `get_escrow` (`status`, `rung_txid`, `opened_tip`) and `get_position` (`timelock_height`), and look up `rung_txid` on an independent source. The contract returns it in internal byte order, reversed from what explorers show.
+- **Not co-signed.** The protocol signer has not signed the selected transaction. Check the signer and submit its signature with `publish_rung_cosignature`: any account may send it, and the contract accepts only a valid signature for the selected transaction.
+- **Co-signed and not seen on Bitcoin.** Read the complete transaction with `get_liquidation_tx` and broadcast it. Anyone can. If the node refuses it for its fee, broadcast it together with a child transaction that spends its anchor output and pays the fee of both.
+- **Unconfirmed.** Raise its fee with a child transaction that spends its anchor output. If it already has some confirmations, wait for `min_confirmations`.
+- **Confirmed and not settled.** Submit the proof with `settle_liquidation`. Anyone can, and it works while the pool is paused and with an old tip. If the light client has not reached the block, follow [Tip lag and relayer health](#tip-lag-and-relayer-health-w2-w7) first.
+- **Critical.** Do the missing step now, by hand if the service that should do it is down. Once the borrower's time-lock exit confirms, the selected transaction can no longer confirm and the escrow has no way to settle: record the position, the debt and the USDC in escrow, tell the keeper, and escalate to the admin. [Collateral spent while its loan is open](#collateral-spent-while-its-loan-is-open-w11) alerts on that spend.
+- **When to pause.** Never for W14: a pause stops neither a liquidation nor the time lock.
+- **Resume.** Nothing to lift. The alert clears when the escrow settles. Record which step was missing and for how long.
+
 ### Pools on one protocol key with different light clients (W13)
 
 Two or more unpaused `writz-lend` pools that share a protocol key point at different `bitcoin-spv` instances. Each light client keeps its own registry of credited Bitcoin outputs, so one output could be credited in each pool: the state the [Contract migration runbook](/architecture/contract-migration-runbook) forbids. W13 leaves paused pools out, since they take no deposits; for a paused pool that still has open positions, the checkpoint fence of the migration runbook remains the protection.
