@@ -109,7 +109,7 @@ export async function horizonDepositCalls(
 
 /** The local status hint a chain position implies; a release this device sent is kept. */
 function localStatus(chain: ChainPosition, prior?: Position): Position["status"] {
-  if (chain.status === "liquidated") return "liquidated";
+  if (chain.status === "liquidated" || chain.status === "liquidating") return "liquidated";
   if (chain.status === "defaulted") return "defaulted";
   if (prior?.status === "released") return "released";
   return chain.status;

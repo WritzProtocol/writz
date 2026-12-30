@@ -13,7 +13,7 @@
 
 ## The pause
 
-A pause stops new deposits, borrows and USDC supply on `writz-lend`. `repay`, `withdraw_supply`, `liquidate` and `publish_release_psbt` keep working, and every borrower can still spend the time-lock path with their own key. It changes nothing in `bitcoin-spv`.
+A pause stops new deposits, borrows and USDC supply on `writz-lend`. `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `claim_overshoot` and `publish_release_psbt` keep working, and every borrower can still spend the time-lock path with their own key. It changes nothing in `bitcoin-spv`.
 
 - **Automatic.** With pause mode on (`WATCHTOWER_PAUSE_MODE=on`), the watchtower calls `guardian_pause` for every new incident: a `critical` finding of W1, W2 (6 blocks or 2 hours), W3, W5, W6 (6 blocks or more), W9, W10 (its critical cap share) or W11 (spent below the time lock). The call is sent for every new incident whatever the pool's state; on a pool already paused it changes nothing. Each pause arrives as a `critical` notice from `guardian` with its transaction hash and the incidents it covers. A `page` finding never pauses.
 - **Manual.** The admin pauses with `set_paused(admin, true)` whenever a procedure below says to pause and the pool is not paused yet, including when pause mode is off.
@@ -72,6 +72,7 @@ The light client's checkpoint differs from Bitcoin (W1), or a header on its best
 The Bitcoin output backing an open position has been spent.
 
 - **Confirm.** Check the spending transaction and its block on two independent sources, and read the position again with `get_position`: a position already released or liquidated is not an incident.
+- **Spent while being liquidated.** A `Liquidating` position has one expected spend, the transaction `get_escrow` names in `rung_txid`, and only another one raises this. No height makes it expected: the keeper's USDC stays in escrow for a transaction that can no longer confirm. Below the time lock treat it as a signer compromise, as below; tell the keeper in both cases.
 - **Spent below the time lock.** Only the cooperative path, which needs the protocol's co-signature, can spend the output before `timelock_height`. Treat it as a signer compromise:
   1. Pause, if the watchtower has not.
   2. Rotate the protocol keys. The protocol Bitcoin key is a `writz-lend` constructor argument (`protocol_pubkey`) with no setter, so a new key means a new `writz-lend`, deployed with it, through the [Contract migration runbook](/architecture/contract-migration-runbook) (Track 2), and the relayer configured with the new signer. The relayer account is replaced with `set_relayer`, and with `set_submitter` on `bitcoin-spv` if the same account submits headers.
@@ -82,7 +83,7 @@ The Bitcoin output backing an open position has been spent.
 
 ### Unpaid loan and write-off (W12)
 
-An open loan is still unpaid as its write-off height W (`timelock_height` - 287) approaches, or it is in default: the light client's tip has reached W with the debt outstanding. The loan reached its maturity long before (`maturity_height`, 4,320 blocks before `timelock_height` by default), so up to W - 1 the registered keeper, and nobody else, can still liquidate it whatever its health; from W liquidation is closed, anyone may call `write_off`, and the borrower can reclaim the Bitcoin alone from `timelock_height` + 1.
+An open loan is still unpaid as its write-off height W (`timelock_height` - 287) approaches, or it is in default: the light client's tip has reached W with the debt outstanding. The loan reached its maturity long before (`maturity_height`, 4,320 blocks before `timelock_height` by default), so up to W - 1 the registered keeper, and nobody else, can still liquidate it whatever its health; from W liquidation is closed, anyone may call `write_off`, and the borrower can reclaim the Bitcoin alone from `timelock_height` + 1. A `Liquidating` position raises nothing here: its debt is covered by the USDC in escrow and `write_off` refuses it.
 
 - **Confirm.** Read the position with `get_position` (status, `usdc_debt`, `timelock_height`) and the light client's tip with `get_best_tip`, and compare that tip with an independent source.
 - **Unpaid, 1,008 blocks or fewer before write-off (`page`).** The debt can still be collected, but the loan has been liquidatable since its maturity and the keeper has not liquidated it. Only the registered keeper can: while it is absent the loan runs to write-off unless it is repaid. Check that it is running, and that the BTC price and the light client's tip are fresh: `liquidate` is refused without either. The testnet instance deployed on 2026-11-19 predates liquidation at maturity: there a healthy position cannot be liquidated and defaults if it is not repaid, and any caller can liquidate once the keeper has been inactive for 24 hours.

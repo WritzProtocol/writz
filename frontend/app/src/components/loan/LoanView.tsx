@@ -180,8 +180,9 @@ export function LoanView({ m }: { m: LoanModel }) {
   const checking = status.kind === "checking";
   const liq = liquidationPriceFor(collateral, debt);
   const released = status.kind === "released" || status.kind === "releasing";
+  const liquidation = status.kind === "liquidating" || status.kind === "liquidated";
   // A closed loan has nothing left to reclaim; don't point a liquidated borrower at the timelock.
-  const closed = released || status.kind === "liquidated";
+  const closed = released || liquidation;
   const landedElsewhere =
     m.action && m.action !== "release" && m.flow.phase === "settled" && !stepTwoOpen && (m.action !== tab || !tabs[tab].enabled);
 
@@ -218,7 +219,7 @@ export function LoanView({ m }: { m: LoanModel }) {
       </Notice>
     ) : null,
   ].filter(Boolean);
-  const hasNums = risk || status.kind === "liquidated";
+  const hasNums = risk || liquidation;
   const rows = [hasNums ? "risk nums" : "risk side", notes.length > 0 ? (hasNums ? "notes notes" : "notes side") : null, hasActions ? "acts side" : hasNums ? "side ." : null].filter(
     (r): r is string => r !== null,
   );
@@ -296,15 +297,15 @@ export function LoanView({ m }: { m: LoanModel }) {
               </dd>
             </div>
           </Enter>
-        ) : status.kind === "liquidated" ? (
+        ) : liquidation ? (
           <Enter as="dl" name="nums" step={3} className={ln.nums}>
             <div>
               <dt>Collateral</dt>
               <dd className="mono">{formatBtc(collateral)} BTC</dd>
             </div>
             <div>
-              <dt>You owe</dt>
-              <dd className="mono">0.00 USDC</dd>
+              <dt>{status.kind === "liquidating" ? "Debt" : "You owe"}</dt>
+              <dd className="mono">{status.kind === "liquidating" ? formatUsdc(debt) : "0.00"} USDC</dd>
             </div>
           </Enter>
         ) : null}

@@ -2,11 +2,14 @@ import { describe, expect, mock, test } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Client as WritzLendClient } from "writz-lend";
 import { assertDataDirFree, claimDataDir } from "../src/data-lock";
 import type { LendEventsCycleDeps } from "../src/lend-events/poller";
 import { openLendEventStore, type LendEventRow } from "../src/lend-events/store";
 import { RebuildMismatch, rebuildLendState, type RebuildServer } from "../src/lend-rebuild/rebuild";
 import { outpointKey, replay } from "../src/lend-rebuild/replay";
+import { totalScaledSupplyOf } from "../src/lend-rebuild/protocol-state";
 import type { LendChainReader } from "../src/lend-rebuild/verify";
 import { openReleaseStore } from "../src/repay-watcher/release-store";
 
@@ -264,5 +267,30 @@ describe("data dir lock", () => {
 
   test("a directory with no marker is free", () => {
     expect(() => assertDataDirFree(fs.mkdtempSync(path.join(os.tmpdir(), "lock-")))).not.toThrow();
+  });
+});
+
+describe("total scaled supply", () => {
+  const retvalOf = (fields: Record<string, bigint>) => {
+    const type = Object.fromEntries(Object.keys(fields).map((k) => [k, ["symbol", "i128"]]));
+    return xdr.ScVal.fromXDR(nativeToScVal(fields, { type }).toXDR("base64"), "base64");
+  };
+  const older = { borrow_index: 1n, index_ledger: 2n, last_keeper_heartbeat: 3n, reserve_usdc: 4n, supply_index: 5n, total_borrowed: 6n, total_scaled_supply: 700n };
+  const newer = { borrow_index: 1n, index_ledger: 2n, recovery_index: 3n, reserve_usdc: 4n, supply_index: 5n, total_borrowed: 6n, total_pending_liquidation: 7n, total_scaled_supply: 700n, unabsorbed_loss: 8n };
+
+  test("is read by name from a contract with and without the newer fields", () => {
+    expect(totalScaledSupplyOf(retvalOf(older))).toBe(700n);
+    expect(totalScaledSupplyOf(retvalOf(newer))).toBe(700n);
+  });
+
+  test("the generated decoder misreads the older struct", () => {
+    const client = new WritzLendClient({ contractId: "CCMSOCBVX2S645MQFFXJRHVHRWH2NY62KLOJXNDYFOJRYHIC47EO6ZZK", networkPassphrase: "test", rpcUrl: "https://rpc.example" });
+    expect(client.spec.funcResToNative("get_protocol_state", retvalOf(older).toXDR("base64")).total_scaled_supply).not.toBe(700n);
+  });
+
+  test("is an error when the contract returns none", () => {
+    const { total_scaled_supply: _, ...rest } = newer;
+    expect(() => totalScaledSupplyOf(retvalOf(rest))).toThrow("no total_scaled_supply");
+    expect(() => totalScaledSupplyOf(xdr.ScVal.scvVoid())).toThrow("no total_scaled_supply");
   });
 });

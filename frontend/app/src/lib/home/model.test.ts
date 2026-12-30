@@ -63,6 +63,10 @@ describe("sortLoans", () => {
     expect(closed.map((l) => l.position.index)).toEqual([2, 6]);
   });
 
+  test("a loan being liquidated is not a closed one", () => {
+    expect(sortLoans([loan(0, { kind: "liquidating" })]).open).toHaveLength(1);
+  });
+
   test("a loan still being checked stays with the open ones", () => {
     const { open, closed } = sortLoans([loan(0, { kind: "checking", missing: ["position"] })]);
     expect(open).toHaveLength(1);

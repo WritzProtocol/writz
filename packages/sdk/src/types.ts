@@ -118,10 +118,20 @@ export interface ProtocolState {
    * contracts deployed before `cover_loss` existed.
    */
   recoveryIndex: bigint;
+  /**
+   * Debt of every open liquidation escrow. It left `totalBorrowed`, earns no
+   * interest, and is not liquidity until its liquidation settles. `0n` on
+   * contracts deployed before the escrow existed.
+   */
+  totalPendingLiquidation: bigint;
 }
 
-/** `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`). */
-export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+/**
+ * `Liquidating`: the keeper's USDC is in escrow until its liquidation
+ * transaction is proven on Bitcoin; the debt no longer earns interest.
+ * `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`).
+ */
+export type PositionStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
 
 /** The Bitcoin output that identifies a `writz-lend` position. */
 export interface Outpoint {

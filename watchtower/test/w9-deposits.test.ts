@@ -294,6 +294,22 @@ describe("W9 deposit re-verification", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test("a state file written before loans recorded a liquidation keeps its loans", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "watchtower-loans-"));
+    const file = path.join(dir, "state.db");
+    new StateStore(file).recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev", ledger: 1, closedAtMs: 0 });
+    const old = new Database(file);
+    old.exec("DROP TABLE loans; CREATE TABLE loans (txid TEXT PRIMARY KEY, timelock_height INTEGER, final_status TEXT)");
+    old.query("INSERT INTO loans VALUES (?, 300500, NULL)").run(TXID);
+    old.close();
+    const store = new StateStore(file);
+    const loan = { txid: TXID, vout: VOUT, timelockHeight: 300_500, finalStatus: null };
+    expect(store.openLoans()).toEqual([{ ...loan, liquidating: false }]);
+    store.setLoan({ txid: TXID, timelockHeight: 300_500, finalStatus: null, liquidating: true });
+    expect(store.openLoans()).toEqual([{ ...loan, liquidating: true }]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   test("a state file written before deposits carried their output is refused at startup", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
     const file = path.join(dir, "state.sqlite");
