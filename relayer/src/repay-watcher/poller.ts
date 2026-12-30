@@ -8,9 +8,10 @@
  * publishing are separate so that one release that keeps failing never holds
  * the cursor for the repayments behind it (see release-store.ts).
  *
- * The watcher never starts from the chain tip. A store with no cursor starts
- * from `WRITZ_LEND_DEPLOY_LEDGER`, because starting from "now" would silently
- * skip every repayment made while the database was gone.
+ * The watcher never starts from the chain tip. A contract with no cursor
+ * starts from `WRITZ_LEND_DEPLOY_LEDGER`, because starting from "now" would
+ * silently skip every repayment made while the database was gone, or before
+ * the relayer moved to a new contract.
  *
  * `runPollCycle` and `decodeRepayFullEvent` deliberately do not statically
  * import `@stellar/stellar-sdk`, `@writz/bitcoin-script`, or `./handler.js`
@@ -84,7 +85,7 @@ export interface PollCycleDeps {
   server: EventsServer;
   contractId: string;
   store: ReleaseStore;
-  /** Where a store with no cursor starts. Required only in that case. */
+  /** Where a contract with no cursor starts. Required only in that case. */
   deployLedger: number | undefined;
   /** Defaults to `decodeRepayFullEvent`. Override in tests to avoid
    * needing real Soroban XDR ScVal objects in fixtures. */
@@ -106,7 +107,7 @@ export async function runPollCycle(deps: PollCycleDeps): Promise<void> {
   const decodeEvent = deps.decodeEvent ?? decodeRepayFullEvent;
   const now = deps.now ?? Date.now;
   const filters = [{ type: "contract" as const, contractIds: [contractId] }];
-  const persistedCursor = store.readCursor();
+  const persistedCursor = store.readCursor(contractId);
   if (!persistedCursor && deployLedger === undefined) {
     throw new Error("no cursor and WRITZ_LEND_DEPLOY_LEDGER is not set, so the watcher cannot start");
   }

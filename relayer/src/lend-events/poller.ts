@@ -1,8 +1,8 @@
 /**
  * Follows `writz-lend` and archives its events (see store.ts).
  *
- * An empty archive starts from `WRITZ_LEND_DEPLOY_LEDGER`, never from the
- * chain tip. A failure stops the cycle with the cursor where it was and shows
+ * A contract not archived yet starts from `WRITZ_LEND_DEPLOY_LEDGER`, never
+ * from the chain tip or another contract's cursor. A failure stops the cycle with the cursor where it was and shows
  * on /health, because an archive that skips ahead is worse than one that
  * visibly stops.
  *
@@ -27,7 +27,7 @@ export interface LendEventsCycleDeps {
   server: LendEventsServer;
   contractId: string;
   store: LendEventStore;
-  /** Where an empty archive starts. Required only in that case. */
+  /** Where a contract with no cursor starts. Required only in that case. */
   deployLedger: number | undefined;
   decodeEvent: (event: never, contractId: string) => LendEventRow | null;
 }
@@ -44,7 +44,7 @@ export async function runLendEventsCycle(deps: LendEventsCycleDeps): Promise<boo
   const { server, contractId, store, deployLedger, decodeEvent } = deps;
   const filters = [{ type: "contract" as const, contractIds: [contractId] }];
   for (let page = 0; page < MAX_PAGES_PER_POLL; page++) {
-    const cursor = store.readCursor();
+    const cursor = store.readCursor(contractId);
     if (!cursor && deployLedger === undefined) {
       throw new Error("empty archive and WRITZ_LEND_DEPLOY_LEDGER is not set");
     }
@@ -56,7 +56,7 @@ export async function runLendEventsCycle(deps: LendEventsCycleDeps): Promise<boo
       const row = decodeEvent(event as never, contractId);
       if (row) rows.push(row);
     }
-    store.commit(rows, response.cursor);
+    store.commit(contractId, rows, response.cursor);
     if (response.events.length === 0 && reachedTip(response)) return true;
   }
   return false;
