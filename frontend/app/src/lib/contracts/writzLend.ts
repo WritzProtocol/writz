@@ -47,7 +47,7 @@ const LEDGERS_PER_YEAR = 6_311_520n;
 /** The fields of `ProtocolState` interest accrual reads. */
 export type RateState = Pick<
   ProtocolState,
-  "borrow_index" | "supply_index" | "index_ledger" | "total_borrowed" | "total_scaled_supply"
+  "borrow_index" | "supply_index" | "index_ledger" | "total_borrowed" | "total_scaled_supply" | "total_pending_liquidation"
 >;
 
 export function totalSupplyAssets(p: Pick<RateState, "total_scaled_supply">, supplyIndex: bigint): bigint {
@@ -95,8 +95,8 @@ export function debtAt(p: Pick<RawPosition, "usdc_debt" | "debt_index">, borrowI
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
-/** `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
-export type ChainPositionStatus = "active" | "closed" | "liquidated" | "defaulted";
+/** `liquidating`: the liquidator's USDC is in escrow until its transaction is proven on Bitcoin; the debt is frozen and cannot be repaid. `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
+export type ChainPositionStatus = "active" | "closed" | "liquidating" | "liquidated" | "defaulted";
 
 /** A `writz-lend` position as the chain holds it, with its debt brought up to the latest ledger. */
 export interface ChainPosition {
@@ -125,20 +125,21 @@ export interface ChainPosition {
 const STATUS: Record<RawPosition["status"]["tag"], ChainPositionStatus> = {
   Active: "active",
   Closed: "closed",
+  Liquidating: "liquidating",
   Liquidated: "liquidated",
   Defaulted: "defaulted",
 };
 
-/** Pure: shapes a raw `get_position` result, projecting its debt to `ledger`. */
+/** Pure: shapes a raw `get_position` result, projecting an active loan's debt to `ledger`; no other earns interest. */
 export function toChainPosition(raw: RawPosition, proto: RateState, ledger: number): ChainPosition {
-  const { borrowIndex } = projectRates(proto, ledger);
+  const status = STATUS[raw.status.tag];
   return {
     txid: displayTxid(raw.btc_txid),
     vout: raw.collateral_vout,
-    status: STATUS[raw.status.tag],
+    status,
     depositor: raw.depositor,
     collateralSats: BigInt(raw.btc_satoshis),
-    debtStroops: debtAt(raw, borrowIndex),
+    debtStroops: status === "active" ? debtAt(raw, projectRates(proto, ledger).borrowIndex) : raw.usdc_debt,
     storedDebtStroops: raw.usdc_debt,
     timelockHeight: raw.timelock_height,
     maturityHeight: raw.maturity_height,
@@ -240,7 +241,7 @@ export interface PoolState {
   totalSupplied: bigint;
   /** USDC borrowed across all open loans, interest included, in stroops. */
   totalBorrowed: bigint;
-  /** Liquidity available to borrow (`supplied - borrowed`), in stroops. */
+  /** Liquidity available to borrow (`supplied - borrowed`, less the debt pending in a liquidation), in stroops. */
   available: bigint;
 }
 
@@ -248,7 +249,8 @@ export interface PoolState {
 export function poolStateAt(proto: RateState, ledger: number): PoolState {
   const { supplyIndex, totalBorrowed } = projectRates(proto, ledger);
   const totalSupplied = totalSupplyAssets(proto, supplyIndex);
-  const available = totalSupplied > totalBorrowed ? totalSupplied - totalBorrowed : 0n;
+  const out = totalBorrowed + proto.total_pending_liquidation;
+  const available = totalSupplied > out ? totalSupplied - out : 0n;
   return { totalSupplied, totalBorrowed, available };
 }
 

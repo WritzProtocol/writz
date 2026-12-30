@@ -254,6 +254,7 @@ mod tests {
             index_ledger: 0,
             unabsorbed_loss: 0,
             recovery_index: 0,
+            total_pending_liquidation: 0,
         }
     }
 

@@ -182,7 +182,7 @@ describe("checkReleasePsbt fee", () => {
 });
 
 describe("releaseBtc", () => {
-  const chainPosition = (status: "active" | "closed", debt = 0n) => ({
+  const chainPosition = (status: "active" | "closed" | "liquidating", debt = 0n) => ({
     txid: DEPOSIT_TXID,
     vout: 1,
     status,
@@ -344,6 +344,9 @@ describe("releaseBtc", () => {
     await expect(releaseBtc({ ...base, deps: { ...deps, read: async () => chainPosition("closed") } })).rejects.toThrow(
       "ReleaseNotCosigned",
     );
+    await expect(
+      releaseBtc({ ...base, deps: { ...deps, read: async () => chainPosition("liquidating", 5n) } }),
+    ).rejects.toThrow("PositionNotActive");
   });
 
   test("waits ten minutes for the co-signature, polling every five seconds, before stopping", async () => {

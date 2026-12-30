@@ -158,9 +158,10 @@ describe("WritzLendClient", () => {
     expect(s.indexLedger).toBe(5352956);
     expect(s.unabsorbedLoss).toBe(0n);
     expect(s.recoveryIndex).toBe(0n);
+    expect(s.totalPendingLiquidation).toBe(0n);
   });
 
-  test("decodes the unabsorbed loss of a pool that has one", async () => {
+  test("decodes the unabsorbed loss and the pending liquidations of a pool that has them", async () => {
     const { server } = fakeServer({
       retval: scStruct({
         total_scaled_supply: nativeToScVal(10_000_000_000n, { type: "i128" }),
@@ -170,10 +171,12 @@ describe("WritzLendClient", () => {
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
         unabsorbed_loss: nativeToScVal(42n, { type: "i128" }),
+        total_pending_liquidation: nativeToScVal(7n, { type: "i128" }),
       }),
     });
     const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
     expect(s.unabsorbedLoss).toBe(42n);
+    expect(s.totalPendingLiquidation).toBe(7n);
     expect(s.supplyIndex).toBe(0n);
   });
 

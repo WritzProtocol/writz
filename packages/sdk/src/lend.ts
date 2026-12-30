@@ -35,6 +35,7 @@ export function decodeProtocolState(v: unknown): ProtocolState {
     indexLedger: Number(r.index_ledger),
     unabsorbedLoss: r.unabsorbed_loss === undefined ? 0n : big(r.unabsorbed_loss),
     recoveryIndex: r.recovery_index === undefined ? 0n : big(r.recovery_index),
+    totalPendingLiquidation: r.total_pending_liquidation === undefined ? 0n : big(r.total_pending_liquidation),
   };
 }
 

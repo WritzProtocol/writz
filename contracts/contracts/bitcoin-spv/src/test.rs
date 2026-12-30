@@ -1905,18 +1905,28 @@ fn sign_ladder(env: &Env, d: &ProvenDeposit<'_>) -> Vec<BytesN<65>> {
 /// Deploys a `writz-lend` pool on the deposit's light client, with the same
 /// protocol key, and nothing else: no registration with the light client.
 fn deploy_pool<'a>(env: &'a Env, d: &ProvenDeposit<'_>) -> writz_lend::WritzLendContractClient<'a> {
+    deploy_pool_with(env, d, &Address::generate(env), &Address::generate(env), 1)
+}
+
+fn deploy_pool_with<'a>(
+    env: &'a Env,
+    d: &ProvenDeposit<'_>,
+    oracle: &Address,
+    keeper: &Address,
+    min_confirmations: u32,
+) -> writz_lend::WritzLendContractClient<'a> {
     let id = env.register(
         writz_lend::WritzLendContract,
         (
             Address::generate(env),
             d.light.client.address.clone(),
             d.usdc.clone(),
-            Address::generate(env),
-            Address::generate(env),
+            oracle.clone(),
+            keeper.clone(),
             p2wpkh_spk(env, 0x22),
             Address::generate(env),
             d.protocol.clone(),
-            1u32,
+            min_confirmations,
             writz_lend::MIN_DEPOSIT_FLOOR_SATS,
             MAINNET_TTL,
         ),
@@ -2003,6 +2013,305 @@ fn a_refused_ladder_leaves_the_outpoint_free_for_a_valid_one() {
 
     assert_eq!(deposit_with_ladder(&env, &d, &pool, &ladder), Ok(outpoint.clone()));
     assert!(d.light.client.is_outpoint_consumed(&Namespace::Writz, &outpoint.txid, &0));
+}
+
+// ── Settling a liquidation of a real pool ────────────────────────────────────
+
+/// An oracle in whole dollars per BTC, 60,000 until `set_usd`.
+#[soroban_sdk::contract]
+struct UsdOracle;
+
+#[soroban_sdk::contracttype]
+struct UsdPrice {
+    price: i128,
+    timestamp: u64,
+}
+
+#[soroban_sdk::contractimpl]
+impl UsdOracle {
+    pub fn set_usd(env: Env, usd: i128) {
+        env.storage().instance().set(&0u32, &usd);
+    }
+
+    pub fn lastprice(env: Env, _asset: soroban_sdk::Val) -> Option<UsdPrice> {
+        let price = env.storage().instance().get(&0u32).unwrap_or(60_000);
+        Some(UsdPrice { price, timestamp: env.ledger().timestamp() })
+    }
+
+    pub fn decimals(_env: Env) -> u32 {
+        0
+    }
+}
+
+const LIQUIDATED_DEBT: i128 = 2_000_000_000;
+/// What the keeper pays for that debt at 47,000 above it.
+const LIQUIDATED_OVERSHOOT: i128 = 30_197_000;
+
+/// A 200 USDC loan against the proven deposit, liquidated at 47,000 dollars:
+/// its escrow is open and its rung is not on Bitcoin yet.
+struct Liquidating<'a> {
+    d: ProvenDeposit<'a>,
+    pool: writz_lend::WritzLendContractClient<'a>,
+    outpoint: spv_types::Outpoint,
+    /// What the light client has to see mined, without witness data.
+    rung_tx: std::vec::Vec<u8>,
+}
+
+/// A proof of one transaction, as `settle_liquidation` takes it.
+struct Proof {
+    block: BytesN<32>,
+    branch: Vec<BytesN<32>>,
+    index: u32,
+    raw_tx: Bytes,
+}
+
+fn liquidating(env: &Env, min_confirmations: u32) -> Liquidating<'_> {
+    let d = proven_deposit(env);
+    env.ledger().set_timestamp(T0 as u64 + 3_600);
+    let keeper = Address::generate(env);
+    let oracle = env.register(UsdOracle, ());
+    let pool = deploy_pool_with(env, &d, &oracle, &keeper, min_confirmations);
+    if min_confirmations > 1 {
+        let roots = roots_tagged(0x10, min_confirmations as usize - 1);
+        let headers = mine_chain(env, &d.block_hash.to_array(), &roots, T0 + 2);
+        d.light.client.submit_headers(&to_sdk_headers(env, &headers));
+    }
+    let outpoint = deposit_into(env, &d, &pool).unwrap();
+    let usdc = soroban_sdk::token::StellarAssetClient::new(env, &d.usdc);
+    let lender = Address::generate(env);
+    usdc.mint(&lender, &10_000_000_000);
+    usdc.mint(&keeper, &10_000_000_000);
+    pool.supply_usdc(&lender, &10_000_000_000);
+    pool.borrow(&d.depositor, &outpoint, &LIQUIDATED_DEBT);
+    UsdOracleClient::new(env, &oracle).set_usd(&47_000);
+    let receipt = pool.liquidate(&keeper, &outpoint, &10_000_000_000);
+    assert_eq!(receipt.overshoot, LIQUIDATED_OVERSHOOT);
+    let rung_tx: std::vec::Vec<u8> = pool.get_rung_tx(&outpoint, &receipt.rung).unwrap().iter().collect();
+    assert_eq!(receipt.rung_txid.to_array(), sha256d_bytes(env, &rung_tx));
+    Liquidating { d, pool, outpoint, rung_tx }
+}
+
+/// The root of a block with `payment` in it, and its proof.
+fn payment_proof(env: &Env, block: BytesN<32>, payment: &[u8]) -> Proof {
+    Proof {
+        block,
+        branch: to_sdk_proof(env, &[sha256d_bytes(env, &coinbase_tx(0))]),
+        index: 1,
+        raw_tx: Bytes::from_slice(env, payment),
+    }
+}
+
+impl Liquidating<'_> {
+    /// Mines a block with `payment` on the best tip, `on_top` more blocks
+    /// after it, and records its depth.
+    fn mine(&self, env: &Env, payment: &[u8], on_top: usize) -> Proof {
+        let tip = self.d.light.client.get_best_tip().unwrap();
+        let mut roots = std::vec![payment_root(env, payment)];
+        roots.extend(roots_tagged(0x40, on_top));
+        let headers = mine_chain(env, &tip.hash.to_array(), &roots, T0 + 100);
+        for c in headers.chunks(16) {
+            self.d.light.client.submit_headers(&to_sdk_headers(env, c));
+        }
+        let block = hash_header(env, &headers[0]);
+        register_payment_block(env, &self.d.light, &block, payment).unwrap();
+        payment_proof(env, block, payment)
+    }
+
+    /// Settles, or returns the error code the call failed with: the light
+    /// client's own code when it is the one that refused.
+    fn settle(&self, p: &Proof) -> Result<(), u32> {
+        match self.pool.try_settle_liquidation(&self.outpoint, &p.block, &p.branch, &p.index, &p.raw_tx) {
+            Ok(Ok(())) => Ok(()),
+            Err(Ok(err)) => Err(err as u32),
+            Err(Err(soroban_sdk::InvokeError::Contract(code))) => Err(code),
+            other => panic!("unexpected settle_liquidation result: {:?}", other.is_ok()),
+        }
+    }
+
+    /// The error code of a refused settlement, which must leave the pool, the
+    /// position and the escrow as they were.
+    fn refusal(&self, p: &Proof) -> u32 {
+        let state = || {
+            std::format!(
+                "{:?} {:?} {:?} {}",
+                self.pool.get_escrow(&self.outpoint), self.pool.get_position(&self.outpoint),
+                self.pool.get_protocol_state(), self.balance(&self.pool.address),
+            )
+        };
+        let before = state();
+        let code = self.settle(p).unwrap_err();
+        assert_eq!(state(), before);
+        code
+    }
+
+    fn status(&self) -> std::string::String {
+        let position = self.pool.get_position(&self.outpoint).unwrap().status;
+        std::format!("{position:?} {:?}", self.pool.get_escrow(&self.outpoint).unwrap().status)
+    }
+
+    fn balance(&self, who: &Address) -> i128 {
+        soroban_sdk::token::TokenClient::new(&self.pool.env, &self.d.usdc).balance(who)
+    }
+}
+
+#[test]
+fn settle_with_a_valid_proof_releases_to_lenders() {
+    let env = Env::default();
+    let l = liquidating(&env, 6);
+    let before = l.pool.get_pool_totals();
+    assert_eq!((before.pending_liquidation, before.available), (LIQUIDATED_DEBT, 8_000_000_000));
+    assert_eq!(l.status(), "Liquidating Open");
+
+    let proof = l.mine(&env, &l.rung_tx, 5);
+    assert_eq!(l.settle(&proof), Ok(()));
+    let after = l.pool.get_pool_totals();
+    assert_eq!((after.pending_liquidation, after.available), (0, 10_000_000_000));
+    assert_eq!((after.total_supply_assets, after.total_borrowed), (10_000_000_000, 0));
+    assert_eq!(l.status(), "Liquidated Settled");
+    assert_eq!(l.balance(&l.pool.address), 10_000_000_000);
+    assert_eq!(l.balance(&l.d.depositor), LIQUIDATED_DEBT + LIQUIDATED_OVERSHOOT);
+}
+
+#[test]
+fn anyone_can_settle() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let proof = l.mine(&env, &l.rung_tx, 0);
+    env.set_auths(&[]);
+    assert_eq!(l.settle(&proof), Ok(()));
+    assert!(env.auths().is_empty());
+    assert_eq!(l.status(), "Liquidated Settled");
+}
+
+/// Neither another payment, nor another rung, nor the deposit itself.
+#[test]
+fn settle_rejects_another_transaction() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    const MISMATCH: u32 = 41;
+    let rung = l.pool.get_escrow(&l.outpoint).unwrap().rung;
+    for other in [rung - 1, rung + 1] {
+        let tx: std::vec::Vec<u8> = l.pool.get_rung_tx(&l.outpoint, &other).unwrap().iter().collect();
+        assert_eq!(l.refusal(&l.mine(&env, &tx, 0)), MISMATCH);
+    }
+    assert_eq!(l.refusal(&l.mine(&env, &payment_tx(0x31), 0)), MISMATCH);
+    let deposit = Proof {
+        block: l.d.block_hash.clone(),
+        branch: l.d.proof.clone(),
+        index: 1,
+        raw_tx: Bytes::from_slice(&env, &l.d.raw_tx),
+    };
+    assert_eq!(l.refusal(&deposit), MISMATCH);
+    assert_eq!(l.settle(&l.mine(&env, &l.rung_tx, 0)), Ok(()));
+}
+
+#[test]
+fn settle_rejects_insufficient_confirmations() {
+    let env = Env::default();
+    let l = liquidating(&env, 6);
+    let proof = l.mine(&env, &l.rung_tx, 4);
+    assert_eq!(l.refusal(&proof), SPVError::InsufficientConfirmations as u32);
+    let tip = l.d.light.client.get_best_tip().unwrap().hash.to_array();
+    let next = mine_chain(&env, &tip, &[[0x66; 32]], T0 + 200);
+    l.d.light.client.submit_headers(&to_sdk_headers(&env, &next));
+    assert_eq!(l.settle(&proof), Ok(()));
+}
+
+#[test]
+fn settle_rejects_a_block_not_on_the_best_chain() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let fork = l.d.light.client.get_best_tip().unwrap().hash.to_array();
+    let orphaned = l.mine(&env, &l.rung_tx, 0);
+    let mut roots = std::vec![payment_root(&env, &l.rung_tx)];
+    roots.extend(roots_tagged(0xb0, 1));
+    let heavier = mine_chain(&env, &fork, &roots, T0 + 300);
+    l.d.light.client.submit_headers(&to_sdk_headers(&env, &heavier));
+    assert_eq!(l.refusal(&orphaned), SPVError::NotOnBestChain as u32);
+
+    // Mined again on the chain that won, the same rung settles.
+    let block = hash_header(&env, &heavier[0]);
+    register_payment_block(&env, &l.d.light, &block, &l.rung_tx).unwrap();
+    assert_eq!(l.settle(&payment_proof(&env, block, &l.rung_tx)), Ok(()));
+}
+
+#[test]
+fn settle_is_refused_during_a_chain_switch() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let light = &l.d.light.client;
+    let fork = light.get_best_tip().unwrap().hash.to_array();
+    let proof = l.mine(&env, &l.rung_tx, 60);
+    let heavier = mine_chain(&env, &fork, &roots_tagged(0xb0, 62), T0 + 300);
+    for c in heavier.chunks(16) {
+        light.submit_headers(&to_sdk_headers(&env, c));
+    }
+    assert!(light.get_pending_reorg().is_some());
+    assert_eq!(l.refusal(&proof), SPVError::ReorgPending as u32);
+}
+
+#[test]
+fn settle_rejects_a_bad_merkle_proof() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let proof = l.mine(&env, &l.rung_tx, 0);
+    let invalid = SPVError::MerkleProofInvalid as u32;
+    let with = |branch: &Vec<BytesN<32>>, index: u32, raw_tx: &Bytes| {
+        l.refusal(&Proof { block: proof.block.clone(), branch: branch.clone(), index, raw_tx: raw_tx.clone() })
+    };
+    assert_eq!(with(&to_sdk_proof(&env, &[[0x13; 32]]), 1, &proof.raw_tx), invalid);
+    // The rung as broadcast, with its witness: that hash is not the txid.
+    let mut witness = proof.raw_tx.slice(0..4);
+    witness.extend_from_array(&[0x00, 0x01]);
+    witness.append(&proof.raw_tx.slice(4..));
+    assert_eq!(with(&proof.branch, 1, &witness), invalid);
+    assert_eq!(with(&Vec::new(&env), 0, &proof.raw_tx), SPVError::MerkleDepthMismatch as u32);
+    assert_eq!(l.settle(&proof), Ok(()));
+}
+
+#[test]
+fn settle_needs_the_block_depth_recorded() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let tip = l.d.light.client.get_best_tip().unwrap().hash.to_array();
+    let headers = mine_chain(&env, &tip, &[payment_root(&env, &l.rung_tx)], T0 + 100);
+    let proof = payment_proof(&env, hash_header(&env, &headers[0]), &l.rung_tx);
+    assert_eq!(l.refusal(&proof), SPVError::HeaderNotFound as u32);
+    l.d.light.client.submit_headers(&to_sdk_headers(&env, &headers));
+    assert_eq!(l.refusal(&proof), SPVError::BlockDepthUnknown as u32);
+    register_payment_block(&env, &l.d.light, &proof.block, &l.rung_tx).unwrap();
+    assert_eq!(l.settle(&proof), Ok(()));
+}
+
+#[test]
+fn settle_twice_is_refused() {
+    let env = Env::default();
+    let l = liquidating(&env, 1);
+    let proof = l.mine(&env, &l.rung_tx, 0);
+    assert_eq!(l.settle(&proof), Ok(()));
+    const ESCROW_NOT_OPEN: u32 = 40;
+    assert_eq!(l.refusal(&proof), ESCROW_NOT_OPEN);
+    assert_eq!(l.balance(&l.d.depositor), LIQUIDATED_DEBT + LIQUIDATED_OVERSHOOT);
+}
+
+/// Prints the resources of a settlement proven on a real light client
+/// (`cargo test -p bitcoin-spv settlement_cost -- --nocapture`). Natively
+/// run, as in `deposit_cost`.
+#[test]
+fn settlement_cost() {
+    let env = Env::default();
+    let l = liquidating(&env, 6);
+    let proof = l.mine(&env, &l.rung_tx, 5);
+    env.cost_estimate().budget().reset_default();
+    l.settle(&proof).unwrap();
+    let r = env.cost_estimate().resources();
+    let reads = r.disk_read_entries + r.memory_read_entries;
+    std::println!(
+        "settle  cpu {}  mem {}  reads {}  writes {}  write bytes {}  event bytes {}",
+        r.instructions, r.mem_bytes, reads, r.write_entries, r.write_bytes, r.contract_events_size_bytes
+    );
+    assert!(r.write_entries <= 50, "writes");
+    assert!(reads + r.write_entries <= 100, "footprint");
 }
 
 /// Prints the resources of one real `writz-lend` deposit on a real light

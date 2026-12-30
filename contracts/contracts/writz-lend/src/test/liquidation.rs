@@ -250,22 +250,19 @@ fn matured_loan_at_price(s: &Setup, usd: i128) -> Outpoint {
 
 #[test]
 fn liquidate_refuses_above_max_usdc_in() {
-    // Covered: the keeper pays 30,197,000 stroops above the debt. Not covered:
-    // it owes 1,907,220,000, but the debt is what is transferred.
-    for (price, keeper_pays, cost) in
-        [(47_000, 2_030_197_000, 2_030_197_000), (42_000, 1_907_220_000, 2_000_000_000)]
-    {
+    // 30,197,000 stroops above the debt, and 92,780,000 below it.
+    for (price, keeper_pays) in [(47_000, 2_030_197_000), (42_000, 1_907_220_000)] {
         let s = setup();
         let outpoint = matured_loan_at_price(&s, price);
         let before = state(&s, &outpoint);
-        for max in [i128::MIN, -1, 0, 1_907_220_000, 1_999_999_999, cost - 1] {
+        for max in [i128::MIN, -1, 0, keeper_pays - 1] {
             assert_eq!(liquidate(&s, &outpoint, max), Err(WritzLendError::SlippageExceeded), "{price}: {max}");
             assert_eq!(state(&s, &outpoint), before, "{price}: {max}");
         }
         let keeper_before = usdc_balance(&s, &s.keeper);
-        assert_eq!(liquidate(&s, &outpoint, cost).unwrap().4, keeper_pays, "{price}");
-        assert!(keeper_before - usdc_balance(&s, &s.keeper) <= cost, "{price}");
-        assert_eq!(stored_position(&s, &outpoint).status, PositionStatus::Liquidated);
+        assert_eq!(liquidate(&s, &outpoint, keeper_pays).unwrap().4, keeper_pays, "{price}");
+        assert_eq!(keeper_before - usdc_balance(&s, &s.keeper), keeper_pays, "{price}");
+        assert_eq!(stored_position(&s, &outpoint).status, PositionStatus::Liquidating);
     }
 }
 
@@ -288,7 +285,7 @@ fn quote_matches_liquidate() {
             let before = state(&s, &outpoint);
             let quoted = quote(&s, &outpoint);
             assert_eq!(state(&s, &outpoint), before, "{price} at {tip}");
-            assert_eq!(liquidate(&s, &outpoint, i128::MAX), quoted, "{price} at {tip}");
+            assert_eq!(liquidate(&s, &outpoint, MAX_USDC_IN), quoted, "{price} at {tip}");
             match quoted {
                 Ok(terms) => {
                     assert_eq!(terms.1, debt, "{price} at {tip}");
@@ -316,7 +313,7 @@ fn quote_matches_liquidate() {
 fn quote_refuses_what_liquidate_refuses() {
     type Prepare = fn(&Setup, &Outpoint);
     let cases: [(WritzLendError, Prepare); 6] = [
-        (WritzLendError::PositionNotActive, |s, o| assert!(liquidate(s, o, i128::MAX).is_ok())),
+        (WritzLendError::PositionNotActive, |s, o| assert!(liquidate(s, o, MAX_USDC_IN).is_ok())),
         (WritzLendError::NothingToLiquidate, |s, o| {
             s.env.as_contract(&s.client.address, || {
                 let ttl = crate::storage::entry_ttl(&s.env);
@@ -342,7 +339,7 @@ fn quote_refuses_what_liquidate_refuses() {
         prepare(&s, &outpoint);
         let before = state(&s, &outpoint);
         assert_eq!(quote(&s, &outpoint), Err(error));
-        assert_eq!(liquidate(&s, &outpoint, i128::MAX), Err(error));
+        assert_eq!(liquidate(&s, &outpoint, MAX_USDC_IN), Err(error));
         assert_eq!(state(&s, &outpoint), before, "{error:?}");
     }
 }
@@ -376,7 +373,7 @@ fn liquidation_receipt_names_the_rung_txid_of_the_ladder() {
         MockReflectorSettableClient::new(env, &oracle).set_usd(&price);
         spv_mock(s).set_tip(&(case.timelock - 4_320));
 
-        let receipt = s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
+        let receipt = s.client.liquidate(&s.keeper, &outpoint, &MAX_USDC_IN);
         let expected = &vector(&format!("tx-main-rung-{rung}"))["expected"];
         assert_eq!((receipt.rung, receipt.debt), (rung as u32, debt));
         assert_eq!(receipt.rung_txid, array(env, &expected["txid_internal"]), "rung {rung}");
@@ -396,6 +393,6 @@ fn liquidation_resources() {
     let outpoint = matured_loan_at_price(&s, 42_000);
     s.client.quote_liquidation(&outpoint);
     assert_call_resources(&s.env, "quote_liquidation");
-    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
+    s.client.liquidate(&s.keeper, &outpoint, &MAX_USDC_IN);
     assert_call_resources(&s.env, "liquidate");
 }

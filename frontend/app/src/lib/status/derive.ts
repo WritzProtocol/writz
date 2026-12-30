@@ -90,7 +90,7 @@ function openStatus(inputs: StatusInputs, p: Position): PositionStatus {
   const c = chain.position;
   if (!c) return checking("position");
 
-  if (c.status === "liquidated") {
+  if (c.status === "liquidated" || c.status === "liquidating") {
     const lookup = relayer?.liquidation;
     return { kind: "liquidated", txHash: lookup?.found ? lookup.txHash : null };
   }

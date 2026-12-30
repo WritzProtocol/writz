@@ -16,7 +16,7 @@ const ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 const VOUT = 1;
 const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
 
-type Status = "Active" | "Closed" | "Liquidated" | "Defaulted";
+type Status = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
 
 function position(status: Status = "Active", debt = 55_000_000n, timelock = TIMELOCK) {
   return { btc_satoshis: 20_000n, usdc_debt: debt, p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"), timelock_height: timelock, depositor: RELAYER, status: [status], collateral_vout: VOUT, maturity_height: timelock - 4_320 };
@@ -173,6 +173,22 @@ describe("W12 unpaid loans and write-off", () => {
     await run(stellar, sources(W + 10), store);
     stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, new Error("must not be read"));
     expect(await run(stellar, sources(W + 10), store)).toEqual({ findings: [], inconclusive: [] });
+  });
+
+  test("a loan being liquidated raises nothing before or after its write-off height, and is read until it settles", async () => {
+    let status: Status = "Liquidating";
+    const { stellar, tip } = chainState(W - 100, { [TXID]: () => position(status) });
+    const store = storeWith(TXID);
+    const { chain, calls } = fakeChain();
+    for (const height of [W - 100, W, TIMELOCK + 10]) {
+      tip.height = height;
+      expect(await run(stellar, sources(height), store, chain), String(height)).toEqual({ findings: [], inconclusive: [] });
+      expect(store.openLoans().map((l) => l.txid)).toEqual([TXID]);
+    }
+    expect(calls).toEqual([]);
+    status = "Liquidated";
+    await run(stellar, sources(TIMELOCK + 10), store, chain);
+    expect(store.openLoans()).toEqual([]);
   });
 
   test("with the job off nothing is sent and a default is critical", async () => {

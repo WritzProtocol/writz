@@ -1,6 +1,6 @@
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import type { StellarReader } from "./rpc.ts";
-import { internalHash } from "./spv.ts";
+import { displayHash, internalHash } from "./spv.ts";
 
 /**
  * Typed reads of writz-lend through plain simulation and ledger entries.
@@ -8,8 +8,13 @@ import { internalHash } from "./spv.ts";
  * internal byte order of the outpoint the contract keys positions by.
  */
 
-/** `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path. */
-export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+/**
+ * `Liquidating`: the keeper's USDC is in escrow until its rung is proven on Bitcoin.
+ * `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path.
+ */
+export type PositionStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
+
+const POSITION_STATUSES: readonly PositionStatus[] = ["Active", "Closed", "Liquidating", "Liquidated", "Defaulted"];
 
 export interface LendPosition {
   /** Lowercase hex. */
@@ -63,8 +68,8 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
   const p = struct(raw, "position");
   if (u32(p.collateral_vout, "position collateral_vout") !== vout) throw new TypeError("position collateral_vout is not the output asked for");
   if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
-  const status = Array.isArray(p.status) ? p.status[0] : undefined;
-  if (status !== "Active" && status !== "Closed" && status !== "Liquidated" && status !== "Defaulted") throw new TypeError("position status is not a known variant");
+  const status = POSITION_STATUSES.find((s) => Array.isArray(p.status) && p.status[0] === s);
+  if (status === undefined) throw new TypeError("position status is not a known variant");
   if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
     throw new TypeError("position depositor is not an address");
   }
@@ -77,6 +82,17 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
     depositor: p.depositor,
     status,
   };
+}
+
+/**
+ * The transaction a position's liquidation selected, the only one that may
+ * spend its collateral, as a display-order txid, or `null` when the position
+ * was never liquidated.
+ */
+export async function readSelectedRung(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<string | null> {
+  const raw = await stellar.simulateRead(lendId, "get_escrow", [outpointArg(txid, vout)]);
+  if (raw === null || raw === undefined) return null;
+  return displayHash(struct(raw, "escrow").rung_txid, "escrow rung_txid");
 }
 
 /** The fields of writz-lend's configuration the checks need. */

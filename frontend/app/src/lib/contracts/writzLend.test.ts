@@ -33,6 +33,7 @@ const state = (borrowed: bigint, over: Partial<RateState> = {}): RateState => ({
   index_ledger: 1_000,
   total_borrowed: borrowed,
   total_scaled_supply: 10_000n * STROOP,
+  total_pending_liquidation: 0n,
   ...over,
 });
 
@@ -108,6 +109,9 @@ describe("toChainPosition", () => {
       scriptPubKey: "0020" + "11".repeat(32),
     });
     expect(toChainPosition({ ...raw, status: { tag: "Closed", values: undefined } }, state(0n), 1_000).status).toBe("closed");
+    // Being liquidated the debt is frozen, whatever interest the pool earns since.
+    const liquidating = toChainPosition({ ...raw, status: { tag: "Liquidating", values: undefined } }, state(7_500n * STROOP), 1_000 + 6_311_520);
+    expect(liquidating).toMatchObject({ status: "liquidating", debtStroops: 1_000n * STROOP, storedDebtStroops: 1_000n * STROOP });
   });
 
   it("does not count interest twice when get_position already projected it", () => {
@@ -148,6 +152,12 @@ describe("poolStateAt", () => {
       totalBorrowed: 4_000n * STROOP,
       available: 6_000n * STROOP,
     });
+  });
+
+  it("does not offer the debt of an open liquidation", () => {
+    const pending = (total: bigint) => poolStateAt(state(4_000n * STROOP, { total_pending_liquidation: total }), 1_000);
+    expect(pending(1_000n * STROOP)).toEqual({ totalSupplied: 10_000n * STROOP, totalBorrowed: 4_000n * STROOP, available: 5_000n * STROOP });
+    expect(pending(7_000n * STROOP).available).toBe(0n);
   });
 });
 
