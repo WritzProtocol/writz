@@ -123,6 +123,18 @@ export interface DefaultCheckConfig {
   dailyFeeCapStroops: number;
 }
 
+/** W14 thresholds, in Bitcoin blocks, and its per-run budget. */
+export interface LiquidationCheckConfig {
+  /** Page once a liquidation has been open for more than this. */
+  windowBlocks: number;
+  /** Page once its transaction could have been settled for this long. */
+  settleBlocks: number;
+  /** Critical with this many blocks, or fewer, left to the position's time lock. */
+  timelockBlocks: number;
+  /** Liquidations checked per run at most, oldest first. */
+  checkPerRun: number;
+}
+
 /**
  * The write-off job: off until its key is configured, when the watchtower
  * holds no write-off key. On, it signs `write_off` for positions in default.
@@ -212,6 +224,7 @@ export interface Config {
   configChanges: ConfigCheckConfig;
   collateral: CollateralCheckConfig;
   defaults: DefaultCheckConfig;
+  liquidations: LiquidationCheckConfig;
   lightClients: LightClientCheckConfig;
   guardian: GuardianConfig;
   writeOff: WriteOffConfig;
@@ -455,6 +468,20 @@ export function loadDefaultCheck(env: Env): DefaultCheckConfig {
   return { unpaidBlocks, noLiquidationBlocks, readsPerRun, writeOffsPerRun, maxConsecutiveFailures, dailyFeeCapStroops };
 }
 
+/** W14: its thresholds and per-run budget. */
+export function loadLiquidationCheck(env: Env): LiquidationCheckConfig {
+  const windowBlocks = positiveInt(env, "WATCHTOWER_W14_WINDOW_BLOCKS", 144);
+  if (windowBlocks > 4_320) throw new ConfigError(`WATCHTOWER_W14_WINDOW_BLOCKS must be at most 4320, got: ${windowBlocks}`);
+  const settleBlocks = positiveInt(env, "WATCHTOWER_W14_SETTLE_BLOCKS", 6);
+  if (settleBlocks > 1_008) throw new ConfigError(`WATCHTOWER_W14_SETTLE_BLOCKS must be at most 1008, got: ${settleBlocks}`);
+  // writz-lend opens no liquidation closer than 288 blocks to the time lock.
+  const timelockBlocks = positiveInt(env, "WATCHTOWER_W14_TIMELOCK_BLOCKS", 144);
+  if (timelockBlocks > 287) throw new ConfigError(`WATCHTOWER_W14_TIMELOCK_BLOCKS must be at most 287, got: ${timelockBlocks}`);
+  const checkPerRun = positiveInt(env, "WATCHTOWER_W14_CHECK_PER_RUN", 100);
+  if (checkPerRun > 1_000) throw new ConfigError(`WATCHTOWER_W14_CHECK_PER_RUN must be at most 1000, got: ${checkPerRun}`);
+  return { windowBlocks, settleBlocks, timelockBlocks, checkPerRun };
+}
+
 /**
  * W13: `WATCHTOWER_W13_WRITZ_LEND_IDS`, the other writz-lend deployments, and
  * `WATCHTOWER_W13_PLANNED`, a JSON array of `{ id, pools, expires }`. An
@@ -645,6 +672,7 @@ export function loadConfig(env: Env): Config {
     configChanges: loadConfigCheck(env),
     collateral: loadCollateralCheck(env),
     defaults,
+    liquidations: loadLiquidationCheck(env),
     lightClients: loadLightClientCheck(env, writzLendId),
     guardian,
     writeOff,

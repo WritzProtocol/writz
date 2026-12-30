@@ -12,7 +12,8 @@ import type { GuardianChain } from "./chain.ts";
  * network) never pause: a misconfigured source must not stop the pool.
  * W12's `critical` findings never pause either: a loan in default is a
  * credit loss for the reserve and the lenders, not a failure of the light
- * client or of a deposit, and pausing would not collect it.
+ * client or of a deposit, and pausing would not collect it. Nor do W14's: a
+ * pause does not move a stuck liquidation.
  */
 export const PAUSE_TRIGGERS: ReadonlySet<FindingSource> = new Set<CheckId>(["W1", "W2", "W3", "W5", "W6", "W9", "W10", "W11"]);
 
