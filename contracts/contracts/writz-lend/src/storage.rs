@@ -21,11 +21,14 @@ pub enum DataKey {
     /// collateral outpoint. Written with the position and extended with it.
     Ladder(Outpoint),
     /// The liquidation of a position, keyed by the collateral outpoint. Kept
-    /// after it settles.
+    /// after it settles or is refunded, until another one replaces it.
     Escrow(Outpoint),
     /// The protocol's signature for the rung a liquidation selected, keyed by
     /// the collateral outpoint. Written once and never replaced.
     RungCosignature(Outpoint),
+    /// USDC refunds owed to a keeper whose account could not receive them,
+    /// over every liquidation. Absent when nothing is owed.
+    KeeperRefundDue(Address),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
@@ -49,8 +52,8 @@ pub const LEDGERS_PER_DAY: u32 = 17_280;
 pub(crate) const PERSISTENT_BUMP:      u32 = 90  * LEDGERS_PER_DAY;
 pub(crate) const PERSISTENT_THRESHOLD: u32 = 30  * LEDGERS_PER_DAY;
 
-// Per-user entries (Position, Ladder, Escrow, RungCosignature, SupplyBalance,
-// ReleasePsbt) are kept live for `Config::entry_ttl_ledgers`, set at
+// Per-user entries (Position, Ladder, Escrow, RungCosignature, KeeperRefundDue,
+// SupplyBalance, ReleasePsbt) are kept live for `Config::entry_ttl_ledgers`, set at
 // deployment, or longer where `ladder_window` says so. Each deposit, supply or
 // release creates one, and the rent for that window is paid by the
 // transaction that creates it, at whatever rate the network charges then.
@@ -326,6 +329,35 @@ pub fn set_rung_cosignature(env: &Env, outpoint: &Outpoint, cosignature: &RungCo
     let key = DataKey::RungCosignature(outpoint.clone());
     env.storage().persistent().set(&key, cosignature);
     refresh(env, &key, window);
+}
+
+/// Whether the rung selected for a position is co-signed, which bars a refund.
+pub fn has_rung_cosignature(env: &Env, outpoint: &Outpoint) -> bool {
+    env.storage().persistent().has(&DataKey::RungCosignature(outpoint.clone()))
+}
+
+// ── Keeper refunds ────────────────────────────────────────────────────────────
+
+pub fn get_keeper_refund_due(env: &Env, keeper: &Address, ttl: u32) -> i128 {
+    let key = DataKey::KeeperRefundDue(keeper.clone());
+    match env.storage().persistent().get::<_, i128>(&key) {
+        Some(due) => {
+            touch(env, &key, ttl);
+            due
+        }
+        None => 0,
+    }
+}
+
+/// Records what a keeper is owed; zero removes the entry.
+pub fn set_keeper_refund_due(env: &Env, keeper: &Address, due: i128, ttl: u32) {
+    let key = DataKey::KeeperRefundDue(keeper.clone());
+    if due == 0 {
+        env.storage().persistent().remove(&key);
+        return;
+    }
+    env.storage().persistent().set(&key, &due);
+    touch(env, &key, ttl);
 }
 
 // ── Supply balance ────────────────────────────────────────────────────────────

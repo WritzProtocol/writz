@@ -191,6 +191,23 @@ describe("W12 unpaid loans and write-off", () => {
     expect(store.openLoans()).toEqual([]);
   });
 
+  test("a refunded liquidation is an unpaid loan again: reported, then written off at its height", async () => {
+    let status: Status = "Liquidating";
+    const { stellar, tip } = chainState(W - 100, { [TXID]: () => position(status) });
+    const store = storeWith(TXID);
+    const { chain, calls } = fakeChain();
+    await run(stellar, sources(W - 100), store, chain);
+    expect(store.openLoans()).toMatchObject([{ txid: TXID, liquidating: true }]);
+    status = "Active";
+    const refunded = await run(stellar, sources(W - 100), store, chain);
+    expect(refunded.findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "not-liquidated" } }]);
+    expect(store.openLoans()).toMatchObject([{ txid: TXID, liquidating: false }]);
+    expect(calls).toEqual([]);
+    tip.height = W;
+    await run(stellar, sources(W), store, chain);
+    expect(calls).toEqual([TXID]);
+  });
+
   test("with the job off nothing is sent and a default is critical", async () => {
     const { stellar } = chainState(W);
     const { findings, inconclusive } = await run(stellar, sources(W), storeWith(TXID));

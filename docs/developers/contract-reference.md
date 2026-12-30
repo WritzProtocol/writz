@@ -263,7 +263,7 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 
 ### `liquidate`
 
-Opens the liquidation of an unpaid position that is due or undercollateralized, and holds the keeper's USDC in escrow until `settle_liquidation`. Only the registered keeper (`get_keeper`) may call it, whatever its recent activity; any other caller is refused with `NotKeeper` before anything else is checked. The `liquidation_opened` event records the trigger:
+Opens the liquidation of an unpaid position that is due or undercollateralized, and holds the keeper's USDC in escrow until `settle_liquidation` or `refund_liquidation`. Only the registered keeper (`get_keeper`) may call it, whatever its recent activity; any other caller is refused with `NotKeeper` before anything else is checked. The `liquidation_opened` event records the trigger:
 
 - `Maturity`: the `bitcoin-spv` tip has reached the position's `maturity_height`, whatever its health. Reported when both hold.
 - `Price`: before that, its health ratio is below 120%.
@@ -282,6 +282,7 @@ The receipt names the rung of the position's ladder the liquidation uses: the sm
 | `keeper_pays` | What the keeper puts in escrow for that rung: its value less the bonus. When the rung covers, `debt + overshoot`; when not even the top one does, its value divided by 1.1, rounded down. |
 | `overshoot` | The part of `keeper_pays` above the debt, paid to the borrower at settlement. |
 | `shortfall` | Debt that `keeper_pays` leaves uncovered, absorbed at settlement; zero when the rung covers. |
+| `deadline_height` | `bitcoin-spv` tip height from which `refund_liquidation` accepts the escrow, while its rung is not co-signed: the current tip plus 144. |
 
 The contract pulls exactly `max_usdc_in`, the amount the keeper signed for, and sends back `max_usdc_in - keeper_pays` in the same call, so the signature still matches when the call lands ledgers later and `keeper_pays` has changed with the debt. The keeper must hold `max_usdc_in`. Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays` is above it. A position with no stored ladder is refused with `LadderMissing`.
 
@@ -291,7 +292,7 @@ The testnet instance deployed on 2026-12-30 takes no `max_usdc_in`, returns no r
 
 ```rust
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
-// { trigger, debt, rung, keeper_sats, keeper_pays, overshoot, shortfall, rung_txid }
+// { trigger, debt, rung, keeper_sats, keeper_pays, overshoot, shortfall, rung_txid, deadline_height }
 ```
 
 ### `publish_rung_cosignature`
@@ -303,7 +304,7 @@ Permissionless: `submitter` signs the call but needs no role, and it works while
 Refused, in this order, with:
 
 - `PositionNotFound`, or `LadderMissing` when the position has no stored ladder.
-- `CosignTargetNotOpen` when the position has no open liquidation: never liquidated, already settled, closed or written off.
+- `CosignTargetNotOpen` when the position has no open liquidation: never liquidated, already settled or refunded, closed or written off.
 - `RungNotSelected` when `rung` is not the one the liquidation selected.
 - `AlreadyCosigned` when the co-signature is already stored, whatever `sig` is.
 - `LadderSignatureHighS`, or `CosignatureInvalid` when the signature is not the protocol key's over the rung.
@@ -316,14 +317,14 @@ pub fn publish_rung_cosignature(submitter: Address, outpoint: Outpoint, rung: u3
 
 ### `settle_liquidation`
 
-Settles an open liquidation on an SPV proof that the selected rung confirmed on Bitcoin. Permissionless: anyone can submit the proof, no signature is required, and it works while the pool is paused. The proof is checked by `bitcoin-spv` as `deposit`'s is, with the same `min_confirmations`, and `raw_tx` is the rung's serialization without witness data, as `get_rung_tx` returns it. The age of the tip is not checked, and there is no height limit: a rung that confirmed settles its liquidation however late the proof comes.
+Settles an open liquidation on an SPV proof that the selected rung confirmed on Bitcoin. Permissionless: anyone can submit the proof, no signature is required, and it works while the pool is paused. The proof is checked by `bitcoin-spv` as `deposit`'s is, with the same `min_confirmations`, and `raw_tx` is the rung's serialization without witness data, as `get_rung_tx` returns it. The age of the tip is not checked, and there is no height limit: a rung that confirmed settles its open escrow however late the proof comes, `deadline_height` included.
 
 - The keeper's USDC, up to the debt, becomes liquidity of the lenders.
 - `overshoot` is sent to the position's depositor. If that account cannot receive USDC (no trustline, at its limit, not authorized), the settlement still goes ahead and the amount waits in `Escrow::overshoot_due` for `claim_overshoot`.
 - `shortfall` is a loss, absorbed in the order `write_off` uses: the reserve, then every lender through `supply_index`, then `unabsorbed_loss`. It can impair the pool the same way. It is known since `liquidate` but taken only at settlement: a lender who withdraws in between does not bear it, and one who supplies in between does.
 - The position becomes `Liquidated` with `usdc_debt` zero, the escrow `Settled`, and a `liquidation_settled` event records the proof and the split.
 
-Refused with `EscrowNotFound` when the position was never liquidated, `EscrowNotOpen` when its escrow is already settled, and `SettlementTxMismatch` when the proven transaction is not the selected rung. When the proof itself does not hold, the call fails with the code of the `bitcoin-spv` error (`MerkleProofInvalid`, `InsufficientConfirmations`, `NotOnBestChain`, `BlockDepthUnknown`, `ReorgPending`), which is not a `WritzLendError` even where the numbers coincide.
+Refused with `EscrowNotFound` when the position was never liquidated, `EscrowNotOpen` when its escrow is settled or refunded, and `SettlementTxMismatch` when the proven transaction is not the selected rung. When the proof itself does not hold, the call fails with the code of the `bitcoin-spv` error (`MerkleProofInvalid`, `InsufficientConfirmations`, `NotOnBestChain`, `BlockDepthUnknown`, `ReorgPending`), which is not a `WritzLendError` even where the numbers coincide.
 
 A caller that builds the transaction footprint itself should declare the depositor's USDC balance or trustline as read-write even if the simulation could not pay it, since the payment is attempted on execution.
 
@@ -339,16 +340,51 @@ Pays a position's depositor the overshoot its settlement could not deliver, and 
 pub fn claim_overshoot(outpoint: Outpoint) -> Result<i128, WritzLendError>
 ```
 
+### `refund_liquidation`
+
+Undoes an open liquidation whose selected rung was not co-signed in time: the keeper gets its USDC back and the position its debt. Permissionless: anyone may call it, no signature is required, and it works while the pool is paused.
+
+Accepted from the escrow's `deadline_height` on, `SETTLEMENT_WINDOW_BLOCKS` (144) above the `bitcoin-spv` tip the liquidation opened at, and only while the rung is not co-signed: a co-signed rung can confirm on Bitcoin at any time, so its escrow only ever settles. The deadline closes nothing by itself. Until someone calls `refund_liquidation`, the rung can still be co-signed and settled.
+
+- `keeper_pays`, whole, is sent to the escrow's keeper. If that account cannot receive USDC (no trustline, at its limit, not authorized), the refund still goes ahead and the amount waits for `claim_keeper_refund`.
+- The debt the liquidation opened with moves back from `total_pending_liquidation` to `total_borrowed`. It earned no interest in escrow and earns it again from this ledger.
+- The position is `Active` again and the escrow `Refunded`: it can be repaid, borrowed on, liquidated again or written off, under the usual rules. No overshoot is paid and no shortfall is taken.
+- A `liquidation_refunded` event records the amount and whether it was paid.
+
+Refused, in this order, with `EscrowNotFound` when the position was never liquidated, `EscrowNotOpen` when its escrow is settled or refunded, `StaleBitcoinTip` when `bitcoin-spv` has no tip or its header is older than `max_tip_age_secs`, `SettlementDeadlineNotReached` below the deadline, and `RungCosigned` when the rung is co-signed.
+
+**Rule for the co-signer.** A co-signature is public from the moment its transaction is submitted, even if the transaction lands after the refund and is refused. The co-signer must therefore stop signing with a safety margin before `deadline_height`, and submit with short transaction time bounds. It must measure that margin on the higher of Bitcoin's own tip and the light client's: a lagging light client can be brought past the deadline and the refund called in the same ledger. That tip may also be as old as `max_tip_age_secs` when the liquidation opens, which shortens the window: about a day less the tip's age.
+
+A caller that builds the transaction footprint itself should declare the keeper's USDC balance or trustline as read-write even if the simulation could not pay it, since the payment is attempted on execution.
+
+```rust
+pub fn refund_liquidation(outpoint: Outpoint) -> Result<(), WritzLendError>
+```
+
+### `claim_keeper_refund`
+
+Pays a keeper every refund `refund_liquidation` could not deliver, in one amount, and returns it. Permissionless: no signature is required, it works while the pool is paused, and it never pays anyone but `keeper`. Refused with `NothingToClaim` when that keeper is owed nothing. While the account still cannot receive USDC the call fails with the token's error and the amount stays owed. Emits `keeper_refund_claimed`.
+
+```rust
+pub fn claim_keeper_refund(keeper: Address) -> Result<i128, WritzLendError>
+```
+
+### `get_keeper_refund_due`
+
+What `claim_keeper_refund` would pay a keeper now, in stroops; zero when nothing is owed.
+
+```rust
+pub fn get_keeper_refund_due(keeper: Address) -> i128
+```
+
 ### `get_escrow`
 
-The liquidation of a position on the terms it was opened with, or `None` if it was never liquidated. Kept after it settles. `price` is the oracle price the rung was selected at, in stroops per BTC, `opened_tip` the `bitcoin-spv` tip at that moment, and `rung_txid` the only transaction that settles it. `overshoot_due` is non-zero only on a `Settled` escrow whose payment to the depositor failed.
+The liquidation of a position on the terms it was opened with, or `None` if it was never liquidated. Kept after it settles or is refunded, until another liquidation of the position replaces it. `price` is the oracle price the rung was selected at, in stroops per BTC, `opened_tip` the `bitcoin-spv` tip at that moment, and `rung_txid` the only transaction that settles it. `overshoot_due` is non-zero only on a `Settled` escrow whose payment to the depositor failed. `deadline_height` is the tip height from which `refund_liquidation` accepts it.
 
 ```rust
 pub fn get_escrow(outpoint: Outpoint) -> Option<Escrow>
-// { keeper, trigger, debt, keeper_pays, overshoot, shortfall, price, rung, keeper_sats, rung_txid, opened_tip, overshoot_due, status: Open | Settled | Refunded }
+// { keeper, trigger, debt, keeper_pays, overshoot, shortfall, price, rung, keeper_sats, rung_txid, opened_tip, overshoot_due, deadline_height, status: Open | Settled | Refunded }
 ```
-
-`Refunded` is reserved: no entry point sets it.
 
 ### `write_off`
 
@@ -408,7 +444,7 @@ pub fn set_borrow_timelock_margin(caller: Address, blocks: u32) -> Result<(), Wr
 
 ### `set_max_tip_age`
 
-Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it: its header time for both, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48 hours, else `InvalidTimelockParams`. Emits `max_tip_age_set`.
+Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`, `liquidate` and `refund_liquidation` to rely on it: its header time for all three, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48 hours, else `InvalidTimelockParams`. Emits `max_tip_age_set`.
 
 ```rust
 pub fn set_max_tip_age(caller: Address, secs: u64) -> Result<(), WritzLendError>
@@ -440,7 +476,7 @@ pub fn set_entry_ttl(caller: Address, entry_ttl_ledgers: u32) -> Result<(), Writ
 
 ### `set_spv_contract`
 
-Updates the `bitcoin-spv` contract every later call reads: the proofs of `deposit` and `settle_liquidation`, and the Bitcoin tip. Admin only. Deposits already credited are not verified again. An open escrow settles against the contract set when the proof is submitted, and a rung mined at or below the new contract's checkpoint can never be proven there: change it only while `total_pending_liquidation` is zero. Pointing back to the previous contract makes the escrow provable again. Emits `spv_contract_set`.
+Updates the `bitcoin-spv` contract every later call reads: the proofs of `deposit` and `settle_liquidation`, and the Bitcoin tip. Admin only. Deposits already credited are not verified again. An open escrow settles against the contract set when the proof is submitted, and a rung mined at or below the new contract's checkpoint can never be proven there: change it only while `total_pending_liquidation` is zero. Pointing back to the previous contract makes the escrow provable again. The deadline of `refund_liquidation` is measured on the contract set, too. Emits `spv_contract_set`.
 
 ```rust
 pub fn set_spv_contract(caller: Address, new_spv_contract: Address) -> Result<(), WritzLendError>
@@ -464,7 +500,7 @@ pub fn set_guardian(caller: Address, guardian: Option<Address>) -> Result<(), Wr
 
 ### `guardian_pause`
 
-Pauses new deposits, borrows and USDC supply. Guardian only: refused with `Unauthorized` when no guardian is set or the caller is not the configured one. It sets the same flag as `set_paused`, so `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `claim_overshoot`, `write_off` and `publish_release_psbt` keep working, and it emits `guardian_paused`. On a pool that is already paused the call succeeds without a write or an event. The guardian cannot unpause and has no other privilege; only the admin unpauses, with `set_paused`.
+Pauses new deposits, borrows and USDC supply. Guardian only: refused with `Unauthorized` when no guardian is set or the caller is not the configured one. It sets the same flag as `set_paused`, so `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `refund_liquidation`, `claim_overshoot`, `claim_keeper_refund`, `write_off` and `publish_release_psbt` keep working, and it emits `guardian_paused`. On a pool that is already paused the call succeeds without a write or an event. The guardian cannot unpause and has no other privilege; only the admin unpauses, with `set_paused`.
 
 ```rust
 pub fn guardian_pause(guardian: Address) -> Result<(), WritzLendError>
@@ -570,7 +606,7 @@ pub fn get_borrow_timelock_margin() -> Result<u32, WritzLendError>
 
 ### `get_max_tip_age`
 
-Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow` and `liquidate` to rely on it (see `set_max_tip_age`).
+Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow`, `liquidate` and `refund_liquidation` to rely on it (see `set_max_tip_age`).
 
 ```rust
 pub fn get_max_tip_age() -> Result<u64, WritzLendError>
@@ -678,10 +714,12 @@ Topic fields are in **bold**.
 | `BorrowEvent` | `borrow` | **txid**, borrower, usdc_amount, vout |
 | `RepayFullEvent` | `repay_full` | **txid**, repayer, p2wsh_script_pubkey, vout |
 | `RepayEvent` | `repay` | **txid**, usdc_amount, vout |
-| `LiquidationOpenedEvent` | `liquidation_opened` | **txid**, **keeper**, vout, trigger, debt, keeper_pays, price, rung, keeper_sats, rung_txid, tip_height |
+| `LiquidationOpenedEvent` | `liquidation_opened` | **txid**, **keeper**, vout, trigger, debt, keeper_pays, price, rung, keeper_sats, rung_txid, tip_height, deadline_height |
 | `RungCosignedEvent` | `rung_cosigned` | **txid**, vout, rung, rung_txid, sig |
 | `LiquidationSettledEvent` | `liquidation_settled` | **txid**, vout, rung_txid, block_hash, block_height, confirmations, to_lenders, overshoot, shortfall, overshoot_paid (`false` when the overshoot waits for `claim_overshoot`) |
+| `LiquidationRefundedEvent` | `liquidation_refunded` | **txid**, **keeper**, vout, amount, tip_height, refund_paid (`false` when the amount waits for `claim_keeper_refund`) |
 | `OvershootClaimedEvent` | `overshoot_claimed` | **txid**, **depositor**, vout, amount |
+| `KeeperRefundClaimedEvent` | `keeper_refund_claimed` | **keeper**, amount |
 | `WrittenOffEvent` | `written_off` | **txid**, debt, from_reserve, from_lenders, unabsorbed, supply_index_before, supply_index_after, tip_height, vout, impaired_after, recovery_index |
 | `LossCoveredEvent` | `loss_covered` | **from**, used, refunded, to_unabsorbed, to_lenders, supply_index_before, supply_index_after, recovery_index, unabsorbed_after, impaired_after |
 | `SupplyEvent` | `supply` | **supplier**, usdc_amount, scaled_amount, supply_index, total_supply_assets |
@@ -737,7 +775,7 @@ Every admin setter emits its `_set` event with the new value.
 | 28 | `InvalidEntryTtl` | A constructor or `set_entry_ttl` `entry_ttl_ledgers` is outside `MIN_ENTRY_TTL_LEDGERS..=MAX_ENTRY_TTL_LEDGERS`. |
 | 29 | `UserKeyIsProtocolKey` | `user_pubkey` equals the protocol's co-signing key. Every key in the Writz script must be distinct, or the holder of that one key could complete the cooperative path alone. |
 | 30 | `TimelockTooSoon` | The `bitcoin-spv` tip has reached the position's `maturity_height` (4,320 blocks before its timelock height by default), so not enough time is left before the timelock to borrow. |
-| 31 | `StaleBitcoinTip` | The current Bitcoin height is not known well enough to measure a timelock against: `bitcoin-spv` has no tip yet, or, for `borrow` and `liquidate`, its tip header is older than `max_tip_age_secs`, or, for `write_off`, a chain switch is still rewriting its height index. |
+| 31 | `StaleBitcoinTip` | The current Bitcoin height is not known well enough to measure a timelock against: `bitcoin-spv` has no tip yet, or, for `borrow`, `liquidate` and `refund_liquidation`, its tip header is older than `max_tip_age_secs`, or, for `write_off`, a chain switch is still rewriting its height index. |
 | 32 | `LiquidationWindowClosed` | Fewer than `LIQUIDATION_CUTOFF_BLOCKS` (288) blocks remain between the `bitcoin-spv` tip and the position's timelock height, so the borrower's unilateral exit is about to open and a liquidation is no longer accepted. |
 | 33 | `InvalidTimelockParams` | A `set_borrow_timelock_margin` or `set_max_tip_age` value is outside its allowed range. |
 | 34 | `InvalidRepayAmount` | The `repay` amount is negative, or is zero while the position still owes debt. |
@@ -746,11 +784,13 @@ Every admin setter emits its `_set` event with the new value.
 | 37 | `NotKeeper` | `liquidate` was called by an account other than the registered keeper. |
 | 38 | `NothingToLiquidate` | The position owes nothing, so there is nothing to liquidate. |
 | 39 | `EscrowNotFound` | The position was never liquidated, so it has no escrow. |
-| 40 | `EscrowNotOpen` | The position's escrow is already settled. |
+| 40 | `EscrowNotOpen` | The position's escrow is already settled or refunded. |
 | 41 | `SettlementTxMismatch` | The transaction proven to `settle_liquidation` is not the rung the liquidation selected. |
 | 42 | `SlippageExceeded` | `liquidate` would cost the keeper more USDC than its `max_usdc_in`. |
+| 43 | `SettlementDeadlineNotReached` | `refund_liquidation` was called while the `bitcoin-spv` tip is still below the escrow's `deadline_height`. |
+| 44 | `RungCosigned` | `refund_liquidation` was refused because the selected rung is co-signed: it can confirm on Bitcoin, so only a settlement closes the escrow. |
 | 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
-| 46 | `NothingToClaim` | `claim_overshoot` was called for an escrow that owes the depositor nothing. |
+| 46 | `NothingToClaim` | `claim_overshoot` was called for an escrow that owes the depositor nothing, or `claim_keeper_refund` for a keeper that is owed nothing. |
 | 60 | `LadderMissing` | `deposit` was called with no ladder signatures, or `borrow`, `liquidate` or `quote_liquidation` for a position with no stored ladder. |
 | 61 | `LadderLength` | The ladder does not have exactly one signature for each of the 10 rungs. |
 | 62 | `LadderSignatureInvalid` | A ladder signature is not by `user_pubkey` over the rung the contract rebuilds. |

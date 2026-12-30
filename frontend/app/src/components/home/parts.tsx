@@ -89,7 +89,7 @@ export function LoanSummaryCard({
           <h2 id={`loan-${p.index}`}>{loanName(loan)}</h2>
           <StatusBadge status={s} />
         </header>
-        {s.kind === "liquidating" ? <p className={hm.loanNote}>{loanName(loan)} is being liquidated. It can no longer be repaid or borrowed against.</p> : null}
+        {s.kind === "liquidating" ? <p className={hm.loanNote}>{loanName(loan)} is being liquidated. It cannot be repaid or borrowed against meanwhile.</p> : null}
         {s.kind === "liquidated" ? <p className={hm.loanNote}>{loanName(loan)} was liquidated. A liquidator repaid the debt and the loan is closed.</p> : null}
         {s.kind === "defaulted" ? <p className={hm.loanNote}>{loanName(loan)} was not repaid in time and its debt was written off. Reclaim the BTC after the timelock.</p> : null}
         {showsRisk && (debt > 0n || s.kind === "checking") ? (

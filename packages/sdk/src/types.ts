@@ -120,7 +120,7 @@ export interface ProtocolState {
   recoveryIndex: bigint;
   /**
    * Debt of every open liquidation escrow. It left `totalBorrowed`, earns no
-   * interest, and is not liquidity until its liquidation settles. `0n` on
+   * interest, and is not liquidity until its liquidation settles or is refunded. `0n` on
    * contracts deployed before the escrow existed.
    */
   totalPendingLiquidation: bigint;
@@ -128,7 +128,8 @@ export interface ProtocolState {
 
 /**
  * `Liquidating`: the keeper's USDC is in escrow until its liquidation
- * transaction is proven on Bitcoin; the debt no longer earns interest.
+ * transaction is proven on Bitcoin; the debt no longer earns interest. A
+ * refunded liquidation makes the position `Active` again.
  * `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`).
  */
 export type PositionStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";

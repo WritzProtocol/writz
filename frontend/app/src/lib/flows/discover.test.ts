@@ -297,4 +297,9 @@ describe("helpers", () => {
       );
     }
   });
+
+  it("a refunded liquidation makes a locally liquidated loan active again", () => {
+    const prior = { status: "liquidated" } as Position;
+    expect(mergeChainPosition(chain(txid(1), { status: "active" }), prior, { owner: OWNER, vout: 1, index: 0, createdAt: 0 }).status).toBe("active");
+  });
 });

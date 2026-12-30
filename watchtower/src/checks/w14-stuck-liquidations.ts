@@ -151,7 +151,7 @@ async function progressOf(ctx: CheckContext, s: Subject, escrow: Escrow): Promis
   if (q.value === null) {
     return (await isRungCosigned(ctx.stellar, ctx.contracts.writzLend, s.txid, s.vout))
       ? { step: "not-broadcast", detail: `${rung} is co-signed and not seen on Bitcoin`, settleableFor: null, sources }
-      : { step: "not-cosigned", detail: `the protocol has not co-signed ${rung}`, settleableFor: null, sources };
+      : { step: "not-cosigned", detail: `the protocol has not co-signed ${rung}, which must be refunded and not signed once Bitcoin reaches its deadline`, settleableFor: null, sources };
   }
   if (q.value.block === null) return { step: "unconfirmed", detail: `${rung} is on Bitcoin and unconfirmed`, settleableFor: null, sources };
   const { height } = q.value.block;

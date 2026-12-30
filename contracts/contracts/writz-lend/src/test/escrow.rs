@@ -18,23 +18,23 @@ use crate::{
     types::{Escrow, EscrowStatus},
 };
 
-const SUPPLY: i128 = 10_000_000_000;
-const DEBT: i128 = 2_000_000_000;
+pub(super) const SUPPLY: i128 = 10_000_000_000;
+pub(super) const DEBT: i128 = 2_000_000_000;
 /// What the keeper pays for a debt of 200 USDC at 47,000 and at 42,000.
-const PAYS_OVER: i128 = 2_030_197_000;
-const OVERSHOOT: i128 = 30_197_000;
-const PAYS_UNDER: i128 = 1_907_220_000;
-const SHORTFALL: i128 = 92_780_000;
+pub(super) const PAYS_OVER: i128 = 2_030_197_000;
+pub(super) const OVERSHOOT: i128 = 30_197_000;
+pub(super) const PAYS_UNDER: i128 = 1_907_220_000;
+pub(super) const SHORTFALL: i128 = 92_780_000;
 
 /// 200 USDC of debt liquidated at `usd` with nothing accrued, and still open.
-fn open_at(s: &Setup, usd: i128) -> Outpoint {
+pub(super) fn open_at(s: &Setup, usd: i128) -> Outpoint {
     let outpoint = loan_at_price(s, usd);
     spv_mock(s).set_tip(&TEST_MATURITY);
     assert_eq!(try_liquidate(s, &outpoint), Ok(()));
     outpoint
 }
 
-fn escrow(s: &Setup, outpoint: &Outpoint) -> Escrow {
+pub(super) fn escrow(s: &Setup, outpoint: &Outpoint) -> Escrow {
     s.client.get_escrow(outpoint).unwrap()
 }
 
@@ -47,21 +47,22 @@ fn try_claim(s: &Setup, outpoint: &Outpoint) -> Result<i128, WritzLendError> {
 }
 
 /// Everything a call could change: the stored state and the balances.
-fn snapshot(s: &Setup, outpoint: &Outpoint) -> std::string::String {
+pub(super) fn snapshot(s: &Setup, outpoint: &Outpoint) -> std::string::String {
     let stored = s.env.as_contract(&s.client.address, || {
         let ttl = crate::storage::entry_ttl(&s.env);
         format!(
-            "{:?} {:?} {:?}",
+            "{:?} {:?} {:?} {}",
             crate::storage::get_position(&s.env, outpoint, ttl),
             crate::storage::get_escrow(&s.env, outpoint, ttl),
             crate::storage::get_protocol(&s.env),
+            crate::storage::get_keeper_refund_due(&s.env, &s.keeper, ttl),
         )
     });
     let balances = [&s.keeper, &s.depositor, &s.client.address].map(|who| usdc_balance(s, who));
     format!("{stored} {balances:?}")
 }
 
-fn edit_protocol(s: &Setup, edit: impl Fn(&mut crate::types::ProtocolState)) {
+pub(super) fn edit_protocol(s: &Setup, edit: impl Fn(&mut crate::types::ProtocolState)) {
     s.env.as_contract(&s.client.address, || {
         let mut p = crate::storage::get_protocol(&s.env);
         edit(&mut p);
@@ -70,7 +71,7 @@ fn edit_protocol(s: &Setup, edit: impl Fn(&mut crate::types::ProtocolState)) {
 }
 
 /// Gives the pool a reserve of `amount`, with the USDC behind it.
-fn fund_reserve(s: &Setup, amount: i128) {
+pub(super) fn fund_reserve(s: &Setup, amount: i128) {
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.client.address, &amount);
     edit_protocol(s, |p| p.reserve_usdc += amount);
 }
@@ -106,6 +107,7 @@ fn liquidation_opens_an_escrow_and_moves_debt_to_pending() {
             rung_txid: receipt.rung_txid,
             opened_tip: TEST_MATURITY,
             overshoot_due: 0,
+            deadline_height: TEST_MATURITY + 144,
             status: EscrowStatus::Open,
         });
         let pos = stored_position(&s, &outpoint);
@@ -439,7 +441,7 @@ fn settlement_works_while_paused_on_an_old_tip_and_past_the_timelock() {
 
 /// The entry behind a Stellar account's USDC. `limit` in stroops; flags are 1
 /// authorized, 2 authorized to maintain liabilities, 0 neither.
-fn set_trustline(s: &Setup, who: &Address, balance: i64, limit: i64, flags: u32) {
+pub(super) fn set_trustline(s: &Setup, who: &Address, balance: i64, limit: i64, flags: u32) {
     let xdr::ScAddress::Account(account_id) = xdr::ScAddress::from(who) else { panic!("not an account") };
     let name = TokenClient::new(&s.env, &s.usdc).name().to_string();
     let issuer = Address::from_str(&s.env, name.split(':').nth(1).unwrap());
@@ -458,7 +460,7 @@ fn set_trustline(s: &Setup, who: &Address, balance: i64, limit: i64, flags: u32)
     s.env.host().add_ledger_entry(&Rc::new(key), &Rc::new(entry), None).unwrap();
 }
 
-fn stellar_account(s: &Setup) -> Address {
+pub(super) fn stellar_account(s: &Setup) -> Address {
     Address::from_string(&String::from_str(&s.env, "GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ"))
 }
 
