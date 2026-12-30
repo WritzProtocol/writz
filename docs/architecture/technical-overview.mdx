@@ -61,7 +61,7 @@ Three independent services, each holding one protocol key, co-sign only a full-r
 | `bitcoin-spv` | `submit_headers`, `verify_transaction`, `consume_writz_outpoint`, `get_best_tip`, `get_header` | Header chain from a checkpoint, canonical hashes, consumed outpoints | none |
 | `writz-lend` | `deposit`, `borrow`, `repay`, `liquidate`, `supply_usdc`, `withdraw_supply`, `publish_release_psbt`, `get_release_psbt` | Positions keyed by collateral outpoint (deposit txid and output index), lender balances as scaled shares, supply and borrow indexes, protocol reserve | `bitcoin-spv`, USDC (SAC), price oracles |
 
-Testnet deployment: `writz-lend` `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`, `bitcoin-spv` `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`. Full log: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md).
+Testnet deployment: `writz-lend` `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`, `bitcoin-spv` `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`. Full log: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md).
 
 ### How Stellar is used
 
@@ -87,7 +87,7 @@ Positions, amounts and collateral are public on chain, as in any open lending ma
 
 ### Time ordering
 
-Every loan has a maturity in Bitcoin blocks, set well before the vault's timelock H. A borrow is refused unless H is at least 4,320 blocks above the light client's tip, liquidation is refused within 288 blocks of H, and borrows and liquidations fail when the light client's tip header is older than six hours; borrows also fail when the tip has not changed for six hours of ledger time. An unpaid loan therefore becomes liquidatable at maturity, long before the borrower can reclaim the Bitcoin alone. The timelock margins and the header-age check are live on testnet; the testnet instances deployed on 2026-11-19 predate the ledger-time check, and maturity is designed.
+Every loan has a maturity in Bitcoin blocks, set well before the vault's timelock H. A borrow is refused unless H is at least 4,320 blocks above the light client's tip, liquidation is refused within 288 blocks of H, and borrows and liquidations fail when the light client's tip header is older than six hours; borrows also fail when the tip has not changed for six hours of ledger time. An unpaid loan therefore becomes liquidatable at maturity, long before the borrower can reclaim the Bitcoin alone. The timelock margins, the tip-age checks and the maturity are live on testnet.
 
 ### Price oracles
 

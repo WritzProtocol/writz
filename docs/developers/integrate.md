@@ -35,7 +35,7 @@ Ideas that fit in a weekend: a Soroban contract that releases something (an NFT,
 | [`@writz/sdk`](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) | npm | TypeScript in the browser, Node or Bun: testnet preset, relayer client with typed errors and `Retry-After`, `bitcoin-spv` and `writz-lend` clients | Published: [`npm install @writz/sdk`](https://www.npmjs.com/package/@writz/sdk) |
 | [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | Published: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
 
-Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
+Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The preset of `@writz/sdk` 0.2.0 still has the contract IDs superseded on 2026-12-30, so until the next release pass the current ones, as in [From TypeScript](#4-from-typescript). The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
 
 ---
 
@@ -48,16 +48,16 @@ Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The snippets 
 | Soroban RPC | `https://soroban-testnet.stellar.org` |
 | Bitcoin network | Signet |
 | Writz relayer | `https://api.testnet.writz.xyz` |
-| `bitcoin-spv` | `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB` |
-| `writz-lend` | `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q` |
+| `bitcoin-spv` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| `writz-lend` | `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO` |
 | Test USDC (Stellar Asset Contract for `USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`) | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | BTC price oracle read by `writz-lend` (Reflector) | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` |
 
 The source of truth for every ID, with deploy transactions and wasm hashes, is [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md). The same values, machine-readable, are in [`contracts/deployments/testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json) and in the `@writz/sdk` network preset, both generated from that file. Writz contracts are never upgraded in place: a new version gets a new ID, recorded there.
 
-The `bitcoin-spv` checkpoint is signet block **331,476**. Only blocks after it can be proven.
+The `bitcoin-spv` checkpoint is signet block **337,352**. Only blocks after it can be proven.
 
-The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
 
 ---
 
@@ -66,33 +66,33 @@ The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Both tak
 Install the [Stellar CLI](https://developers.stellar.org/docs/tools/cli) (`brew install stellar-cli`). Read calls are simulated, never submitted, so the source account only has to be a valid address; it is not charged and does not sign.
 
 ```bash
-SPV=CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
+SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
 READER=GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT   # any G... address
 
 stellar contract invoke --id $SPV --network testnet --source-account $READER --send=no -- get_best_tip
 ```
 
 ```json
-{"chainwork":"1227834744","hash":"3634ab59c477b2d09e8e02dc59b710babc96132c44ef9930eee50b6714000000","height":331482}
+{"chainwork":"21579400076","hash":"a6edbd9d42922616151d99bbb84dd8be3ec2b1ff224c0f91adbedc9100000000","height":337458}
 ```
 
 `height` should be at or near the signet tip on [mempool.space/signet](https://mempool.space/signet). The Writz relayer submits new signet headers to the contract as they are mined.
 
 ## 2. Get a proof from the relayer
 
-Pick any confirmed signet transaction (here one in block 331,477) and ask the relayer for its proof:
+Pick any confirmed signet transaction (here one in block 337,360) and ask the relayer for its proof:
 
 ```bash
-TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91
+TXID=3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28
 curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID?confirmations=6" > proof.json
 jq '.sorobanArgs | {block_hash, tx_index, proof_len: (.merkle_proof|length), min_confirmations}' proof.json
 ```
 
 ```json
 {
-  "block_hash": "ae4c51dcb8fc5e5210eade6cdb20cf8bcc3cd0c20d408ce2a98b0cbd05000000",
-  "tx_index": 1,
-  "proof_len": 4,
+  "block_hash": "db0112616db5542670229e540cc71df8bac935b7630ae1194967930405000000",
+  "tx_index": 5,
+  "proof_len": 6,
   "min_confirmations": 6
 }
 ```
@@ -114,7 +114,7 @@ stellar contract invoke --id $SPV --network testnet --source-account $READER --s
 ```
 
 ```json
-{"block_hash":"ae4c51dcb8fc5e5210eade6cdb20cf8bcc3cd0c20d408ce2a98b0cbd05000000","block_height":331477,"confirmations":6,"txid":"914b91598cd948d08f571dd5feb7e93efb9f17f56f545d6e92cf077b58c03629"}
+{"block_hash":"db0112616db5542670229e540cc71df8bac935b7630ae1194967930405000000","block_height":337360,"confirmations":99,"txid":"280fb2f6028241263bccd5ea46e865508700479abc9be61a82dd4b3cfbfa6f3f"}
 ```
 
 That is the whole primitive. `confirmations` is the block's real depth below the light client's tip. Note that `txid` comes back reversed compared to the `TXID` you passed in: see [Byte order](#byte-order).
@@ -130,18 +130,24 @@ cd examples/verify-bitcoin-tx && bun install && bun run start
 With `@writz/sdk` (`npm install @writz/sdk`) the whole flow is three lines, and relayer errors arrive typed, with the `Retry-After` wait already honoured:
 
 ```ts
-import { createWritzClient } from "@writz/sdk";
+import { createWritzClient, testnet } from "@writz/sdk";
 
-const writz = createWritzClient(); // testnet preset
-const { result } = await writz.verifyBitcoinTx("2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91");
-// { txid, txidDisplay, blockHash, blockHeight: 331477, confirmations }
+// 0.2.0 carries the previous contract IDs; the next release makes this override unnecessary
+const network = {
+  ...testnet,
+  spvCheckpointHeight: 337352,
+  contracts: { ...testnet.contracts, bitcoinSpv: "CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX" },
+};
+const writz = createWritzClient({ network });
+const { result } = await writz.verifyBitcoinTx("3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28");
+// { txid, txidDisplay, blockHash, blockHeight: 337360, confirmations }
 ```
 
 Without it, the quickest typed client is generated from the deployed contract:
 
 ```bash
 stellar contract bindings typescript --network testnet \
-  --contract-id CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB \
+  --contract-id CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX \
   --output-dir bitcoin-spv-client
 cd bitcoin-spv-client && bun install && bun run build
 ```
@@ -152,7 +158,7 @@ import { Client, networks } from "./bitcoin-spv-client/dist/index.js";
 const spv = new Client({ ...networks.testnet, rpcUrl: "https://soroban-testnet.stellar.org" });
 const hex = (s: string) => Buffer.from(s, "hex");
 
-const txid = "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
+const txid = "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28";
 const { sorobanArgs: a } = await (
   await fetch(`https://api.testnet.writz.xyz/spv-proof/${txid}`)
 ).json();
@@ -165,10 +171,10 @@ const { result } = await spv.verify_transaction({
   min_confirmations: 6,
 });
 console.log(result.isOk() ? result.unwrap() : result.unwrapErr());
-// { block_hash: <Buffer ae 4c ...>, block_height: 331477, confirmations: 6, txid: <Buffer 91 4b ...> }
+// { block_hash: <Buffer ae 4c ...>, block_height: 337360, confirmations: 6, txid: <Buffer 91 4b ...> }
 ```
 
-The same command generates a client for `writz-lend` (`--contract-id CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`). Generate bindings from the deployed contract ID, not from the source on `main`: the source can be ahead of what is deployed.
+The same command generates a client for `writz-lend` (`--contract-id CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`). Generate bindings from the deployed contract ID, not from the source on `main`: the source can be ahead of what is deployed.
 
 ## 5. From your Soroban contract
 
@@ -221,26 +227,26 @@ spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_spk);
 ```
 
-And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`); the testnet instance deployed on 2026-11-19 predates it.
+And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`).
 
 The complete contract, with tests, is [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check): it accepts a Bitcoin payment of at least N sats to a given scriptPubKey, once per txid. It was deployed to testnet and run against the real `bitcoin-spv` with the proof above; its README has the commands.
 
 ## 6. Read the Writz lending pool
 
 ```bash
-LEND=CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+LEND=CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_protocol_state
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_borrow_rate_bp
 stellar contract invoke --id $LEND --network testnet --source-account $READER --send=no -- get_supply_balance --lender $READER
 ```
 
 ```json
-{"borrow_index":"1000015863736667140","index_ledger":5536108,"last_keeper_heartbeat":1793608550,"reserve_usdc":"94","supply_index":"1000000830302919432","total_borrowed":"20000316","total_scaled_supply":"50000082"}
-"426"
-"50007069"
+{"borrow_index":"1000000000000000000","index_ledger":6515264,"recovery_index":"0","reserve_usdc":"0","supply_index":"1000000000000000000","total_borrowed":"0","total_scaled_supply":"200000000","unabsorbed_loss":"0"}
+"0"
+"200000000"
 ```
 
-`last_keeper_heartbeat` is specific to the testnet instance deployed on 2026-11-19: the current contract no longer has it. `READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `50007069` is 5.0007069 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take the position's collateral outpoint, `{ txid, vout }`: the deposit txid in internal byte order and the index of the output that holds the collateral (the testnet instance deployed on 2026-11-19 predates this and takes the txid alone); `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
+`READER` here is the deployer account, which supplies the testnet pool, so its balance is not zero. USDC amounts are in stroops (7 decimals: `200000000` is 20 USDC). Rates are annual basis points (`800` is 8%). Indexes are scaled by 10^18. `get_position` and `get_health_ratio_bp` take the position's collateral outpoint, `{ txid, vout }`: the deposit txid in internal byte order and the index of the output that holds the collateral; `get_health_ratio_bp` returns basis points (`15000` is 150%, liquidation at `12000`). Full interface: [Contract Reference](/developers/contract-reference).
 
 `supply_usdc` and `withdraw_supply` are permissionless writes signed by the supplier; [section 7](#7-earn-yield-on-usdc-as-a-lender) covers them. Borrowing needs a real signet deposit to the Writz script, which is what the [testnet app](https://testnet.writz.xyz) does for you.
 
@@ -249,7 +255,7 @@ stellar contract invoke --id $LEND --network testnet --source-account $READER --
 Yield on Writz is the lender side of `writz-lend`. Lenders supply USDC to the pool that Bitcoin borrowers draw from, and the interest those borrowers pay is the lenders' yield. You need no contract of your own: the user's wallet signs `supply_usdc` and `withdraw_supply`, and your app reads the balance and the rate by simulation. The asset is the same test USDC as the rest of this page (`USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`), and the user's account needs a trustline to it.
 
 ```bash
-LEND=CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+LEND=CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 stellar contract invoke --id $LEND --network testnet --source-account me --send=no -- get_supply_rate_bp
 stellar contract invoke --id $LEND --network testnet --source-account me -- supply_usdc --supplier $(stellar keys address me) --amount 100000000
 stellar contract invoke --id $LEND --network testnet --source-account me --send=no -- get_supply_balance --lender $(stellar keys address me)
@@ -269,7 +275,7 @@ With `@writz/sdk` these are `lend.getSupplyRateBp`, `lend.getSupplyBalance`, `le
 Bitcoin explorers show txids and block hashes **reversed** (display order). `bitcoin-spv` works in **internal** order, the raw SHA256d output.
 
 - The relayer route takes the txid in **display** order (as on mempool.space) and returns `sorobanArgs` already in internal order. Pass them through unchanged.
-- `verify_transaction` returns `txid` and `block_hash` in internal order. To compare with an explorer, reverse the bytes: `914b9159...58c03629` is `2936c058...59914b91`.
+- `verify_transaction` returns `txid` and `block_hash` in internal order. To compare with an explorer, reverse the bytes: `280fb2f6...fbfa6f3f` is `3f6ffafb...f6b20f28`.
 - If you build proofs yourself from an Esplora API, reverse the block hash and every Merkle sibling before calling the contract.
 
 ## Common errors
@@ -299,7 +305,7 @@ From `bitcoin-spv` (simulation fails with `Error(Contract, #N)`):
 | 5 | `MerkleProofInvalid` | Wrong `tx_index`, siblings in display order, or a `raw_tx` with witness data |
 | 7 | `EmptyTransaction` | `raw_tx` is empty |
 | 15 | `AmbiguousTransactionLength` | `raw_tx` is exactly 64 bytes, never accepted |
-| 22 | `HeaderNotFound` | The block is not in the light client: before the checkpoint (331,476), not a signet block, `block_hash` in display order, or mined in the last minutes and not submitted yet (check `get_best_tip`) |
+| 22 | `HeaderNotFound` | The block is not in the light client: before the checkpoint (337,352), not a signet block, `block_hash` in display order, or mined in the last minutes and not submitted yet (check `get_best_tip`) |
 | 23 | `NotOnBestChain` | The block was orphaned |
 | 24 | `BlockNotAfterCheckpoint` | The block is the checkpoint or older |
 | 29 | `ReorgPending` | The light client is switching to a heavier chain; retry shortly |

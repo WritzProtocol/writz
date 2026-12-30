@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/WritzProtocol/writz/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/WritzProtocol/writz/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://stellar.expert/explorer/testnet/contract/CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q"><img alt="Network: Stellar testnet" src="https://img.shields.io/badge/network-Stellar%20Testnet-blue"></a>
+  <a href="https://stellar.expert/explorer/testnet/contract/CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO"><img alt="Network: Stellar testnet" src="https://img.shields.io/badge/network-Stellar%20Testnet-blue"></a>
   <a href="https://www.npmjs.com/package/@writz/sdk"><img alt="npm: @writz/sdk" src="https://img.shields.io/npm/v/@writz/sdk?label=%40writz%2Fsdk"></a>
   <a href="https://crates.io/crates/writz-spv-client"><img alt="crates.io: writz-spv-client" src="https://img.shields.io/crates/v/writz-spv-client?label=writz-spv-client"></a>
   <a href="https://github.com/WritzProtocol/writz/blob/main/LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/License-Apache%202.0-blue.svg"></a>
@@ -120,8 +120,8 @@ The project started as a whitepaper (v1.0, July 2026, DOI [10.5281/zenodo.231485
 
 | Contract | Address | WASM |
 |---|---|---|
-| `bitcoin-spv` | [`CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`](https://stellar.expert/explorer/testnet/contract/CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB) | 51.8 KB |
-| `writz-lend` | [`CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`](https://stellar.expert/explorer/testnet/contract/CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q) | 96.5 KB |
+| `bitcoin-spv` | [`CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`](https://stellar.expert/explorer/testnet/contract/CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX) | 39.0 KB |
+| `writz-lend` | [`CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`](https://stellar.expert/explorer/testnet/contract/CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO) | 76.4 KB |
 
 Any other `bitcoin-spv` or `writz-lend` ID is superseded. The contracts have been redeployed several times on testnet; the full history, init transactions and verified calls are in [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md), and the machine-readable IDs in [`testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json).
 
@@ -271,9 +271,9 @@ The Bitcoin SPV light client is open infrastructure. Any Stellar contract or app
 Stellar network       testnet (no Writz contract on mainnet)
 Network passphrase    Test SDF Network ; September 2015
 Soroban RPC           https://soroban-testnet.stellar.org
-Bitcoin network       signet (no mainnet, testnet3 or testnet4); only blocks after the checkpoint, 331,476, can be proven
-bitcoin-spv           CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
-writz-lend            CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+Bitcoin network       signet (no mainnet, testnet3 or testnet4); only blocks after the checkpoint, 337,352, can be proven
+bitcoin-spv           CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
+writz-lend            CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 Test USDC (SAC)       CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
 Relayer               https://api.testnet.writz.xyz, proof route GET /spv-proof/:txid?confirmations=N
 ```

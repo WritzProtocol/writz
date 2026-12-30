@@ -8,9 +8,9 @@ Use only these values; anything not listed here or in the linked pages does not 
 
 - Stellar network: testnet, passphrase `Test SDF Network ; September 2015`, RPC `https://soroban-testnet.stellar.org`
 - Bitcoin network: signet (no mainnet, testnet3 or testnet4 verification)
-- `bitcoin-spv`: `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`
-- `writz-lend`: `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q`
-- Both were redeployed on 2026-10-25 (testnet rent; positions on the previous contracts were closed and released), and `writz-lend` again on 2026-11-01 (supply and withdraw events carry the scaled amount and supply index, #257) and on 2026-11-02 (projected pool and supply views, #256, #377). Both again on 2026-11-19 (repay amount and caller rules, #458; projected position views, #459; light-client chain switches resumed across calls, with median time past, #462; the current IDs above). Any other `bitcoin-spv` or `writz-lend` ID is superseded; the `bitcoin-spv` checkpoint is signet block 331,476 and only later blocks can be proven
+- `bitcoin-spv`: `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`
+- `writz-lend`: `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`
+- Both were redeployed on 2026-10-25 (testnet rent; positions on the previous contracts were closed and released), and `writz-lend` again on 2026-11-01 (supply and withdraw events carry the scaled amount and supply index, #257) and on 2026-11-02 (projected pool and supply views, #256, #377). Both again on 2026-11-19 (repay amount and caller rules, #458; projected position views, #459; light-client chain switches resumed across calls, with median time past, #462), and again on 2026-12-30 (positions keyed by outpoint, #567; liquidation from maturity by the registered keeper, #571, #572; built at `e64a673`, before the pre-signed ladder of #581; the current IDs above). Any other `bitcoin-spv` or `writz-lend` ID is superseded; the `bitcoin-spv` checkpoint is signet block 337,352 and only later blocks can be proven
 - Test USDC (SAC): `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`
 - Relayer: `https://api.testnet.writz.xyz`, proof route `GET /spv-proof/:txid?confirmations=N`
 - Yield on USDC: the `writz-lend` lender side, `supply_usdc(supplier, amount)` and `withdraw_supply(supplier, amount)` signed by the supplier, read with `get_supply_balance(lender)` and `get_supply_rate_bp()`. The rate is variable and zero while nothing is borrowed: read it live, never hard-code an APY

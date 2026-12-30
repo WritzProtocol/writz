@@ -28,10 +28,10 @@ stellar contract build   # stellar-cli 30 or later, which soroban-sdk 30 require
 stellar keys generate me --network testnet --fund
 stellar contract deploy --wasm target/wasm32v1-none/release/spv_payment_check.wasm \
   --source-account me --network testnet -- \
-  --spv CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB --min_confirmations 6
+  --spv CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX --min_confirmations 6
 # prints your contract ID; use it as $ID below
 
-TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91
+TXID=3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28
 curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID" > proof.json
 stellar contract invoke --id $ID --source-account me --network testnet --send=no -- \
   check_payment \
@@ -39,14 +39,14 @@ stellar contract invoke --id $ID --source-account me --network testnet --send=no
   --merkle_proof "$(jq -c .sorobanArgs.merkle_proof proof.json)" \
   --tx_index "$(jq -r .sorobanArgs.tx_index proof.json)" \
   --raw_tx "$(jq -r .sorobanArgs.raw_tx proof.json)" \
-  --expected_script_pubkey 51206161b959e6ee49f518f0e82d6cff068cc37c4011a48542cea3f91b5d4bc367d0 \
+  --expected_script_pubkey 0014360a3ba02d9603554f7746bf90e7c10d107d2cca \
   --min_sats 1000
 ```
 
 ```json
-{"block_height":331477,"confirmations":6,"sats":12136500,"txid":"914b91598cd948d08f571dd5feb7e93efb9f17f56f545d6e92cf077b58c03629"}
+{"block_height":337360,"confirmations":99,"sats":99972850,"txid":"280fb2f6028241263bccd5ea46e865508700479abc9be61a82dd4b3cfbfa6f3f"}
 ```
 
-Drop `--send=no` to record the payment; a second call with the same proof then fails with `Error(Contract, #4)`. A wrong scriptPubKey gives `#2`, a higher `min_sats` gives `#3`, and a wrong `tx_index` gives `#1`. These error cases were run on testnet on 2026-10-23, against an earlier `bitcoin-spv` deployment; the call above was simulated on 2026-11-19 against the current one.
+Drop `--send=no` to record the payment; a second call with the same proof then fails with `Error(Contract, #4)`. A wrong scriptPubKey gives `#2`, a higher `min_sats` gives `#3`, and a wrong `tx_index` gives `#1`. The call and these error cases were run on testnet on 2026-12-30, against the current `bitcoin-spv`.
 
 The scriptPubKey of each output is on mempool.space as `scriptpubkey` (`https://mempool.space/signet/api/tx/<txid>`).
