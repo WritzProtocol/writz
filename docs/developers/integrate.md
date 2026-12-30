@@ -303,6 +303,12 @@ From `bitcoin-spv` (simulation fails with `Error(Contract, #N)`):
 | 23 | `NotOnBestChain` | The block was orphaned |
 | 24 | `BlockNotAfterCheckpoint` | The block is the checkpoint or older |
 | 29 | `ReorgPending` | The light client is switching to a heavier chain; retry shortly |
+| 31 | `MerkleProofTooLong` | `merkle_proof` has more than 24 hashes |
+| 32 | `TxIndexOutOfRange` | `tx_index` is not below `2^merkle_proof.len()`: an index that does not match the proof |
+| 33 | `BlockDepthUnknown` | The block's tree depth is not recorded yet. The relayer records it before serving a proof; with a proof built elsewhere, call `register_block_depth` with the block's coinbase first |
+| 34 | `MerkleDepthMismatch` | `merkle_proof` is not exactly as long as the block's tree depth: a proof built for another block, or truncated |
+| 35 | `CoinbaseMalformed` | From `register_block_depth` only: the transaction given is not the block's coinbase without witness data |
+| 36 | `CoinbaseImmature` | The transaction is the block's coinbase (`tx_index` 0) and the block has fewer than 100 confirmations |
 
 Other frequent mistakes:
 
