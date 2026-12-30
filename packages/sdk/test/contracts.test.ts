@@ -129,6 +129,25 @@ describe("BitcoinSpvClient", () => {
     expect(await new BitcoinSpvClient({ network: testnet, server: none }).getBestTip()).toBeNull();
   });
 
+  test("getTipStatus decodes both clocks, and returns null before the checkpoint", async () => {
+    const status = scStruct({
+      hash: scBytes(H("48")),
+      header_time: nativeToScVal(1_766_300_000, { type: "u32" }),
+      height: nativeToScVal(331_900, { type: "u32" }),
+      updated_at: nativeToScVal(1_766_300_420n, { type: "u64" }),
+    });
+    const { server, calls } = fakeServer({ retval: status });
+    expect(await new BitcoinSpvClient({ network: testnet, server }).getTipStatus()).toEqual({
+      height: 331_900,
+      hash: H("48"),
+      headerTime: 1_766_300_000,
+      updatedAt: 1_766_300_420,
+    });
+    expect(calls[0]!.fn).toBe("get_tip_status");
+    const none = fakeServer({ retval: xdr.ScVal.scvVoid() }).server;
+    expect(await new BitcoinSpvClient({ network: testnet, server: none }).getTipStatus()).toBeNull();
+  });
+
   test("contractId can be overridden", async () => {
     const other = "CAQBLCAPGXXCZTJDAJLY7E4PTJYGR6CY4YWH4JSJKFXYIHW3GANP6RFM";
     const { server, calls } = fakeServer({ retval: xdr.ScVal.scvVoid() });
