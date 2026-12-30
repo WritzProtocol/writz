@@ -1,7 +1,7 @@
 use soroban_sdk::{contracttype, Address, Bytes, Env, IntoVal, Val};
 use spv_types::Outpoint;
 
-use crate::types::{Config, Ladder, Position, ProtocolState};
+use crate::types::{Config, Escrow, Ladder, Position, ProtocolState};
 
 /// Storage keys - each variant but `Guardian` maps to an isolated persistent
 /// storage entry; `Guardian` is the one entry in instance storage.
@@ -20,6 +20,9 @@ pub enum DataKey {
     /// The position's pre-signed liquidation transactions, keyed by the
     /// collateral outpoint. Written with the position and extended with it.
     Ladder(Outpoint),
+    /// The liquidation of a position, keyed by the collateral outpoint. Kept
+    /// after it settles.
+    Escrow(Outpoint),
     /// Per-lender supply balance, **scaled**: USDC value is
     /// `scaled * supply_index / INDEX_ONE`.
     SupplyBalance(Address),
@@ -43,7 +46,7 @@ pub const LEDGERS_PER_DAY: u32 = 17_280;
 pub(crate) const PERSISTENT_BUMP:      u32 = 90  * LEDGERS_PER_DAY;
 pub(crate) const PERSISTENT_THRESHOLD: u32 = 30  * LEDGERS_PER_DAY;
 
-// Per-user entries (Position, SupplyBalance, ReleasePsbt) are kept live for
+// Per-user entries (Position, Escrow, SupplyBalance, ReleasePsbt) are kept live for
 // `Config::entry_ttl_ledgers`, set at deployment. Each deposit, supply or
 // release creates one, and the rent for that window is paid by the
 // transaction that creates it, at whatever rate the network charges then.
@@ -164,6 +167,7 @@ pub fn get_protocol(env: &Env) -> ProtocolState {
             index_ledger: env.ledger().sequence(),
             unabsorbed_loss: 0,
             recovery_index: 0,
+            total_pending_liquidation: 0,
         },
     }
 }
@@ -213,8 +217,8 @@ pub fn set_position(env: &Env, outpoint: &Outpoint, pos: &Position, ttl: u32) {
     touch(env, &key, ttl);
 }
 
-/// Extend the TTL of a position entry, and of its ladder, to the full
-/// configured window.
+/// Extend the TTL of a position entry, and of its ladder and escrow, to the
+/// full configured window.
 ///
 /// Permissionless: any keeper or the borrower themselves can call this.
 /// Returns false if no position exists for the given outpoint.
@@ -225,6 +229,10 @@ pub fn refresh_position_ttl(env: &Env, outpoint: &Outpoint, ttl: u32) -> bool {
     }
     refresh(env, &key, ttl);
     extend_ladder(env, outpoint, ttl, refresh);
+    let escrow = DataKey::Escrow(outpoint.clone());
+    if env.storage().persistent().has(&escrow) {
+        refresh(env, &escrow, ttl);
+    }
     true
 }
 
@@ -258,6 +266,23 @@ pub fn has_ladder(env: &Env, outpoint: &Outpoint) -> bool {
 pub fn set_ladder(env: &Env, outpoint: &Outpoint, ladder: &Ladder, ttl: u32) {
     let key = DataKey::Ladder(outpoint.clone());
     env.storage().persistent().set(&key, ladder);
+    touch(env, &key, ttl);
+}
+
+// ── Escrow ────────────────────────────────────────────────────────────────────
+
+pub fn get_escrow(env: &Env, outpoint: &Outpoint, ttl: u32) -> Option<Escrow> {
+    let key = DataKey::Escrow(outpoint.clone());
+    let result: Option<Escrow> = env.storage().persistent().get(&key);
+    if result.is_some() {
+        touch(env, &key, ttl);
+    }
+    result
+}
+
+pub fn set_escrow(env: &Env, outpoint: &Outpoint, escrow: &Escrow, ttl: u32) {
+    let key = DataKey::Escrow(outpoint.clone());
+    env.storage().persistent().set(&key, escrow);
     touch(env, &key, ttl);
 }
 

@@ -40,7 +40,7 @@ The protocol key and the relayer account are new. The checkpoint is the first bl
 
 The six earlier `writz-lend` pools were paused before the deployment and stay paused: repayment and withdrawal still work on them, deposits and borrowing do not. The relayer no longer co-signs releases for their positions, and each depositor keeps the timelock exit. Pause transactions: `CBI4AGUL…` [`c1f945526b…`](https://stellar.expert/explorer/testnet/tx/c1f945526bf3a9660ca8d93ba0793783b14105b7da35103b0fa1f6a781a36c29), `CD3BRE32…` [`ec773efa97…`](https://stellar.expert/explorer/testnet/tx/ec773efa97bbd2224b064c696ec4910fbd5b8c5e42e0c13ccee247f9207fa972), `CC7XGEWA…` [`029b5a9dcd…`](https://stellar.expert/explorer/testnet/tx/029b5a9dcd42866efeb9dc378960cc43ebc2db96312ef661e8a6af80899b6957), `CDKXFBHU…` [`4a59825e84…`](https://stellar.expert/explorer/testnet/tx/4a59825e8463d6788000b42b0e3ad543a6f3ea7a5e889aed5534b07089e5bbda), `CABF7VK7…` [`13f22492f9…`](https://stellar.expert/explorer/testnet/tx/13f22492f9bc326d478455ae1852ff17e6a033a5334c40af6737ee2e85893c4e), `CCMSOCBV…` [`6ea43ca175…`](https://stellar.expert/explorer/testnet/tx/6ea43ca1758d879c16297ed8e289c0cbe97de9872470de58060d47e131d5f287).
 
-@@SWITCH@@
+The relayer has run on these contracts since 2026-12-30 17:47 UTC, with `WRITZ_LEND_DEPLOY_LEDGER=6515262` and `SPV_SYNC_FROM_HEIGHT=337352`. It brought `bitcoin-spv` from the checkpoint to the signet tip, block 337,455, in 8 transactions by 17:49 UTC. The testnet app takes the new contract IDs and protocol key with its first build after this record.
 
 ### bitcoin-spv
 

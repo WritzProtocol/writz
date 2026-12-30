@@ -2,7 +2,7 @@ import type { Outspend } from "../bitcoin/source.ts";
 import type { CollateralCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
 import type { CollateralRecord, DepositBlock, StateStore } from "../state.ts";
-import { type LendPosition, readPosition, usdc } from "../stellar/lend.ts";
+import { type LendPosition, readPosition, readSelectedRung, usdc } from "../stellar/lend.ts";
 import type { CheckContext, Finding, PolledCheck } from "./types.ts";
 import { majorityTipHeight } from "./w2-tip-lag.ts";
 
@@ -21,8 +21,8 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  *
  * While a loan is open its Bitcoin can leave the borrower's script only
  * through the cooperative path, which writz-lend records as a release or a
- * liquidation and which closes the position first, or through the
- * borrower's time-lock exit once `timelock_height` has passed. For every
+ * liquidation before the spend, or through the borrower's time-lock exit
+ * once `timelock_height` has passed. For every
  * position W9 found clean (its block and the outputs paying the position are
  * recorded then), on the quorum of sources:
  *
@@ -32,6 +32,10 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  *   and is `critical`. Once the sources' tip reaches it unspent, or the
  *   collateral is spent at or after it (the borrower's time-lock exit,
  *   expected once the debt is written off), never watched again.
+ * - `Liquidating`: the transaction its liquidation selected is the one spend
+ *   expected, and raises nothing. Any other spend is `critical`, whatever its
+ *   height: the keeper's USDC is in escrow for that transaction. A spend no
+ *   agreeing source names is not judged. Watched until read `Liquidated`.
  * - Spent, and still `Active` when read again after the spend was seen: the
  *   spend height (the spending block's, when a source agreeing on the spend
  *   names it, otherwise the sources' current tip, as for a spend still in the
@@ -49,8 +53,8 @@ type Outcome = { kind: "unspent" } | { kind: "final"; status: string } | { kind:
  * least recently checked first, so every position is checked in turn. A
  * position whose read lacks a quorum keeps what it last found and makes the
  * run inconclusive. A finding stays open until the position is read unspent,
- * closed or liquidated, or until a written-off position's collateral is read
- * spent at or after its time lock.
+ * closed or liquidated, or its spend is the expected one, or until a
+ * written-off position's collateral is read spent at or after its time lock.
  */
 export function collateralCheck(config: CollateralCheckConfig, store: StateStore): PolledCheck {
   return {
@@ -90,9 +94,9 @@ export function collateralCheck(config: CollateralCheckConfig, store: StateStore
   };
 }
 
-/** An open loan, or a written-off one: both are watched until judged final. */
+/** An open loan, one being liquidated, or a written-off one: all are watched until judged final. */
 function watchable(p: LendPosition): boolean {
-  return p.status === "Active" || p.status === "Defaulted";
+  return p.status === "Active" || p.status === "Liquidating" || p.status === "Defaulted";
 }
 
 async function judge(ctx: CheckContext, w: DepositBlock & { vout: number }, tipHeight: () => Promise<number | null>): Promise<Outcome> {
@@ -135,10 +139,31 @@ async function judge(ctx: CheckContext, w: DepositBlock & { vout: number }, tipH
   }
 
   // Read again: a release or liquidation recorded while the spend was being
-  // looked up closes the position, and the spend is then expected.
+  // looked up changes what spend is expected.
   const now: LendPosition | null = await readPosition(ctx.stellar, lend, w.txid, w.vout);
   if (now === null) return { kind: "unknown", reason: "writz-lend has no position for a credited deposit" };
   if (!watchable(now)) return { kind: "final", status: now.status };
+
+  const spenders = [...new Set(spent.flatMap((s) => s.spendingTxids))];
+  if (now.status === "Liquidating") {
+    const rung = await readSelectedRung(ctx.stellar, lend, w.txid, w.vout);
+    if (rung === null) return { kind: "unknown", reason: "writz-lend has no escrow for a position being liquidated" };
+    const others = spenders.filter((t) => t !== rung);
+    if (others.length === 0) {
+      if (spent.every((s) => s.spendingTxids.length > 0)) return { kind: "unspent" };
+      return { kind: "unknown", reason: "no agreeing source names the spender of collateral being liquidated" };
+    }
+    return {
+      kind: "spent",
+      finding: {
+        key: `collateral:${w.txid}`,
+        severity: "critical",
+        summary: `Collateral of position ${w.txid}, being liquidated, was spent by ${others.join(", ")} and not by ${rung}, the transaction its liquidation selected (debt ${usdc(now.usdcDebt)})`,
+        values: { txid: w.txid, outputs: spent, timelockHeight: now.timelockHeight, selectedTxid: rung },
+        sources: [...sources],
+      },
+    };
+  }
 
   let spendHeight: number;
   let heightFrom: "spending-block" | "tip";
@@ -156,7 +181,6 @@ async function judge(ctx: CheckContext, w: DepositBlock & { vout: number }, tipH
   const writtenOff = now.status === "Defaulted";
   // A written-off debt is no longer owed: the time-lock exit is then expected.
   if (writtenOff && !beforeTimelock) return { kind: "final", status: now.status };
-  const spenders = [...new Set(spent.flatMap((s) => s.spendingTxids))];
   const spenderText = spenders.length > 0 ? `by ${spenders.join(", ")}` : "by a transaction the agreeing sources do not name";
   return {
     kind: "spent",

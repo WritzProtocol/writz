@@ -212,18 +212,18 @@ GET https://api.testnet.writz.xyz/spv-proof/:txid?confirmations=6
 
 ```json
 {
-  "txid": "2936c058...59914b91",
+  "txid": "3f6ffafb...f6b20f28",
   "rawTxNoWitness": "...",
-  "blockHash": "ae4c51dc...05000000",
-  "txIndex": 1,
+  "blockHash": "db011261...05000000",
+  "txIndex": 5,
   "merkleProof": ["...", "..."],
   "headers": ["...", "..."],
-  "blockHeight": 331477,
+  "blockHeight": 337360,
   "confirmations": 6,
   "sorobanArgs": {
-    "block_hash": "ae4c51dc...05000000",
+    "block_hash": "db011261...05000000",
     "merkle_proof": ["...", "..."],
-    "tx_index": 1,
+    "tx_index": 5,
     "raw_tx": "...",
     "min_confirmations": 6
   }

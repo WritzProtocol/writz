@@ -28,7 +28,7 @@ const BITCOIN_SPV_ID =
 
 // A confirmed signet transaction, used when no txid is given.
 const DEFAULT_TXID =
-  "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
+  "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28";
 
 const txid = (process.argv[2] ?? DEFAULT_TXID).toLowerCase();
 const confirmations = Number(process.argv[3] ?? 6);

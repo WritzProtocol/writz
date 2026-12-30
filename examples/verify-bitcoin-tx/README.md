@@ -17,13 +17,13 @@ What it does:
 Expected output (heights and confirmations grow over time):
 
 ```text
-bitcoin-spv best tip: { "chainwork": "1227834744", "hash": "3634ab59...14000000", "height": 331482 }
-proof for 2936c058...59914b91: block 331477, index 1, 4 siblings
+bitcoin-spv best tip: { "chainwork": "21579400076", "hash": "a6edbd9d...00000000", "height": 337458 }
+proof for 3f6ffafb...f6b20f28: block 337360, index 5, 6 siblings
 verify_transaction: {
-  "block_hash": "ae4c51dcb8fc5e5210eade6cdb20cf8bcc3cd0c20d408ce2a98b0cbd05000000",
-  "block_height": 331477,
-  "confirmations": 6,
-  "txid": "914b91598cd948d08f571dd5feb7e93efb9f17f56f545d6e92cf077b58c03629"
+  "block_hash": "db0112616db5542670229e540cc71df8bac935b7630ae1194967930405000000",
+  "block_height": 337360,
+  "confirmations": 99,
+  "txid": "280fb2f6028241263bccd5ea46e865508700479abc9be61a82dd4b3cfbfa6f3f"
 }
 ```
 

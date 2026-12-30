@@ -137,6 +137,7 @@ export function isClosed(status: PositionStatus): boolean {
   return (
     status.kind === "releasing" ||
     status.kind === "released" ||
+    status.kind === "liquidating" ||
     status.kind === "liquidated"
   );
 }

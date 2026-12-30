@@ -43,7 +43,7 @@ NPM_PACKAGE     @writz/sdk         0.2.0   source packages/sdk                  
 CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-client cargo add writz-spv-client
 ```
 
-`npm install @writz/sdk` and `cargo add writz-spv-client` both work. The surface:
+`npm install @writz/sdk` and `cargo add writz-spv-client` both work. `@writz/sdk` 0.2.0 still has the contract IDs superseded on 2026-12-30: pass the IDs above in `network`, `{ ...testnet, spvCheckpointHeight, contracts: { ...testnet.contracts, bitcoinSpv, writzLend } }`, until the next release. The surface:
 
 - `@writz/sdk`: `createWritzClient()` (testnet preset), `writz.verifyBitcoinTx(txid)`, `writz.relayer.getSpvProof(txid)` (throws `RelayerError` with `code`, `status`, `retryAfterSeconds`; retries 409 `light_client_behind`, 429 and 503 after `Retry-After`), `writz.spv.verifyTransaction(sorobanArgs)` (throws `ContractError` with `code`, `errorName`), `writz.lend.getProtocolState()`, `writz.lend.getSupplyRateBp()`, `writz.lend.getSupplyBalance(address)`, `writz.lend.buildSupplyUsdc(address, stroops)` and `writz.lend.buildWithdrawSupply(address, stroops)` (unsigned XDR, the SDK never signs).
 - `writz-spv-client`: `BitcoinSpvClient`, `SpvVerificationResult`, `SPVError`, `find_output_value(&raw_tx, &script_pubkey) -> Option<u64>`, `txid(&env, &raw_tx)`.
@@ -95,13 +95,13 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
     //   borrow_index: i128, index_ledger: u32, unabsorbed_loss: i128, recovery_index: i128 }
-    // The last two: contracts built from this repo; deployed testnet instances predate them
-    // and return last_keeper_heartbeat: u64 instead
+    // Contracts built from this repo also return total_pending_liquidation: i128; the testnet
+    // instance deployed on 2026-12-30 predates it
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
 // Outpoint { txid: BytesN<32>, vout: u32 }: the BTC deposit txid in internal order and the index of
-// its collateral output. The deployed testnet instance predates it and takes the txid alone.
+// its collateral output.
 fn get_position(outpoint: Outpoint) -> Option<Position>;
 fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
 ```
@@ -154,7 +154,7 @@ The other routes the index lists (`/faucet/*`, `/metrics/onboarding`) serve the 
 ```bash
 SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
 READER=GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT
-TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91
+TXID=3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28
 curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID" > proof.json
 stellar contract invoke --id $SPV --network testnet --source-account $READER --send=no -- \
   verify_transaction \
@@ -163,7 +163,7 @@ stellar contract invoke --id $SPV --network testnet --source-account $READER --s
   --tx_index "$(jq -r .sorobanArgs.tx_index proof.json)" \
   --raw_tx "$(jq -r .sorobanArgs.raw_tx proof.json)" \
   --min_confirmations 6
-# {"block_hash":"ae4c51dc...05000000","block_height":331477,"confirmations":6,"txid":"914b9159...58c03629"}
+# {"block_hash":"db011261...05000000","block_height":337360,"confirmations":99,"txid":"280fb2f6...fbfa6f3f"}
 ```
 
 **TypeScript** (`@stellar/stellar-sdk` 16.x, read-only):
@@ -175,7 +175,7 @@ const server = new rpc.Server("https://soroban-testnet.stellar.org");
 const spv = new Contract("CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX");
 const hex = (s: string) => Buffer.from(s, "hex");
 
-const txid = "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
+const txid = "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28";
 const a = (await (await fetch(`https://api.testnet.writz.xyz/spv-proof/${txid}`)).json()).sorobanArgs;
 
 const tx = new TransactionBuilder(new Account(Keypair.random().publicKey(), "0"), {

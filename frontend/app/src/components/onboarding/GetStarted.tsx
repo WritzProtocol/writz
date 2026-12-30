@@ -20,7 +20,7 @@ import * as hm from "@/components/home/styles";
 function guideStatus(kind: string, local: Position["status"]): GuideLoan["status"] {
   if (kind === "released" || kind === "releasing") return "released";
   if (kind === "repaid_locked") return "closed";
-  if (kind === "liquidated" || kind === "defaulted" || local === "defaulted") return "liquidated";
+  if (kind === "liquidating" || kind === "liquidated" || kind === "defaulted" || local === "defaulted") return "liquidated";
   return local;
 }
 

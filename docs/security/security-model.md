@@ -108,7 +108,7 @@ Repayment isn't atomic across Stellar and Bitcoin: a user repays USDC on Soroban
 
 Only the registered keeper, fixed at deployment, can call `writz-lend::liquidate`; any other caller is refused with `NotKeeper`, however long the keeper has been inactive. There are two triggers: the loan is unpaid at its maturity, whatever its health, or its health is below 120% before then. The keeper cannot liquidate a position unless a trigger holds on chain. Liveness does depend on it: if the keeper is absent, nobody else can liquidate, and a loan that is not repaid runs to its write-off, a loss the reserve and then the lenders absorb.
 
-A liquidation today settles the USDC side only. The keeper pays the full debt into the pool and receives a 10% bonus in USDC from the protocol reserve, capped at what the reserve holds (GHSA-5rxp-7f9g-r66x). No Bitcoin moves: the collateral stays in the borrower's script, and the borrower can spend it alone after the time-lock. Liquidation is refused within 288 blocks of the time-lock, and both borrowing and liquidation fail when the light client's tip header is older than six hours (`StaleBitcoinTip`). Enforcing a default on the Bitcoin side, through liquidation transactions the borrower pre-signs at deposit, is designed and described in the [Technical architecture](/architecture/technical-overview#liquidation).
+In the contract code a liquidation has two steps. The keeper's USDC goes into an escrow that can be neither lent nor withdrawn, and `writz-lend` selects one of the liquidation transactions the borrower pre-signed at deposit. Anyone can then prove that transaction confirmed on Bitcoin, which releases the escrow to the lenders. The keeper is paid in that transaction, never from the reserve, and a depositor whose account cannot receive USDC cannot hold the settlement back. The transaction also needs the protocol's co-signature, and publishing it is designed, not built, so an escrow opened today would stay open. The testnet instance deployed on 2026-12-30 predates the escrow: the keeper pays the full debt into the pool and receives a 10% bonus in USDC from the protocol reserve, capped at what the reserve holds (GHSA-5rxp-7f9g-r66x), and no Bitcoin moves, so the borrower can spend the collateral alone after the time-lock. Liquidation is refused within 288 blocks of the time-lock, and both borrowing and liquidation fail when the light client's tip header is older than six hours (`StaleBitcoinTip`). The whole path is described in the [Technical architecture](/architecture/technical-overview#liquidation).
 
 ---
 
@@ -160,7 +160,7 @@ An attacker could:
 ### "The oracle reports a wrong price"
 
 If the BTC/USD price is manipulated downward:
-- Healthy positions could appear undercollateralized and be liquidated (their debt is cleared in USDC; no BTC moves in a `writz-lend` liquidation)
+- Healthy positions could appear undercollateralized and be liquidated: `liquidate` selects a rung of the pre-signed ladder at that price, and once the rung is co-signed and confirms, the keeper receives its Bitcoin and the borrower its change
 
 If it is manipulated upward, a borrower could draw more USDC than the collateral supports.
 
@@ -181,7 +181,7 @@ If it is manipulated upward, a borrower could draw more USDC than the collateral
 
 ## The Protocol Reserve
 
-15% of the interest borrowers pay goes to the protocol reserve in `writz-lend` (`reserve_usdc`). Today the reserve pays liquidation bonuses. Planned: a position that ends underwater is covered first by the reserve, and any remainder is shared by lenders pro rata, bounded by the launch caps. There is no separate insurance fund.
+15% of the interest borrowers pay goes to the protocol reserve in `writz-lend` (`reserve_usdc`). The reserve is the first to absorb a loss, a written-off debt or a liquidation that does not cover its loan, and any remainder is shared by lenders pro rata, bounded by the launch caps. The testnet instance deployed on 2026-12-30 also pays liquidation bonuses from it. There is no separate insurance fund.
 
 ---
 

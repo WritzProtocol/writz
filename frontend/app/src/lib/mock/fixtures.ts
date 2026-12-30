@@ -160,6 +160,9 @@ export const loans = {
     const m = open(n, now, closed, "released", { releaseTxid: releaseTxid(n), releaseAddress: BTC_ADDRESS });
     return { ...m, chain: { ...m.chain, lockOutspend: { spent: true, txid: releaseTxid(n), confirmed: true } } };
   },
+  /** The liquidator's USDC is in escrow; the debt stays as it was. */
+  liquidating: (n: number, now: number): MockPosition =>
+    open(n, now, { status: "liquidating", debtStroops: debtForRatio(115) }, "liquidating", { debtStroops: debtForRatio(115).toString() }),
   liquidated: (n: number, now: number): MockPosition => ({
     ...open(n, now, { status: "liquidated" }, "liquidated", { debtStroops: debtForRatio(115).toString() }),
     relayer: { liquidation: { found: true, txHash: LIQUIDATION_TX } },

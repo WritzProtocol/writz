@@ -120,18 +120,18 @@ GET /spv-proof/{txid}?confirmations=6
 
 Response:
 {
-  "txid": "2936c058...",
+  "txid": "3f6ffafb...",
   "rawTxNoWitness": "02000000...",
-  "blockHash": "ae4c51dc...",
-  "blockHeight": 331477,
-  "txIndex": 1,
+  "blockHash": "db011261...",
+  "blockHeight": 337360,
+  "txIndex": 5,
   "merkleProof": [...],
   "headers": [...],
   "confirmations": 6,
   "sorobanArgs": {
-    "block_hash": "ae4c51dc...",
+    "block_hash": "db011261...",
     "merkle_proof": [...],
-    "tx_index": 1,
+    "tx_index": 5,
     "raw_tx": "02000000...",
     "min_confirmations": 6
   }
@@ -170,7 +170,7 @@ The SPV contract's tests cover:
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
 - Confirmation depth, blocks at or before the checkpoint, and the outpoint replay registry
 
-All 136 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`.
+All 147 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`.
 
 ---
 

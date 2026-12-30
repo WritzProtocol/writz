@@ -102,6 +102,7 @@ export function homeHeadline(f: HeadlineFacts): string {
   }
   if (f.onlyLoan?.kind === "active" && f.onlyLoan.band === "healthy") return "Your loan is healthy.";
   if (f.onlyLoan?.kind === "releasing") return "Your BTC is on its way back.";
+  if (f.onlyLoan?.kind === "liquidating") return "Your loan is being liquidated.";
   if (f.openLoans === 1) return "Your loan is open.";
   if (f.openLoans > 1) return "Your loans.";
   if (f.findingLoans) return "Your loans.";

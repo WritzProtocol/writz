@@ -52,8 +52,16 @@ pub fn repay(repayer: Address, outpoint: Outpoint, usdc_amount: i128) -> Result<
 // max_usdc_in, returns nothing and has no quote_liquidation.
 // Returns the smallest pre-signed rung that covers the debt and the bonus at the oracle price, or the top one,
 // and is refused when it would cost the keeper more than max_usdc_in. quote_liquidation returns the same terms.
+// The keeper's USDC waits in escrow, neither lent nor withdrawn, until the rung is proven.
 pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
 pub fn quote_liquidation(outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError>
+
+// Settle: anyone, with an SPV proof that the selected rung confirmed on Bitcoin. Releases the escrow to the lenders,
+// sends what the keeper paid above the debt to the borrower, and takes any shortfall from the reserve, then the lenders.
+// If the borrower's account cannot receive USDC, the amount waits for claim_overshoot, which anyone may call.
+pub fn settle_liquidation(outpoint: Outpoint, /* SPV proof args */) -> Result<(), WritzLendError>
+pub fn claim_overshoot(outpoint: Outpoint) -> Result<i128, WritzLendError>
+pub fn get_escrow(outpoint: Outpoint) -> Option<Escrow>
 
 // Relayer only: store the co-signed Path A release PSBT for a repaid position; anyone can read it back.
 pub fn publish_release_psbt(relayer: Address, outpoint: Outpoint, psbt: Bytes) -> Result<(), WritzLendError>
@@ -64,12 +72,12 @@ pub fn get_release_psbt(outpoint: Outpoint) -> Option<Bytes>
 - The deposit output must be exactly the P2WSH of the Writz script for the protocol key in the contract's config, so BTC the depositor could spend alone can never become collateral
 - `key_sig` is a BIP-137 signature by `user_pubkey` over a message naming this contract, the depositor and the txid, so nobody can register someone else's deposit
 - The timelock must lie 1,008..=105,000 blocks above the confirming block
-- Liquidation pays the liquidator a USDC bonus from the protocol reserve and never moves BTC (GHSA-5rxp-7f9g-r66x)
+- A liquidation pays no USDC bonus: the keeper's gain is the Bitcoin its rung pays, and the lenders receive the keeper's USDC only once that rung is proven on Bitcoin. The testnet instance deployed on 2026-12-30 predates the escrow: the keeper pays the debt at once, receives a USDC bonus from the reserve, and no BTC moves (GHSA-5rxp-7f9g-r66x)
 - `publish_release_psbt` takes a release only for a `Closed` position, and a stored release is never replaced (`PositionNotClosed`, `ReleaseAlreadyPublished`)
-- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate` or `publish_release_psbt`
+- A pause (`set_paused`) stops new deposits, borrows and supply, never `repay`, `withdraw_supply`, `liquidate`, `settle_liquidation`, `claim_overshoot` or `publish_release_psbt`
 - The guardian, an account the admin sets after deployment with `set_guardian`, can trigger the same pause with `guardian_pause` and nothing else: it cannot unpause, move funds or change a parameter. The testnet instance has no guardian set
 
-**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidate`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-12-30 predates `ladder_stored`.
+**Events emitted** (topic strings, matching `contracts/contracts/writz-lend/src/events.rs` exactly): `deposit`, `ladder_stored`, `borrow`, `repay`, `repay_full` (emitted instead of `repay` when a repayment fully closes the debt), `liquidation_opened`, `liquidation_settled`, `overshoot_claimed`, `written_off`, `loss_covered`, `supply`, `withdraw`, `paused_set`, `oracle_set`, `entry_ttl_set`, `guardian_set`, `guardian_paused`, `max_total_borrowed_set`, `borrow_timelock_margin_set`, `max_tip_age_set`, `relayer_set`, `spv_contract_set`. The testnet instance deployed on 2026-12-30 predates `ladder_stored` and emits `liquidate` instead of the three liquidation events.
 
 **Deployed:** `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO`
 
@@ -110,7 +118,7 @@ else:
 
 Supply APR = borrow APR x utilization x (1 - 15%), as in `contracts/contracts/writz-lend/src/rates.rs`.
 
-Interest accrues per ledger through a global borrow index. Every call that changes the pool (supply, withdraw, borrow, repay, liquidate) first brings the index up to date, so each interval is priced at the utilization that held during it.
+Interest accrues per ledger through a global borrow index. Every call that changes the pool (supply, withdraw, borrow, repay, liquidate, settle) first brings the index up to date, so each interval is priced at the utilization that held during it.
 
 ---
 
@@ -141,7 +149,7 @@ The transaction that creates an entry pays rent for its whole window, at the rat
 
 | Entry type | Contract | TTL window | Mainnet | Testnet |
 |---|---|---|---|---|
-| Position and its ladder (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
+| Position, its ladder and its liquidation escrow (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Per-lender supply balances | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Published release PSBT (by outpoint) | writz-lend | `entry_ttl_ledgers` | 180 days | 40 days |
 | Header and height index (two per block) | bitcoin-spv | `header_ttl_ledgers` | 90 days | 7 days |
@@ -184,7 +192,9 @@ Contract state changes emit structured events using Soroban's `#[contractevent]`
 | `borrow` | writz-lend | USDC loan issued |
 | `repay` | writz-lend | Loan partially repaid |
 | `repay_full` | writz-lend | Loan fully repaid, position closed (emitted instead of `repay`) |
-| `liquidate` | writz-lend | Position liquidated, at its maturity or below 120% (`trigger`) |
+| `liquidation_opened` | writz-lend | Liquidation opened, at the loan's maturity or below 120% (`trigger`), with the keeper's USDC in escrow |
+| `liquidation_settled` | writz-lend | The selected rung proven on Bitcoin, the escrow released to the lenders |
+| `overshoot_claimed` | writz-lend | The borrower paid what settlement could not deliver |
 | `written_off` | writz-lend | A defaulted position's debt written off; the reserve absorbs the loss first, then the lenders |
 | `loss_covered` | writz-lend | Someone brought USDC into an impaired pool to repair a loss (`cover_loss`) |
 | `supply` | writz-lend | Lender supplied USDC to the pool |
