@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DerivedStatus, PositionStatus } from "@/lib/status/types";
 import {
+  isClosed,
   REASONS,
   afterState,
   availableToBorrow,
@@ -191,9 +192,12 @@ describe("tabs", () => {
     expect(loanTabs(facts(healthy, { catchingUp: true })).repay).toEqual({ enabled: false, reason: REASONS.catchingUp });
   });
 
-  test("closed loans offer nothing", () => {
-    const t = loanTabs(facts({ kind: "liquidated", txHash: "x" }));
-    expect(t.borrow.enabled || t.repay.enabled || t.release.enabled).toBe(false);
+  test("closed loans and loans being liquidated offer nothing", () => {
+    for (const status of [{ kind: "liquidated", txHash: "x" }, { kind: "liquidating" }] as const) {
+      const t = loanTabs(facts(status));
+      expect(t.borrow.enabled || t.repay.enabled || t.release.enabled).toBe(false);
+      expect(isClosed(status)).toBe(true);
+    }
   });
 });
 

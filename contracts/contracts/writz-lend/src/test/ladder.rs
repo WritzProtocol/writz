@@ -632,7 +632,12 @@ fn the_ladder_is_extended_with_the_position_on_every_path() {
     let borrowed: Call = |s, o| s.client.borrow(&s.depositor, o, &1_000_000_000_i128);
     let closed: Call = |s, o| s.client.repay(&s.depositor, o, &0_i128);
     let unchanged: Call = |_, _| {};
-    let paths: [(&str, Call, Call); 14] = [
+    let liquidating: Call = |s, o| {
+        s.client.borrow(&s.depositor, o, &1_000_000_000_i128);
+        MockSpvClient::new(&s.env, &s.spv).set_tip(&TEST_MATURITY);
+        s.client.liquidate(&s.keeper, o, &MAX_USDC_IN);
+    };
+    let paths: [(&str, Call, Call); 15] = [
         ("deposit of the same output", unchanged, |s, _| {
             // Refused, so it extends neither.
             assert_eq!(try_deposit_signed(s, &sign_deposit(s)), Err(WritzLendError::PositionAlreadyExists));
@@ -647,8 +652,9 @@ fn the_ladder_is_extended_with_the_position_on_every_path() {
         ("close", unchanged, closed),
         ("liquidate", borrowed, |s, o| {
             MockSpvClient::new(&s.env, &s.spv).set_tip(&TEST_MATURITY);
-            s.client.liquidate(&s.keeper, o, &i128::MAX);
+            s.client.liquidate(&s.keeper, o, &MAX_USDC_IN);
         }),
+        ("settle_liquidation", liquidating, |s, o| assert_eq!(try_settle(s, o), Ok(()))),
         ("quote_liquidation", borrowed, |s, o| {
             MockSpvClient::new(&s.env, &s.spv).set_tip(&TEST_MATURITY);
             s.client.quote_liquidation(o);

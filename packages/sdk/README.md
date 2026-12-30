@@ -72,7 +72,7 @@ Pool and borrower reads:
 
 | Method | Returns |
 |---|---|
-| `getProtocolState()` | Total supply (scaled) and supply index, total borrowed, reserve, borrow index |
+| `getProtocolState()` | Total supply (scaled) and supply index, total borrowed, debt being liquidated, reserve, borrow index |
 | `getSupplyRateBp()`, `getBorrowRateBp()` | Annual rates in basis points |
 | `getSupplyBalance(lender)` | A lender's USDC including accrued interest |
 | `getPosition({ txid, vout })` | A loan by its collateral outpoint (the BTC deposit txid in internal byte order and the output index), or `null`. An active loan's debt includes the interest accrued to the current ledger |

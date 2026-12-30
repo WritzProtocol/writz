@@ -59,20 +59,60 @@ pub struct RepayEvent {
     pub vout:        u32,
 }
 
-/// Emitted when a keeper liquidates a matured or undercollateralized position.
-///
-/// Records that the debt was repaid and the keeper bonus paid from the reserve. It makes no promise about Bitcoin: the
-/// collateral stays under the user's script and the protocol does not move it
-/// (GHSA-5rxp-7f9g-r66x).
-#[contractevent(topics = ["liquidate"])]
-pub struct LiquidateEvent {
+/// Emitted when the keeper opens a liquidation: its USDC is in escrow, and
+/// the debt is pending until the selected rung is proven on Bitcoin.
+#[contractevent(topics = ["liquidation_opened"])]
+pub struct LiquidationOpenedEvent {
     #[topic]
-    pub txid:       BytesN<32>,
-    pub keeper:     Address,
-    /// USDC bonus paid to the keeper from the protocol reserve (stroops).
-    pub bonus_paid: i128,
-    pub vout:       u32,
-    pub trigger:    LiquidationTrigger,
+    pub txid:        BytesN<32>,
+    #[topic]
+    pub keeper:      Address,
+    pub vout:        u32,
+    pub trigger:     LiquidationTrigger,
+    /// Debt moved out of `total_borrowed`, interest included (stroops).
+    pub debt:        i128,
+    /// USDC the keeper has in escrow (stroops).
+    pub keeper_pays: i128,
+    /// Oracle price the rung was selected at, in USDC stroops per BTC.
+    pub price:       i128,
+    pub rung:        u32,
+    /// Satoshis the rung pays the keeper.
+    pub keeper_sats: u64,
+    /// Txid of the rung, internal byte order.
+    pub rung_txid:   BytesN<32>,
+    pub tip_height:  u32,
+}
+
+/// Emitted when a proof of the selected rung settles a liquidation.
+///
+/// The lenders can use `to_lenders` from here on. `shortfall` is the debt it
+/// leaves uncovered, absorbed by the reserve and then the lenders.
+#[contractevent(topics = ["liquidation_settled"])]
+pub struct LiquidationSettledEvent {
+    #[topic]
+    pub txid:           BytesN<32>,
+    pub vout:           u32,
+    pub rung_txid:      BytesN<32>,
+    pub block_hash:     BytesN<32>,
+    pub block_height:   u32,
+    pub confirmations:  u32,
+    pub to_lenders:     i128,
+    pub overshoot:      i128,
+    pub shortfall:      i128,
+    /// `false` when the depositor could not receive `overshoot`, which then
+    /// waits for `claim_overshoot`. `true` when there was none.
+    pub overshoot_paid: bool,
+}
+
+/// Emitted when `claim_overshoot` pays the depositor what settlement could not.
+#[contractevent(topics = ["overshoot_claimed"])]
+pub struct OvershootClaimedEvent {
+    #[topic]
+    pub txid:      BytesN<32>,
+    #[topic]
+    pub depositor: Address,
+    pub vout:      u32,
+    pub amount:    i128,
 }
 
 /// Emitted when a defaulted position's debt is written off (`write_off`).
@@ -226,7 +266,7 @@ pub struct RelayerSetEvent {
 }
 
 /// Emitted when the admin changes the `bitcoin-spv` contract that verifies
-/// deposits - see `set_spv_contract`.
+/// deposits and liquidation settlements - see `set_spv_contract`.
 #[contractevent(topics = ["spv_contract_set"])]
 pub struct SpvContractSetEvent {
     #[topic]
