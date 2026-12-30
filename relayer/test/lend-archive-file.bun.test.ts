@@ -180,7 +180,7 @@ describe("rebuild from an archive file", () => {
     const s = setup();
     const live = openLendEventStore(s.archivePath);
     const before = event(FIRST_LEDGER - 10, "supply", LENDER, { scaled_amount: 5n });
-    live.commit([before], before.id);
+    live.commit(CONTRACT, [before], before.id);
     live.close();
 
     // The withdraw is gone and the header agrees: only the chain can tell.
