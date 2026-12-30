@@ -32,7 +32,7 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install
 ```
 
-All 1173 tests should pass on a clean checkout.
+All 1174 tests should pass on a clean checkout.
 
 ---
 
