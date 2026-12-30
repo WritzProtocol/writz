@@ -9,10 +9,10 @@ export const testnet: NetworkPreset = {
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "relayerUrl": "https://api.testnet.writz.xyz",
   "bitcoinNetwork": "signet",
-  "spvCheckpointHeight": 331476,
+  "spvCheckpointHeight": 337352,
   "contracts": {
-    "bitcoinSpv": "CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB",
-    "writzLend": "CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q",
+    "bitcoinSpv": "CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX",
+    "writzLend": "CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO",
     "usdc": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
     "oracle": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63"
   }

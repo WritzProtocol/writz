@@ -15,16 +15,16 @@ The SDK is the deployed contract, the relayer proof route, and two published pac
 
 | | Value |
 |---|---|
-| Contract ID (Stellar testnet) | `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB` |
+| Contract ID (Stellar testnet) | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
 | Bitcoin network tracked | Signet |
-| Checkpoint | Signet block 331,476 (only later blocks can be proven) |
+| Checkpoint | Signet block 337,352 (only later blocks can be proven) |
 | Header submission | Restricted to one designated Writz account on signet, because signet blocks are authorised by a signature the contract does not verify |
 | Max headers per `submit_headers` call | 16 |
 | Chain switch (reorg) | Contract source: no depth limit, the height index is rewritten across calls (16 slots per `submit_headers`, 28 per `continue_reorg`) and proofs are refused with `ReorgPending` until it completes. The instance above has this behaviour |
 
 Source: [`contracts/contracts/bitcoin-spv/src/lib.rs`](https://github.com/WritzProtocol/writz/blob/main/contracts/contracts/bitcoin-spv/src/lib.rs). Deployment record: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md).
 
-This instance was deployed on 2026-11-19. How long it keeps headers and consumed deposits is set at deployment (`header_ttl_ledgers`, `consumed_ttl_ledgers`, see the [Contract reference](/developers/contract-reference)).
+This instance was deployed on 2026-12-30. How long it keeps headers and consumed deposits is set at deployment (`header_ttl_ledgers`, `consumed_ttl_ledgers`, see the [Contract reference](/developers/contract-reference)).
 
 ---
 
@@ -99,7 +99,7 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | Function | Returns |
 |---|---|
 | `get_best_tip()` | `Option<BestTip>`: `hash`, `height`, `chainwork` of the most-work chain |
-| `get_tip_status()` | `Option<TipStatus>`: the tip's `height`, `hash`, `header_time` (from its Bitcoin header, which can be up to two hours ahead) and `updated_at` (ledger timestamp of its last change). Check both times before measuring anything against the tip. The testnet instances deployed on 2026-11-19 predate this. |
+| `get_tip_status()` | `Option<TipStatus>`: the tip's `height`, `hash`, `header_time` (from its Bitcoin header, which can be up to two hours ahead) and `updated_at` (ledger timestamp of its last change). Check both times before measuring anything against the tip. |
 | `get_header(block_hash)` | `Option<HeaderEntry>`: `prev`, `merkle_root`, `height`, `bits`, `time`, `period_start_time`, `chainwork` |
 | `get_block_depth(block_hash)` | `Option<u32>`: the block's transaction tree depth, once recorded with `register_block_depth` |
 | `get_canonical_hash(height)` | `Option<BytesN<32>>`: the most-work chain's block hash at that height (`None` above the tip, and at heights a pending chain switch has not rewritten yet) |
@@ -107,7 +107,7 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | `get_checkpoint()` | `Option<Checkpoint>`: the trust root |
 | `is_outpoint_consumed(namespace, txid, vout)` | `bool`: whether output (`txid`, `vout`) is recorded in that namespace of the replay registry: `Writz` for the deposits the Writz lending pools credit, `Caller(address)` for a contract's own records |
 
-`consume_writz_outpoint` is for the Writz lending pools: it needs a key proof naming the calling contract. Your contract can keep its replay guard in its own namespace with `consume_outpoint(consumer, txid, vout)`, which `consumer` authorizes and which fails with `OutpointAlreadyConsumed` (37) the second time, or keep its own record of the outputs it accepts. The testnet instance deployed on 2026-11-19 predates the outpoint registry.
+`consume_writz_outpoint` is for the Writz lending pools: it needs a key proof naming the calling contract. Your contract can keep its replay guard in its own namespace with `consume_outpoint(consumer, txid, vout)`, which `consumer` authorizes and which fails with `OutpointAlreadyConsumed` (37) the second time, or keep its own record of the outputs it accepts.
 
 ---
 
@@ -212,18 +212,18 @@ GET https://api.testnet.writz.xyz/spv-proof/:txid?confirmations=6
 
 ```json
 {
-  "txid": "2936c058...59914b91",
+  "txid": "3f6ffafb...f6b20f28",
   "rawTxNoWitness": "...",
-  "blockHash": "ae4c51dc...05000000",
-  "txIndex": 1,
+  "blockHash": "db011261...05000000",
+  "txIndex": 5,
   "merkleProof": ["...", "..."],
   "headers": ["...", "..."],
-  "blockHeight": 331477,
+  "blockHeight": 337360,
   "confirmations": 6,
   "sorobanArgs": {
-    "block_hash": "ae4c51dc...05000000",
+    "block_hash": "db011261...05000000",
     "merkle_proof": ["...", "..."],
-    "tx_index": 1,
+    "tx_index": 5,
     "raw_tx": "...",
     "min_confirmations": 6
   }

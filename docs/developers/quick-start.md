@@ -75,9 +75,9 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install && bun run test
 ```
 
-Expected output: 441 tests pass.
+Expected output: 458 tests pass.
 
-### All together: 1135 tests, all passing.
+### All together: 1152 tests, all passing.
 
 ---
 
@@ -99,7 +99,7 @@ Both contracts are live on Stellar testnet. You can call them directly without d
 ```bash
 # Read the light client's Bitcoin tip
 stellar contract invoke \
-  --id CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB \
+  --id CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX \
   --network testnet \
   --source-account GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT \
   --send=no \

@@ -64,11 +64,11 @@ Writz is a lending protocol on Stellar backed by native BTC. Lock real BTC on Bi
 
 ## Current Status
 
-**The protocol's two contracts are deployed on Stellar testnet. 1135 tests pass across all modules.** See [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md) for verified calls and known gaps.
+**The protocol's two contracts are deployed on Stellar testnet. 1152 tests pass across all modules.** See [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md) for verified calls and known gaps.
 
 | Contract | Address |
 |---|---|
-| `bitcoin-spv` | `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB` |
-| `writz-lend` | `CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q` |
+| `bitcoin-spv` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| `writz-lend` | `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO` |
 
-Both were redeployed on 2026-10-25 because testnet rent rose sharply; positions on the previous contracts were closed and their BTC released. `writz-lend` was redeployed twice more, on 2026-11-01 for lender events that carry the scaled amount and the supply index, and on 2026-11-02 for read views that project interest to the current ledger. Both were redeployed again on 2026-11-19, for the `repay` amount and caller rules, position views projected to the current ledger, and light-client chain switches that continue across calls with the median-time-past check. See [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+Both were redeployed on 2026-10-25 because testnet rent rose sharply; positions on the previous contracts were closed and their BTC released. `writz-lend` was redeployed twice more, on 2026-11-01 for lender events that carry the scaled amount and the supply index, and on 2026-11-02 for read views that project interest to the current ledger. Both were redeployed again on 2026-11-19, for the `repay` amount and caller rules, position views projected to the current ledger, and light-client chain switches that continue across calls with the median-time-past check, and on 2026-12-30, for positions keyed by their Bitcoin outpoint and liquidation from maturity. See [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
