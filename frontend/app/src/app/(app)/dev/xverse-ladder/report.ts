@@ -22,7 +22,7 @@ export interface Run {
 }
 
 const yes = (v: boolean | null) => (v === null ? "-" : v ? "yes" : "no");
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s+/g, " ");
+const cell = (s: string) => s.replace(/[\\|]/g, "\\$&").replace(/\s+/g, " ");
 
 /** `input` is the real deposit, or null when there is none. Markdown of what was observed, to paste on issue #509. */
 export function reportMarkdown(runs: Run[], address: string, input: LadderInput | null): string {
