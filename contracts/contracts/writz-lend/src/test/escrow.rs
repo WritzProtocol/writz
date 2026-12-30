@@ -552,12 +552,13 @@ fn an_unpaid_overshoot_is_not_liquidity() {
 fn the_escrow_is_extended_and_restored_with_its_position() {
     let s = setup_testnet_ttl();
     let outpoint = open_at(&s, 47_000);
-    let (escrow_key, position_key) = (DataKey::Escrow(outpoint.clone()), DataKey::Position(outpoint.clone()));
+    let escrow_key = DataKey::Escrow(outpoint.clone());
     let open = escrow(&s, &outpoint);
     advance(&s, ttl_of(&s, &escrow_key) - 10);
     s.client.refresh_position_ttl(&outpoint);
-    assert_eq!(ttl_of(&s, &escrow_key), ttl_of(&s, &position_key));
-    assert!(ttl_of(&s, &escrow_key) >= TESTNET_ENTRY_TTL - 1);
+    assert_eq!(ttl_of(&s, &escrow_key), TESTNET_ENTRY_TTL);
+    // The position was given until its timelock at the deposit, which is later.
+    assert!(position_ttl(&s, &outpoint) > TESTNET_ENTRY_TTL);
 
     // Reading it extends it too.
     advance(&s, ttl_of(&s, &escrow_key) - 10);

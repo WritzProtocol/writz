@@ -28,9 +28,9 @@ use soroban_sdk::{
     Vec,
 };
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
-use storage::{get_config, get_escrow, get_ladder, get_position, get_protocol, get_release_psbt, get_rung_cosignature,
-               get_supply_balance, has_ladder, set_config, set_escrow, set_ladder, set_position, set_protocol,
-               set_release_psbt, set_rung_cosignature, set_supply_balance};
+use storage::{create_position, get_config, get_escrow, get_ladder, get_position, get_protocol, get_release_psbt,
+               get_rung_cosignature, get_supply_balance, has_ladder, ladder_window, set_config, set_escrow,
+               set_position, set_protocol, set_release_psbt, set_rung_cosignature, set_supply_balance};
 use types::{Config, Escrow, EscrowStatus, KeeperInfo, Ladder, LadderView, LiquidationQuote, LiquidationReceipt,
             LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState, RungCosignature, SupplyPosition};
 
@@ -355,8 +355,8 @@ impl WritzLendContract {
         );
 
         // 6. Create the position and its ladder.
-        set_position(&env, &outpoint, &pos, ttl);
-        set_ladder(&env, &outpoint, &ladder, ttl);
+        let window = ladder_window(timelock_height, spv_result.block_height, ttl);
+        create_position(&env, &outpoint, &pos, &ladder, window);
 
         DepositEvent {
             txid:            outpoint.txid.clone(),
@@ -862,7 +862,8 @@ impl WritzLendContract {
         }
         let cosignature = RungCosignature { rung, sig };
         ladder::check_cosignature(&env, &config.protocol_pubkey, &pos, &ladder, &cosignature)?;
-        set_rung_cosignature(&env, &outpoint, &cosignature, ttl);
+        let window = ladder_window(pos.timelock_height, escrow.opened_tip, ttl);
+        set_rung_cosignature(&env, &outpoint, &cosignature, window);
 
         RungCosignedEvent {
             txid: outpoint.txid,
@@ -1652,8 +1653,9 @@ impl WritzLendContract {
 
     // ── TTL refresh (permissionless) ──────────────────────────────────────────
 
-    /// Extend the TTL of a position entry, and of its ladder and escrow, to
-    /// the full `entry_ttl_ledgers` window (180 days on mainnet).
+    /// Extend the TTL of a position entry, and of its ladder, escrow and rung
+    /// co-signature, to the full `entry_ttl_ledgers` window (180 days on
+    /// mainnet).
     ///
     /// A position past its window is archived, not deleted: the duplicate
     /// guard still holds and the entry is restored, unchanged, before any
