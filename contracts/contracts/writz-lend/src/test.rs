@@ -19,6 +19,7 @@ use crate::{
 mod cosignature;
 mod escrow;
 mod ladder;
+mod lifetime;
 mod liquidation;
 
 // ── Mock SPV contract ─────────────────────────────────────────────────────────
@@ -2891,20 +2892,20 @@ fn mainnet_window_keeps_a_new_position_for_180_days() {
 }
 
 #[test]
-fn testnet_window_creates_a_position_at_the_network_minimum() {
+fn testnet_window_creates_a_supply_balance_at_the_network_minimum() {
     let s = setup_testnet_ttl();
-    let outpoint = do_deposit(&s);
+    s.client.supply_usdc(&s.supplier, &10_000_000_000_i128);
     // A new entry lives for the network minimum; the 7-day window adds
-    // nothing on top, so the deposit pays no rent beyond it.
-    assert!(position_ttl(&s, &outpoint) <= TESTNET_ENTRY_TTL);
-    assert!(position_ttl(&s, &outpoint) >= TESTNET_MIN_PERSISTENT_TTL - 1);
+    // nothing on top, so the supply pays no rent beyond it.
+    let ttl = ttl_of(&s, &crate::storage::DataKey::SupplyBalance(s.supplier.clone()));
+    assert!((TESTNET_MIN_PERSISTENT_TTL - 1..=TESTNET_ENTRY_TTL).contains(&ttl), "{ttl}");
 }
 
 #[test]
 fn refresh_position_ttl_extends_to_the_full_window() {
     let s = setup_testnet_ttl();
     let outpoint = do_deposit(&s);
-    advance(&s, 50_000);
+    advance(&s, position_ttl(&s, &outpoint) - TESTNET_ENTRY_TTL + 50_000);
     assert!(position_ttl(&s, &outpoint) < TESTNET_ENTRY_TTL);
     // A threshold of 0 never extends: this would stay where it is.
     assert!(s.client.refresh_position_ttl(&outpoint));
@@ -2959,13 +2960,13 @@ fn borrowing_tops_up_a_position_near_the_end_of_its_window() {
     let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
 
     // Early in the window a borrow pays no rent: the TTL is left alone.
-    advance(&s, 10_000);
+    advance(&s, position_ttl(&s, &outpoint) - TESTNET_ENTRY_TTL + 10_000);
     let before = position_ttl(&s, &outpoint);
     s.client.borrow(&s.depositor, &outpoint, &100_000_000_i128);
     assert_eq!(position_ttl(&s, &outpoint), before);
 
     // Inside the last third, the next touch extends it back to the window.
-    advance(&s, TESTNET_MIN_PERSISTENT_TTL - 10_000 - TESTNET_ENTRY_TTL / 3 + 100);
+    advance(&s, before - TESTNET_ENTRY_TTL / 3 + 100);
     assert!(position_ttl(&s, &outpoint) < TESTNET_ENTRY_TTL / 3);
     s.client.borrow(&s.depositor, &outpoint, &100_000_000_i128);
     assert_eq!(position_ttl(&s, &outpoint), TESTNET_ENTRY_TTL);

@@ -58,7 +58,8 @@
  * (testnet) they run short:
  *   ENTRY_TTL_LEDGERS        writz-lend per-user entries (position, supply
  *                            balance, release PSBT). Default 3110400 (180 days);
- *                            testnet runs 691200 (40 days).
+ *                            testnet runs 691200 (40 days). A position whose
+ *                            timelock is further away gets a longer one.
  *   SPV_HEADER_TTL_LEDGERS   bitcoin-spv header and height-index entries, two
  *                            per submitted block. Default 1555200 (90 days);
  *                            testnet runs 120960 (7 days, the network minimum).
