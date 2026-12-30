@@ -34,6 +34,7 @@ async function main(): Promise<void> {
   });
 
   const store = new StateStore(config.statePath);
+  store.claim(config.writzLendId);
   const writeOff = config.writeOff.enabled
     ? sorobanWriteOff(
         {

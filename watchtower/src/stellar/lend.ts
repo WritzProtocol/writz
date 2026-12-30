@@ -95,6 +95,47 @@ export async function readSelectedRung(stellar: StellarReader, lendId: string, t
   return displayHash(struct(raw, "escrow").rung_txid, "escrow rung_txid");
 }
 
+/** `Refunded` has no entry point in writz-lend yet. */
+export type EscrowStatus = "Open" | "Settled" | "Refunded";
+
+const ESCROW_STATUSES: readonly EscrowStatus[] = ["Open", "Settled", "Refunded"];
+
+/** The latest liquidation of a position. */
+export interface Escrow {
+  status: EscrowStatus;
+  /** The transaction that settles it, as a display-order txid. */
+  rungTxid: string;
+  /** Light-client tip height when it was opened. */
+  openedTip: number;
+  /** In USDC stroops. */
+  debt: bigint;
+  /** What the keeper put in, in USDC stroops. */
+  keeperPays: bigint;
+}
+
+/** `get_escrow(outpoint)`, or `null` when the position was never liquidated. */
+export async function readEscrow(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<Escrow | null> {
+  const raw = await stellar.simulateRead(lendId, "get_escrow", [outpointArg(txid, vout)]);
+  if (raw === null || raw === undefined) return null;
+  const e = struct(raw, "escrow");
+  const status = ESCROW_STATUSES.find((s) => Array.isArray(e.status) && e.status[0] === s);
+  if (status === undefined) throw new TypeError("escrow status is not a known variant");
+  return {
+    status,
+    rungTxid: displayHash(e.rung_txid, "escrow rung_txid"),
+    openedTip: u32(e.opened_tip, "escrow opened_tip"),
+    debt: nonNegative(e.debt, "escrow debt"),
+    keeperPays: nonNegative(e.keeper_pays, "escrow keeper_pays"),
+  };
+}
+
+/** `is_rung_cosigned(outpoint)`: whether writz-lend holds the protocol's signature for the transaction the liquidation selected. */
+export async function isRungCosigned(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<boolean> {
+  const raw = await stellar.simulateRead(lendId, "is_rung_cosigned", [outpointArg(txid, vout)]);
+  if (typeof raw !== "boolean") throw new TypeError("is_rung_cosigned is not a boolean");
+  return raw;
+}
+
 /** The fields of writz-lend's configuration the checks need. */
 export async function readLendConfig(stellar: StellarReader, lendId: string): Promise<LendConfig> {
   const c = await configEntry(stellar, lendId);
