@@ -111,11 +111,14 @@ pub enum WritzLendError {
     NotKeeper = 37,
     /// The position owes nothing, so there is nothing to liquidate.
     NothingToLiquidate = 38,
+    /// `liquidate` would cost the keeper more USDC than its `max_usdc_in`.
+    SlippageExceeded = 42,
     /// The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR
     /// scriptPubKey.
     InvalidKeeperScript = 45,
-    /// `deposit` was called with no ladder signatures, or `borrow` for a
-    /// position with no stored ladder.
+    /// `deposit` was called with no ladder signatures, or `borrow`,
+    /// `liquidate` or `quote_liquidation` for a position with no stored
+    /// ladder.
     LadderMissing = 60,
     /// The ladder does not have exactly one signature for each of the 10
     /// rungs.

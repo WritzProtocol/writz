@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod ladder;
+mod liquidation;
 
 // ── Mock SPV contract ─────────────────────────────────────────────────────────
 // Returns the SHA256d of the raw_tx as the txid (mirroring the real contract),
@@ -851,7 +852,7 @@ fn position_events_carry_the_vout() {
     s.client.borrow(&s.depositor, &liquidated, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    s.client.liquidate(&s.keeper, &liquidated);
+    s.client.liquidate(&s.keeper, &liquidated, &i128::MAX);
     expect("liquidate", &liquidated);
 
     let written_off = deposit(0xa3);
@@ -1308,7 +1309,7 @@ fn publish_release_psbt_refused_for_a_liquidated_position() {
     s.client.borrow(&s.depositor, &outpoint, &1_990_000_000_i128);
     s.env.ledger().set_sequence_number(1_000 + 25_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
     assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 
     let psbt = Bytes::from_slice(&s.env, &[0x01]);
@@ -1789,7 +1790,7 @@ fn liquidate_works_after_a_guardian_pause() {
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &10_000_000_000_i128);
     s.client.guardian_pause(&guardian);
 
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
     assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 }
 
@@ -2176,7 +2177,7 @@ fn liquidation_of_undercollateralized_position() {
     let reserve_before = s.client.get_protocol_state().reserve_usdc;
     let keeper_before = token.balance(&s.keeper);
     let debt = s.client.get_position(&outpoint).unwrap().usdc_debt;
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
 
     let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
@@ -2221,7 +2222,7 @@ fn liquidation_after_interest_accrual() {
     // Ensure keeper has enough USDC.
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
 
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
 
     let pos: Position = s.client.get_position(&outpoint).unwrap();
     assert_eq!(pos.status, PositionStatus::Liquidated);
@@ -2235,7 +2236,7 @@ fn liquidation_of_healthy_position_panics() {
     let s = setup();
     let outpoint = setup_with_supply_and_deposit(&s, 10_000_000_000_i128);
     s.client.borrow(&s.depositor, &outpoint, &500_000_000_i128); // $50 on $300 collateral = 600% health
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
 }
 
 // ── only the registered keeper liquidates ─────────────────────────────────────
@@ -2247,7 +2248,7 @@ fn assert_not_keeper(s: &Setup, caller: &Address, outpoint: &Outpoint) {
     let token = TokenClient::new(&s.env, &s.usdc);
     let balances = || (token.balance(caller), token.balance(&s.client.address));
     let before = (stored_position(s, outpoint), balances());
-    assert_eq!(s.client.try_liquidate(caller, outpoint), Err(Ok(WritzLendError::NotKeeper)));
+    assert_eq!(s.client.try_liquidate(caller, outpoint, &i128::MAX), Err(Ok(WritzLendError::NotKeeper)));
     assert_same_position(&stored_position(s, outpoint), &before.0);
     assert_eq!(before.0.status, PositionStatus::Active);
     assert_eq!(balances(), before.1);
@@ -2284,7 +2285,7 @@ fn non_keeper_is_refused_before_the_position_is_checked() {
     assert_not_keeper(&s, &Address::generate(&s.env), &outpoint);
     let unknown = Outpoint { txid: outpoint.txid, vout: outpoint.vout + 1 };
     assert_eq!(
-        s.client.try_liquidate(&s.depositor, &unknown),
+        s.client.try_liquidate(&s.depositor, &unknown, &i128::MAX),
         Err(Ok(WritzLendError::NotKeeper))
     );
 }
@@ -2806,7 +2807,7 @@ fn liquidation_keeps_the_pool_solvent_and_the_lender_gains() {
     s.env.ledger().set_sequence_number(1_000 + 80_000_000);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
 
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
 
     assert_solvent(&s);
     assert!(s.client.get_supply_balance(&s.supplier) > supply);
@@ -3098,8 +3099,8 @@ fn try_borrow(s: &Setup, outpoint: &Outpoint, amount: i128) -> Result<(), WritzL
 }
 
 fn try_liquidate(s: &Setup, outpoint: &Outpoint) -> Result<(), WritzLendError> {
-    match s.client.try_liquidate(&s.keeper, outpoint) {
-        Ok(Ok(())) => Ok(()),
+    match s.client.try_liquidate(&s.keeper, outpoint, &i128::MAX) {
+        Ok(Ok(_)) => Ok(()),
         Err(Ok(err)) => Err(err),
         other => panic!("unexpected liquidate result: {:?}", other),
     }
@@ -5518,10 +5519,10 @@ fn health_view_is_below_the_threshold_exactly_when_liquidate_succeeds() {
 
     // One ledger before: the view says healthy and liquidate refuses.
     assert!(health_at(lo) >= 12_000);
-    assert_eq!(s.client.try_liquidate(&s.keeper, &outpoint), Err(Ok(WritzLendError::PositionHealthy)));
+    assert_eq!(s.client.try_liquidate(&s.keeper, &outpoint, &i128::MAX), Err(Ok(WritzLendError::PositionHealthy)));
     // From the crossing ledger on: the view says liquidatable and liquidate succeeds.
     assert!(health_at(hi) < 12_000);
-    assert_eq!(s.client.try_liquidate(&s.keeper, &outpoint), Ok(Ok(())));
+    assert_eq!(try_liquidate(&s, &outpoint), Ok(()));
     assert_eq!(s.client.get_position(&outpoint).unwrap().status, PositionStatus::Liquidated);
 }
 
@@ -5543,7 +5544,7 @@ fn closed_and_liquidated_positions_are_returned_as_stored() {
     let (outpoint, _) = borrowed_position(&s);
     StellarAssetClient::new(&s.env, &s.usdc).mint(&s.keeper, &100_000_000_000_i128);
     advance(&s, 25_000_000);
-    s.client.liquidate(&s.keeper, &outpoint);
+    s.client.liquidate(&s.keeper, &outpoint, &i128::MAX);
     advance(&s, 6_311_520);
     let view = s.client.get_position(&outpoint).unwrap();
     assert_eq!(view.status, PositionStatus::Liquidated);

@@ -126,6 +126,7 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = {
   36: "InvalidBorrowAmount",
   37: "NotKeeper",
   38: "NothingToLiquidate",
+  42: "SlippageExceeded",
   45: "InvalidKeeperScript",
   60: "LadderMissing",
   61: "LadderLength",

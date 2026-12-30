@@ -75,5 +75,16 @@
   {"rule": "No key proof the host accepts is refused by the bounds", "crate": "spv-types", "test": "key_proof::test::the_host_aborts_on_every_proof_the_bounds_refuse"},
   {"rule": "No key proof the host accepts is refused by the bounds", "crate": "spv-types", "test": "key_proof::test::a_proof_at_the_edge_of_each_bound_is_accepted"},
   {"rule": "A key proof that still aborts the call leaves nothing stored", "crate": "writz-lend", "test": "test::a_key_proof_off_the_curve_aborts_and_stores_nothing"},
-  {"rule": "A key proof that still aborts the call leaves nothing stored", "crate": "bitcoin-spv", "test": "test::a_key_proof_off_the_curve_aborts_and_records_nothing"}
+  {"rule": "A key proof that still aborts the call leaves nothing stored", "crate": "bitcoin-spv", "test": "test::a_key_proof_off_the_curve_aborts_and_records_nothing"},
+  {"rule": "A liquidation selects the smallest rung that covers the debt and the bonus", "crate": "writz-lend", "test": "test::liquidation::select_rung_picks_the_smallest_covering_rung"},
+  {"rule": "A liquidation selects the smallest rung that covers the debt and the bonus", "crate": "writz-lend", "test": "test::liquidation::select_rung_at_an_exact_boundary_takes_the_lower_rung"},
+  {"rule": "A liquidation selects the smallest rung that covers the debt and the bonus", "crate": "writz-lend", "test": "test::liquidation::select_rung_properties_hold_over_a_random_sweep"},
+  {"rule": "The keeper gains exactly the bonus on the debt when a rung covers", "crate": "writz-lend", "test": "test::liquidation::select_rung_keeper_gain_is_exactly_the_bonus"},
+  {"rule": "With no covering rung the top one is used and the shortfall is reported", "crate": "writz-lend", "test": "test::liquidation::select_rung_falls_back_to_the_top_rung_with_a_shortfall"},
+  {"rule": "With no covering rung the top one is used and the shortfall is reported", "crate": "writz-lend", "test": "test::liquidation::select_rung_with_rungs_worth_nothing"},
+  {"rule": "A rung selection that overflows is an error", "crate": "writz-lend", "test": "test::liquidation::select_rung_overflow_is_an_error"},
+  {"rule": "A liquidation never costs the keeper more than max_usdc_in", "crate": "writz-lend", "test": "test::liquidation::liquidate_refuses_above_max_usdc_in"},
+  {"rule": "A liquidation quote is what liquidate does in the same ledger", "crate": "writz-lend", "test": "test::liquidation::quote_matches_liquidate"},
+  {"rule": "A liquidation quote is what liquidate does in the same ledger", "crate": "writz-lend", "test": "test::liquidation::quote_refuses_what_liquidate_refuses"},
+  {"rule": "A liquidation receipt names the txid of the selected rung", "crate": "writz-lend", "test": "test::liquidation::liquidation_receipt_names_the_rung_txid_of_the_ladder"}
 ]

@@ -272,8 +272,22 @@ Otherwise refused with `PositionHealthy`, or with `NothingToLiquidate` when the 
 
 Accepted only while H is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv` tip, read from a tip header no older than `max_tip_age_secs`; else `LiquidationWindowClosed`, or `StaleBitcoinTip`. The ledger time of the tip's last change does not block a liquidation.
 
+The receipt names the rung of the position's ladder the liquidation uses: the smallest whose keeper output, at the oracle price, is worth the debt plus the 10% bonus, or the top one (`rung` 9) if none is. USDC amounts are in stroops:
+
+| Field | Meaning |
+|---|---|
+| `trigger` | `Maturity` or `Price`. |
+| `debt` | Outstanding debt, interest included. |
+| `rung`, `keeper_sats`, `rung_txid` | The selected rung, what it pays the keeper in satoshis, and its txid in internal byte order. |
+| `keeper_pays` | What the keeper owes for that rung: its value less the bonus. When the rung covers, `debt + overshoot`; when not even the top one does, its value divided by 1.1, rounded down. |
+| `overshoot` | The part of `keeper_pays` above the debt, owed to the borrower. |
+| `shortfall` | Debt that `keeper_pays` leaves uncovered; zero when the rung covers. |
+
+Refused with `SlippageExceeded`, and nothing moved, when `keeper_pays` is above `max_usdc_in`. The USDC transferred is the whole debt, not `keeper_pays`, so the call is also refused when the debt is above `max_usdc_in`. A position with no stored ladder is refused with `LadderMissing`. The testnet instance deployed on 2026-11-19 takes no `max_usdc_in`, returns no receipt and has no `quote_liquidation`.
+
 ```rust
-pub fn liquidate(keeper: Address, outpoint: Outpoint) -> Result<(), WritzLendError>
+pub fn liquidate(keeper: Address, outpoint: Outpoint, max_usdc_in: i128) -> Result<LiquidationReceipt, WritzLendError>
+// { trigger, debt, rung, keeper_sats, keeper_pays, overshoot, shortfall, rung_txid }
 ```
 
 ### `write_off`
@@ -452,6 +466,14 @@ Returns the health ratio (in basis points) for a position, on its debt with inte
 
 ```rust
 pub fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>
+```
+
+### `quote_liquidation`
+
+The terms `liquidate` would accept for a position now, on its debt with interest accrued to the current ledger, with the fields of its receipt, or the error it would return. Anyone may call it. It has no caller and no bound to check, so it never returns `NotKeeper` or `SlippageExceeded`.
+
+```rust
+pub fn quote_liquidation(outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError>
 ```
 
 ### `get_keeper`
@@ -644,8 +666,9 @@ Every admin setter emits its `_set` event with the new value. The testnet instan
 | 36 | `InvalidBorrowAmount` | The `borrow` amount is zero or negative. |
 | 37 | `NotKeeper` | `liquidate` was called by an account other than the registered keeper. |
 | 38 | `NothingToLiquidate` | The position owes nothing, so there is nothing to liquidate. |
+| 42 | `SlippageExceeded` | `liquidate` would cost the keeper more USDC than its `max_usdc_in`. |
 | 45 | `InvalidKeeperScript` | The constructor `keeper_script_pubkey` is not a P2WPKH, P2WSH or P2TR scriptPubKey. |
-| 60 | `LadderMissing` | `deposit` was called with no ladder signatures, or `borrow` for a position with no stored ladder. |
+| 60 | `LadderMissing` | `deposit` was called with no ladder signatures, or `borrow`, `liquidate` or `quote_liquidation` for a position with no stored ladder. |
 | 61 | `LadderLength` | The ladder does not have exactly one signature for each of the 10 rungs. |
 | 62 | `LadderSignatureInvalid` | A ladder signature is not by `user_pubkey` over the rung the contract rebuilds. |
 | 63 | `LadderSignatureHighS` | A ladder signature has an s value in the upper half of the curve order, which Bitcoin nodes do not relay. |

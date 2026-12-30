@@ -9,7 +9,7 @@
 use soroban_sdk::{Bytes, BytesN, Env, Vec};
 use spv_types::{
     ladder::{
-        rung_sighashes, rung_txid, rung_unsigned_tx, LadderError, LadderInput, LADDER_RUNGS_BP,
+        rung_amounts, rung_sighashes, rung_txid, rung_unsigned_tx, LadderError, LadderInput, LADDER_RUNGS_BP,
     },
     script, sig,
 };
@@ -82,6 +82,27 @@ pub fn view(env: &Env, protocol_pubkey: &BytesN<33>, pos: Position, ladder: Ladd
 pub fn rung_tx(env: &Env, protocol_pubkey: &BytesN<33>, pos: &Position, ladder: &Ladder, rung: u32) -> Option<Bytes> {
     let witness_script = witness_script(env, protocol_pubkey, pos);
     rung_unsigned_tx(env, &input(pos, ladder, &witness_script), rung).ok()
+}
+
+/// Satoshis each rung pays the keeper, in rung order.
+pub fn keeper_sats(pos: &Position, ladder: &Ladder) -> Result<[u64; LADDER_RUNGS_BP.len()], WritzLendError> {
+    let mut sats = [0; LADDER_RUNGS_BP.len()];
+    for (rung, slot) in sats.iter_mut().enumerate() {
+        *slot = rung_amounts(pos.btc_satoshis, rung as u32, &ladder.keeper_spk, &ladder.payout_spk)?.keeper_sats;
+    }
+    Ok(sats)
+}
+
+/// Txid of one rung, internal byte order.
+pub fn txid(
+    env: &Env,
+    protocol_pubkey: &BytesN<33>,
+    pos: &Position,
+    ladder: &Ladder,
+    rung: u32,
+) -> Result<BytesN<32>, WritzLendError> {
+    let witness_script = witness_script(env, protocol_pubkey, pos);
+    Ok(rung_txid(env, &input(pos, ladder, &witness_script), rung)?)
 }
 
 fn witness_script(env: &Env, protocol_pubkey: &BytesN<33>, pos: &Position) -> Bytes {
