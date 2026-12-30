@@ -32,7 +32,7 @@ The review covers, at least:
 
 | Item | Status |
 |---|---|
-| Contracts deployed on testnet with passing tests | Done: 1166 tests across the contracts, `bitcoin-script` and the relayer (571 in the contracts) |
+| Contracts deployed on testnet with passing tests | Done: 1166 tests across the contracts, `bitcoin-script` and the relayer (585 in the contracts) |
 | Integration tests covering all flows | Partial: `scripts/deploy/e2e_local.mjs` runs in CI on a local Stellar network and covers deployment, header submission, supply and withdrawal, and deposits with real SPV verification. Borrow, repay and liquidation are covered by `writz-lend`'s unit tests |
 | STRIDE threat model | Draft published: [STRIDE threat model](/security/stride-threat-model). Full revision before the audit |
 | Dataflow diagram | Published in the [STRIDE threat model](/security/stride-threat-model#data-flow-diagram) |
