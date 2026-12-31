@@ -20,7 +20,9 @@ const spentAt = (height: number): Outspend => ({ status: "spent-confirmed", spen
 const spentCore: Outspend = { status: "spent-confirmed", spendingTxid: null, spendingHeight: null };
 const spentMempool: Outspend = { status: "spent-mempool", spendingTxid: SPENDER, spendingHeight: null };
 
-function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Active") {
+type Status = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
+
+function position(status: Status = "Active") {
   return {
     btc_satoshis: 20_000n,
     usdc_debt: 55_000_000n,
@@ -34,7 +36,7 @@ function position(status: "Active" | "Closed" | "Liquidated" | "Defaulted" = "Ac
 }
 
 /** writz-lend answering `get_position` with each status in turn, the last one from then on. */
-function stellarWith(...statuses: ("Active" | "Closed" | "Liquidated" | "Defaulted" | null)[]) {
+function stellarWith(...statuses: (Status | null)[]) {
   const stellar = new FakeStellar();
   let read = 0;
   const list = statuses.length > 0 ? statuses : ["Active" as const];
@@ -106,6 +108,67 @@ describe("W11 collateral spent while its loan is open", () => {
       expect(findings).toEqual([]);
       expect(store.watchedCollateral(10)).toEqual([]);
     }
+  });
+
+  /** A position being liquidated, whose escrow selected the transaction `rung`. */
+  function liquidating(rung: string | null, ...statuses: Status[]) {
+    const stellar = stellarWith(...(statuses.length > 0 ? statuses : ["Liquidating" as const]));
+    stellar.reads.set(`${LEND_ID}.get_escrow(${internalHex(TXID)}:${VOUT})`, rung === null ? null : { rung_txid: Buffer.from(internalHash(rung)) });
+    return stellar;
+  }
+  const RUNG = "1f".repeat(31) + "20";
+  const spentBy = (spendingTxid: string, spendingHeight: number | null = TIMELOCK - 1): Outspend => ({ status: spendingHeight === null ? "spent-mempool" : "spent-confirmed", spendingTxid, spendingHeight });
+
+  test("a position being liquidated is watched while unspent, and its selected transaction raises nothing", async () => {
+    for (const answer of [unspent, spentBy(RUNG), spentBy(RUNG, null), spentBy(RUNG, TIMELOCK + 3)]) {
+      const { findings, inconclusive, store } = await run(liquidating(RUNG), [source("a", answer), source("b", answer), source("c", answer.status === "unspent" ? unspent : spentCore)]);
+      expect({ findings, inconclusive }).toEqual({ findings: [], inconclusive: [] });
+      expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+    }
+  });
+
+  test("any other spend of a position being liquidated is critical, whatever its height", async () => {
+    for (const height of [null, TIMELOCK - 1, TIMELOCK + 7]) {
+      const { findings, store } = await run(liquidating(RUNG), [source("a", spentBy(SPENDER, height)), source("b", spentBy(SPENDER, height)), source("c", spentCore)]);
+      expect(findings).toMatchObject([{ key: `collateral:${TXID}`, severity: "critical", values: { selectedTxid: RUNG } }]);
+      expect(findings[0]!.summary).toContain(`spent by ${SPENDER} and not by ${RUNG}`);
+      expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+    }
+  });
+
+  test("sources naming different spenders of a position being liquidated are critical", async () => {
+    const { findings } = await run(liquidating(RUNG), [source("a", spentBy(RUNG)), source("b", spentBy(SPENDER)), source("c", spentCore)]);
+    expect(findings[0]).toMatchObject({ severity: "critical" });
+    expect(findings[0]!.summary).toContain(`spent by ${SPENDER} and not`);
+  });
+
+  test("a spend of a position being liquidated that no source names, or one without its escrow, is inconclusive", async () => {
+    const unnamed = await run(liquidating(RUNG), [source("a", spentCore), source("b", spentCore), source("c", new Error("down"))]);
+    expect(unnamed).toMatchObject({ findings: [], inconclusive: ["collateral not checked: no agreeing source names the spender of collateral being liquidated"] });
+    const missing = await run(liquidating(null), [source("a", spentBy(RUNG)), source("b", spentBy(RUNG)), source("c", spentCore)]);
+    expect(missing).toMatchObject({ findings: [], inconclusive: ["collateral not checked: writz-lend has no escrow for a position being liquidated"] });
+  });
+
+  test("a loan liquidated or settled while the spend was looked up is judged by its new status", async () => {
+    const sources = () => [source("a", spentBy(RUNG)), source("b", spentBy(RUNG)), source("c", spentCore)];
+    const opened = await run(liquidating(RUNG, "Active", "Liquidating"), sources());
+    expect(opened).toMatchObject({ findings: [], inconclusive: [] });
+    expect(opened.store.watchedCollateral(10)).toHaveLength(1);
+    const settled = await run(liquidating(RUNG, "Liquidating", "Liquidated"), sources());
+    expect(settled).toMatchObject({ findings: [], inconclusive: [] });
+    expect(settled.store.watchedCollateral(10)).toEqual([]);
+  });
+
+  test("a refunded liquidation is watched as an open loan: a spend by the transaction it had selected is critical", async () => {
+    const quiet = await run(liquidating(RUNG), [source("a", unspent), source("b", unspent), source("c", unspent)]);
+    expect(quiet.findings).toEqual([]);
+    const sources = () => [source("a", spentBy(RUNG)), source("b", spentBy(RUNG)), source("c", spentCore)];
+    const { findings, store } = await run(liquidating(RUNG, "Active"), sources(), quiet.store);
+    expect(findings).toMatchObject([{ key: `collateral:${TXID}`, severity: "critical", values: { spendHeight: TIMELOCK - 1 } }]);
+    expect(findings[0]!.summary).toContain(`by ${RUNG}`);
+    expect(store.watchedCollateral(10).map((w) => w.txid)).toEqual([TXID]);
+    const refundedMeanwhile = await run(liquidating(RUNG, "Liquidating", "Active"), sources());
+    expect(refundedMeanwhile.findings).toMatchObject([{ severity: "critical" }]);
   });
 
   test("a written-off position whose collateral is spent before the time lock is critical, and is still watched", async () => {

@@ -82,8 +82,11 @@ interface Due {
  * position's timelock height is kept once read, so only positions within
  * `unpaidBlocks` of their write-off height, and those never read, are read
  * again: at most `readsPerRun` per run, closest to their write-off height
- * first. A position read as closed, liquidated or written off is never read
- * again. A run that could not read every position it needed is inconclusive.
+ * first. A position being liquidated cannot be written off: it raises
+ * nothing, and is read until it settles or is refunded, which makes it an
+ * unpaid loan again, after every other one. A position read as closed,
+ * liquidated or written off is never read again. A run that could not read
+ * every position it needed is inconclusive.
  */
 export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps: DefaultCheckDeps): PolledCheck {
   let started = false;
@@ -108,7 +111,11 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
       const watched = loans
         .filter((l) => l.timelockHeight !== null && lightTip >= writeOffHeight(l.timelockHeight) - config.unpaidBlocks)
         .sort((a, b) => a.timelockHeight! - b.timelockHeight!);
-      const toRead = [...watched, ...loans.filter((l) => l.timelockHeight === null)];
+      const toRead = [
+        ...watched.filter((l) => !l.liquidating),
+        ...loans.filter((l) => l.timelockHeight === null),
+        ...watched.filter((l) => l.liquidating),
+      ];
       const reads = toRead.slice(0, config.readsPerRun);
       if (toRead.length > reads.length) ctx.inconclusive(`${toRead.length - reads.length} positions left unread: more than WATCHTOWER_W12_READS_PER_RUN need reading`);
 
@@ -126,7 +133,8 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
         // A deposit event without a position is W9's finding.
         if (position === null) continue;
         const active = position.status === "Active";
-        store.setLoan({ txid, timelockHeight: position.timelockHeight, finalStatus: active ? null : position.status });
+        const liquidating = position.status === "Liquidating";
+        store.setLoan({ txid, timelockHeight: position.timelockHeight, finalStatus: active || liquidating ? null : position.status, liquidating });
         if (!active || position.usdcDebt === 0n) continue;
         const writeOffAt = writeOffHeight(position.timelockHeight);
         const left = writeOffAt - lightTip;

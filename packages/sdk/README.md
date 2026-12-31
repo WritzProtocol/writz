@@ -2,7 +2,7 @@
 
 Verify Bitcoin transactions on Stellar and lend in the Writz pool, from the browser, Node or Bun.
 
-- **Bitcoin verification.** Fetch an SPV proof for any signet transaction from the Writz relayer and check it against `bitcoin-spv`, the Bitcoin light client on Stellar: `verifyBitcoinTx`, `getSpvProof`, `verifyTransaction`, `getBestTip`, `getCheckpoint`, `getHeader`, `getCanonicalHash`.
+- **Bitcoin verification.** Fetch an SPV proof for any signet transaction from the Writz relayer and check it against `bitcoin-spv`, the Bitcoin light client on Stellar: `verifyBitcoinTx`, `getSpvProof`, `verifyTransaction`, `getBestTip`, `getTipStatus`, `getCheckpoint`, `getHeader`, `getCanonicalHash`.
 - **Writz Lend.** Lend USDC to the pool and earn the supply rate paid by BTC-backed borrowers: unsigned `supply_usdc` and `withdraw_supply` transactions for a wallet to sign, the lender's balance with accrued interest, the supply and borrow rates, pool state, positions and health ratios.
 - **Network preset.** Stellar testnet contract IDs, RPC, passphrase and relayer URL, generated from the Writz deployment record.
 - Typed errors: relayer error codes with `Retry-After` handling, and contract error codes by name.
@@ -26,7 +26,7 @@ const writz = createWritzClient(); // Stellar testnet, Bitcoin signet
 
 // A signet txid as explorers show it. Read-only: no keys, no fees.
 const { proof, result } = await writz.verifyBitcoinTx(
-  "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91",
+  "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28",
 );
 console.log(result.blockHeight, result.confirmations);
 ```
@@ -72,13 +72,22 @@ Pool and borrower reads:
 
 | Method | Returns |
 |---|---|
-| `getProtocolState()` | Total supply (scaled) and supply index, total borrowed, reserve, borrow index |
+| `getProtocolState()` | Total supply (scaled) and supply index, total borrowed, debt being liquidated, reserve, borrow index |
 | `getSupplyRateBp()`, `getBorrowRateBp()` | Annual rates in basis points |
 | `getSupplyBalance(lender)` | A lender's USDC including accrued interest |
 | `getPosition({ txid, vout })` | A loan by its collateral outpoint (the BTC deposit txid in internal byte order and the output index), or `null`. An active loan's debt includes the interest accrued to the current ledger |
 | `getHealthRatioBp({ txid, vout })` | Collateral to debt, interest included, in basis points (liquidation below 12000, or at any ratio from the loan's maturity) |
 
-`getPosition` and `getHealthRatioBp` name a position by its collateral outpoint, as `writz-lend` built from this repository does. The testnet instance deployed on 2026-11-19 keys positions by txid, and `@writz/sdk` 0.2.0 on npm reads it with `getPosition(txid)` and `getHealthRatioBp(txid)`.
+`getPosition` and `getHealthRatioBp` name a position by its collateral outpoint, as `writz-lend` does on testnet since 2026-12-30.
+
+### Upgrading from 0.2
+
+0.3.0 follows the testnet contracts deployed on 2026-12-30; 0.2.0 still points at the ones they replaced.
+
+- `getPosition(txid)` and `getHealthRatioBp(txid)` now take `{ txid, vout }`.
+- `Position` gains `collateralVout` and `maturityHeight`, and `PositionStatus` gains `Liquidating` and `Defaulted`.
+- `ProtocolState` loses `lastKeeperHeartbeat`, which the contract no longer has, and gains `unabsorbedLoss`, `recoveryIndex` and `totalPendingLiquidation`.
+- `getTipStatus()` is new: how fresh the light client's tip is.
 
 A failed call throws `ContractError` with the contract's code and name, from `WRITZ_LEND_ERRORS` and `SPV_ERRORS`.
 

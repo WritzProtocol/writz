@@ -67,7 +67,7 @@ pub fn verify_transaction(
 - `bits` must equal what Bitcoin's difficulty rules require at that height: unchanged inside a 2016-block period, the exact retarget at each boundary
 - The timestamp may not be more than two hours ahead of ledger time, and, from the 11th block after the checkpoint on, must be later than the median time of the 11 blocks before it (`TimestampNotAfterMedianTimePast`). Closer to the checkpoint not all 11 timestamps are stored, so the rule is not applied there
 - The chain with the most cumulative work becomes the best chain; a heavier fork replaces the best tip at once, and its height-to-hash index is rewritten down to where the two chains meet, at most 16 slots per `submit_headers` call and 28 per `continue_reorg` call. A switch that needs more stays pending (`get_pending_reorg`) and continues with every later call; `continue_reorg` needs no authorization. Index slots above a lower new tip are never trusted or reported
-- The testnet instance deployed on 2026-11-19 has this behaviour; the instance it replaced, deployed on 2026-10-25, re-pointed at most 20 blocks in one call and did not check median time past.
+- The testnet instance has this behaviour.
 
 **Block tree depth - `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)`:**
 - Permissionless, once per block: a later call returns the recorded depth unchanged
@@ -86,7 +86,7 @@ pub fn verify_transaction(
 - The transaction at index 0 is the block's coinbase: it is accepted only once the block has at least 100 confirmations, whatever `min_confirmations` is (`CoinbaseImmature`). A coinbase output cannot be spent before then and disappears if its block is reorganized away
 - Return `SpvVerificationResult { txid, block_hash, block_height, confirmations }`, where `confirmations` is the block's real depth
 
-The tree depth and coinbase maturity rules are in the contract source on `main`; the testnet instance deployed on 2026-11-19 predates them.
+The testnet instance deployed on 2026-12-30 enforces the tree depth and coinbase maturity rules.
 
 There is no output-parsing step - the contract does not extract or return the transaction's outputs. A caller that needs to know which output paid a given address parses `raw_tx` itself, as `writz-lend::deposit` does; see the [SPV SDK](/developers/spv-sdk).
 
@@ -120,18 +120,18 @@ GET /spv-proof/{txid}?confirmations=6
 
 Response:
 {
-  "txid": "2936c058...",
+  "txid": "3f6ffafb...",
   "rawTxNoWitness": "02000000...",
-  "blockHash": "ae4c51dc...",
-  "blockHeight": 331477,
-  "txIndex": 1,
+  "blockHash": "db011261...",
+  "blockHeight": 337360,
+  "txIndex": 5,
   "merkleProof": [...],
   "headers": [...],
   "confirmations": 6,
   "sorobanArgs": {
-    "block_hash": "ae4c51dc...",
+    "block_hash": "db011261...",
     "merkle_proof": [...],
-    "tx_index": 1,
+    "tx_index": 5,
     "raw_tx": "02000000...",
     "min_confirmations": 6
   }
@@ -170,7 +170,7 @@ The SPV contract's tests cover:
 - Multi-transaction blocks with varying Merkle proof sizes, odd transaction counts and single-transaction blocks
 - Confirmation depth, blocks at or before the checkpoint, and the outpoint replay registry
 
-All 133 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB`.
+All 149 tests pass, and the light client follows Bitcoin signet on testnet. The contract is deployed on Stellar testnet at `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX`.
 
 ---
 

@@ -12,6 +12,8 @@ import {
   debtAt,
   displayTxid,
   findPositionVout,
+  getLendPool,
+  getProtocolState,
   internalTxid,
   poolStateAt,
   positionLedgerKey,
@@ -33,7 +35,59 @@ const state = (borrowed: bigint, over: Partial<RateState> = {}): RateState => ({
   index_ledger: 1_000,
   total_borrowed: borrowed,
   total_scaled_supply: 10_000n * STROOP,
+  total_pending_liquidation: 0n,
   ...over,
+});
+
+const spec = writzLendClient(READ_ONLY_SOURCE, "CCMSOCBVX2S645MQFFXJRHVHRWH2NY62KLOJXNDYFOJRYHIC47EO6ZZK").spec;
+
+/** A simulated read that returned the struct `fields`, whose `result` is what the generated client makes of it. */
+const read = (method: string, fields: Record<string, bigint | number>) => {
+  const type = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, ["symbol", typeof v === "number" ? "u32" : "i128"]]));
+  const retval = xdr.ScVal.fromXDR(nativeToScVal(fields, { type }).toXDR("base64"), "base64");
+  return {
+    simulationData: { result: { auth: [], retval } },
+    get result() {
+      return spec.funcResToNative(method, retval);
+    },
+  };
+};
+
+describe("structs of a contract that predates a field", () => {
+  const totals = { available: 1n, reserve_usdc: 2n, total_borrowed: 3n, total_supply_assets: 4n };
+  const pool = (fields: Record<string, bigint>) =>
+    getLendPool({
+      get_pool_totals: async () => read("get_pool_totals", fields),
+      get_borrow_rate_bp: async () => ({ result: 5n }),
+    } as unknown as Parameters<typeof getLendPool>[0]);
+  const stored = { borrow_index: 1n, index_ledger: 2, supply_index: 3n, total_borrowed: 4n, total_scaled_supply: 5n };
+  const older = { ...stored, last_keeper_heartbeat: 6n, reserve_usdc: 7n };
+  const newer = { ...stored, recovery_index: 6n, reserve_usdc: 7n, total_pending_liquidation: 8n, unabsorbed_loss: 9n };
+  const protocol = (fields: Record<string, bigint | number>) =>
+    getProtocolState({ get_protocol_state: async () => read("get_protocol_state", fields) } as unknown as Parameters<typeof getProtocolState>[0]);
+
+  it("reads the pool totals by name, with and without the pending liquidations", async () => {
+    const expected = { available: 1n, totalBorrowed: 3n, totalSupplied: 4n, borrowRateBp: 5n };
+    expect(await pool(totals)).toEqual(expected);
+    expect(await pool({ ...totals, pending_liquidation: 9n })).toEqual(expected);
+  });
+
+  it("reads the protocol state by name, with no pending liquidation where the contract has none", async () => {
+    expect(await protocol(older)).toEqual({ ...stored, total_pending_liquidation: 0n });
+    expect(await protocol(newer)).toEqual({ ...stored, total_pending_liquidation: 8n });
+  });
+
+  const without = <T extends object>(fields: T, name: string) =>
+    Object.fromEntries(Object.entries(fields).filter(([k]) => k !== name));
+
+  it("refuses a struct without any other field", async () => {
+    for (const field of Object.keys(totals)) {
+      await expect(pool(without(totals, field))).rejects.toThrow(`writz-lend returned no ${field}`);
+    }
+    for (const field of Object.keys(stored)) {
+      await expect(protocol(without(newer, field))).rejects.toThrow(`writz-lend returned no ${field}`);
+    }
+  });
 });
 
 describe("borrowRateBp, the contract's kinked model", () => {
@@ -108,6 +162,9 @@ describe("toChainPosition", () => {
       scriptPubKey: "0020" + "11".repeat(32),
     });
     expect(toChainPosition({ ...raw, status: { tag: "Closed", values: undefined } }, state(0n), 1_000).status).toBe("closed");
+    // Being liquidated the debt is frozen, whatever interest the pool earns since.
+    const liquidating = toChainPosition({ ...raw, status: { tag: "Liquidating", values: undefined } }, state(7_500n * STROOP), 1_000 + 6_311_520);
+    expect(liquidating).toMatchObject({ status: "liquidating", debtStroops: 1_000n * STROOP, storedDebtStroops: 1_000n * STROOP });
   });
 
   it("does not count interest twice when get_position already projected it", () => {
@@ -148,6 +205,12 @@ describe("poolStateAt", () => {
       totalBorrowed: 4_000n * STROOP,
       available: 6_000n * STROOP,
     });
+  });
+
+  it("does not offer the debt of an open liquidation", () => {
+    const pending = (total: bigint) => poolStateAt(state(4_000n * STROOP, { total_pending_liquidation: total }), 1_000);
+    expect(pending(1_000n * STROOP)).toEqual({ totalSupplied: 10_000n * STROOP, totalBorrowed: 4_000n * STROOP, available: 5_000n * STROOP });
+    expect(pending(7_000n * STROOP).available).toBe(0n);
   });
 });
 
@@ -221,7 +284,7 @@ describe("readPosition", () => {
         asked.push(args);
         return { result: answer };
       },
-      get_protocol_state: async () => ({ result: state(0n) }),
+      get_protocol_state: async () => read("get_protocol_state", { ...state(0n) }),
     } as unknown as PositionReads["client"];
     return { asked, reads: { client, latestLedger: async () => 1_000 } };
   };

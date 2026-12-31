@@ -1,6 +1,6 @@
 import { StrKey, xdr } from "@stellar/stellar-sdk";
 import type { StellarReader } from "./rpc.ts";
-import { internalHash } from "./spv.ts";
+import { displayHash, internalHash } from "./spv.ts";
 
 /**
  * Typed reads of writz-lend through plain simulation and ledger entries.
@@ -8,8 +8,13 @@ import { internalHash } from "./spv.ts";
  * internal byte order of the outpoint the contract keys positions by.
  */
 
-/** `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path. */
-export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+/**
+ * `Liquidating`: the keeper's USDC is in escrow until its rung is proven on Bitcoin.
+ * `Defaulted`: unpaid past the liquidation cutoff and written off; the borrower may reclaim the collateral through the timelock path.
+ */
+export type PositionStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
+
+const POSITION_STATUSES: readonly PositionStatus[] = ["Active", "Closed", "Liquidating", "Liquidated", "Defaulted"];
 
 export interface LendPosition {
   /** Lowercase hex. */
@@ -63,8 +68,8 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
   const p = struct(raw, "position");
   if (u32(p.collateral_vout, "position collateral_vout") !== vout) throw new TypeError("position collateral_vout is not the output asked for");
   if (!(p.p2wsh_script_pubkey instanceof Uint8Array)) throw new TypeError("position p2wsh_script_pubkey is not bytes");
-  const status = Array.isArray(p.status) ? p.status[0] : undefined;
-  if (status !== "Active" && status !== "Closed" && status !== "Liquidated" && status !== "Defaulted") throw new TypeError("position status is not a known variant");
+  const status = POSITION_STATUSES.find((s) => Array.isArray(p.status) && p.status[0] === s);
+  if (status === undefined) throw new TypeError("position status is not a known variant");
   if (typeof p.depositor !== "string" || !(StrKey.isValidEd25519PublicKey(p.depositor) || StrKey.isValidContract(p.depositor))) {
     throw new TypeError("position depositor is not an address");
   }
@@ -77,6 +82,57 @@ export async function readPosition(stellar: StellarReader, lendId: string, txid:
     depositor: p.depositor,
     status,
   };
+}
+
+/**
+ * The transaction a position's liquidation selected, the only one that may
+ * spend its collateral, as a display-order txid, or `null` when the position
+ * was never liquidated.
+ */
+export async function readSelectedRung(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<string | null> {
+  const raw = await stellar.simulateRead(lendId, "get_escrow", [outpointArg(txid, vout)]);
+  if (raw === null || raw === undefined) return null;
+  return displayHash(struct(raw, "escrow").rung_txid, "escrow rung_txid");
+}
+
+export type EscrowStatus = "Open" | "Settled" | "Refunded";
+
+const ESCROW_STATUSES: readonly EscrowStatus[] = ["Open", "Settled", "Refunded"];
+
+/** The latest liquidation of a position. */
+export interface Escrow {
+  status: EscrowStatus;
+  /** The transaction that settles it, as a display-order txid. */
+  rungTxid: string;
+  /** Light-client tip height when it was opened. */
+  openedTip: number;
+  /** In USDC stroops. */
+  debt: bigint;
+  /** What the keeper put in, in USDC stroops. */
+  keeperPays: bigint;
+}
+
+/** `get_escrow(outpoint)`, or `null` when the position was never liquidated. */
+export async function readEscrow(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<Escrow | null> {
+  const raw = await stellar.simulateRead(lendId, "get_escrow", [outpointArg(txid, vout)]);
+  if (raw === null || raw === undefined) return null;
+  const e = struct(raw, "escrow");
+  const status = ESCROW_STATUSES.find((s) => Array.isArray(e.status) && e.status[0] === s);
+  if (status === undefined) throw new TypeError("escrow status is not a known variant");
+  return {
+    status,
+    rungTxid: displayHash(e.rung_txid, "escrow rung_txid"),
+    openedTip: u32(e.opened_tip, "escrow opened_tip"),
+    debt: nonNegative(e.debt, "escrow debt"),
+    keeperPays: nonNegative(e.keeper_pays, "escrow keeper_pays"),
+  };
+}
+
+/** `is_rung_cosigned(outpoint)`: whether writz-lend holds the protocol's signature for the transaction the liquidation selected. */
+export async function isRungCosigned(stellar: StellarReader, lendId: string, txid: string, vout: number): Promise<boolean> {
+  const raw = await stellar.simulateRead(lendId, "is_rung_cosigned", [outpointArg(txid, vout)]);
+  if (typeof raw !== "boolean") throw new TypeError("is_rung_cosigned is not a boolean");
+  return raw;
 }
 
 /** The fields of writz-lend's configuration the checks need. */

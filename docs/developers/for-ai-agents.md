@@ -25,25 +25,25 @@ NETWORK_PASSPHRASE     Test SDF Network ; September 2015
 SOROBAN_RPC_URL        https://soroban-testnet.stellar.org
 BITCOIN_NETWORK        signet
 RELAYER_URL            https://api.testnet.writz.xyz
-BITCOIN_SPV_ID         CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
-WRITZ_LEND_ID          CBI4AGULYDCCNYHKAC5HBCIF7X3YEZCYFXLYVLQWUOKPLXWO7LJCKG4Q
+BITCOIN_SPV_ID         CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
+WRITZ_LEND_ID          CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO
 TEST_USDC_SAC          CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA   (USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5, 7 decimals)
-SPV_CHECKPOINT_HEIGHT  331476   (signet; only later blocks can be proven)
+SPV_CHECKPOINT_HEIGHT  337352   (signet; only later blocks can be proven)
 SOROBAN_SDK            soroban-sdk = "30"
 ```
 
 Source of truth for IDs: [`contracts/deployments/testnet.md`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.md), machine-readable in [`contracts/deployments/testnet.json`](https://github.com/WritzProtocol/writz/blob/main/contracts/deployments/testnet.json). The contracts are immutable; a new version gets a new ID there.
 
-The current `bitcoin-spv` and `writz-lend` were deployed on 2026-11-19. Any other `bitcoin-spv` or `writz-lend` ID is superseded; do not use it. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Any other `bitcoin-spv` or `writz-lend` ID is superseded; do not use it. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
 
 ## Packages
 
 ```text
-NPM_PACKAGE     @writz/sdk         0.2.0   source packages/sdk                         npm install @writz/sdk
+NPM_PACKAGE     @writz/sdk         0.3.0   source packages/sdk                         npm install @writz/sdk
 CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-client cargo add writz-spv-client
 ```
 
-`npm install @writz/sdk` and `cargo add writz-spv-client` both work. The surface:
+`npm install @writz/sdk` and `cargo add writz-spv-client` both work. The `testnet` preset of `@writz/sdk` 0.3.0 has the contract IDs above; 0.2.0 has superseded ones, do not use it. The surface:
 
 - `@writz/sdk`: `createWritzClient()` (testnet preset), `writz.verifyBitcoinTx(txid)`, `writz.relayer.getSpvProof(txid)` (throws `RelayerError` with `code`, `status`, `retryAfterSeconds`; retries 409 `light_client_behind`, 429 and 503 after `Retry-After`), `writz.spv.verifyTransaction(sorobanArgs)` (throws `ContractError` with `code`, `errorName`), `writz.lend.getProtocolState()`, `writz.lend.getSupplyRateBp()`, `writz.lend.getSupplyBalance(address)`, `writz.lend.buildSupplyUsdc(address, stroops)` and `writz.lend.buildWithdrawSupply(address, stroops)` (unsigned XDR, the SDK never signs).
 - `writz-spv-client`: `BitcoinSpvClient`, `SpvVerificationResult`, `SPVError`, `find_output_value(&raw_tx, &script_pubkey) -> Option<u64>`, `txid(&env, &raw_tx)`.
@@ -87,7 +87,7 @@ pub struct SpvVerificationResult {
 
 Rules: `block_hash` and every `merkle_proof` item in internal byte order (reverse of explorers); `raw_tx` without witness data, never exactly 64 bytes; `min_confirmations >= 1`. Inclusion only: to check amount and recipient, parse `raw_tx`. Store accepted txids yourself (replay protection).
 
-Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmations, 5 MerkleProofInvalid, 7 EmptyTransaction, 15 AmbiguousTransactionLength, 22 HeaderNotFound, 23 NotOnBestChain, 24 BlockNotAfterCheckpoint, 29 ReorgPending (a chain switch is in progress; retry shortly).
+Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmations, 5 MerkleProofInvalid, 7 EmptyTransaction, 15 AmbiguousTransactionLength, 22 HeaderNotFound, 23 NotOnBestChain, 24 BlockNotAfterCheckpoint, 29 ReorgPending (a chain switch is in progress; retry shortly), 31 MerkleProofTooLong (over 24 hashes), 32 TxIndexOutOfRange (`tx_index` not below `2^len(merkle_proof)`), 33 BlockDepthUnknown (the block's tree depth is not recorded; the relayer records it before serving a proof, otherwise call `register_block_depth(block_hash, coinbase_raw_tx, coinbase_merkle_proof)` first), 34 MerkleDepthMismatch (proof length differs from the block's tree depth), 36 CoinbaseImmature (`tx_index` 0 with fewer than 100 confirmations). `register_block_depth` can also return 35 CoinbaseMalformed (not the block's coinbase without witness data).
 
 ## `writz-lend` reads and the lender side
 
@@ -95,13 +95,13 @@ Errors (`Error(Contract, #N)`): 2 InsufficientConfirmations, 3 ZeroMinConfirmati
 fn get_protocol_state() -> ProtocolState;
     // { total_scaled_supply: i128, total_borrowed: i128, reserve_usdc: i128, supply_index: i128,
     //   borrow_index: i128, index_ledger: u32, unabsorbed_loss: i128, recovery_index: i128 }
-    // The last two: contracts built from this repo; deployed testnet instances predate them
-    // and return last_keeper_heartbeat: u64 instead
+    // Contracts built from this repo also return total_pending_liquidation: i128; the testnet
+    // instance deployed on 2026-12-30 predates it
 fn get_borrow_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_rate_bp() -> i128;                         // annual, basis points
 fn get_supply_balance(lender: Address) -> i128;          // USDC stroops (7 decimals)
 // Outpoint { txid: BytesN<32>, vout: u32 }: the BTC deposit txid in internal order and the index of
-// its collateral output. The deployed testnet instance predates it and takes the txid alone.
+// its collateral output.
 fn get_position(outpoint: Outpoint) -> Option<Position>;
 fn get_health_ratio_bp(outpoint: Outpoint) -> Result<i128, WritzLendError>; // 15000 = 150%, liquidation at 12000
 ```
@@ -152,9 +152,9 @@ The other routes the index lists (`/faucet/*`, `/metrics/onboarding`) serve the 
 **CLI** (simulation; the source account is any valid G address and is not charged):
 
 ```bash
-SPV=CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB
+SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX
 READER=GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT
-TXID=2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91
+TXID=3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28
 curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID" > proof.json
 stellar contract invoke --id $SPV --network testnet --source-account $READER --send=no -- \
   verify_transaction \
@@ -163,7 +163,7 @@ stellar contract invoke --id $SPV --network testnet --source-account $READER --s
   --tx_index "$(jq -r .sorobanArgs.tx_index proof.json)" \
   --raw_tx "$(jq -r .sorobanArgs.raw_tx proof.json)" \
   --min_confirmations 6
-# {"block_hash":"ae4c51dc...05000000","block_height":331477,"confirmations":6,"txid":"914b9159...58c03629"}
+# {"block_hash":"db011261...05000000","block_height":337360,"confirmations":99,"txid":"280fb2f6...fbfa6f3f"}
 ```
 
 **TypeScript** (`@stellar/stellar-sdk` 16.x, read-only):
@@ -172,10 +172,10 @@ stellar contract invoke --id $SPV --network testnet --source-account $READER --s
 import { Account, BASE_FEE, Contract, Keypair, TransactionBuilder, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 const server = new rpc.Server("https://soroban-testnet.stellar.org");
-const spv = new Contract("CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB");
+const spv = new Contract("CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX");
 const hex = (s: string) => Buffer.from(s, "hex");
 
-const txid = "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
+const txid = "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28";
 const a = (await (await fetch(`https://api.testnet.writz.xyz/spv-proof/${txid}`)).json()).sorobanArgs;
 
 const tx = new TransactionBuilder(new Account(Keypair.random().publicKey(), "0"), {
@@ -227,7 +227,7 @@ Complete contract with tests, deployed and run against testnet: [`examples/spv-p
 ## Checklist before you answer "it works"
 
 1. `get_best_tip` returns a height near the signet tip on mempool.space.
-2. The txid is a **signet** transaction with enough confirmations, in a block above 331,476.
+2. The txid is a **signet** transaction with enough confirmations, in a block above 337,352.
 3. You passed `sorobanArgs` through unchanged (no extra byte reversal).
 4. You simulated reads (`--send=no`, `simulateTransaction`) and only signed real writes.
 5. Your contract checks the output (amount and scriptPubKey) and stores the txid.

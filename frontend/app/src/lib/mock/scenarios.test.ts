@@ -37,6 +37,7 @@ const STATUS_ROWS = [
   "repaid_locked",
   "releasing",
   "released",
+  "liquidating",
   "liquidated",
   "defaulted",
   "reclaimable",

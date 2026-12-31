@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Bytes, BytesN};
+use soroban_sdk::{contracttype, Address, Bytes, BytesN, Vec};
 
 /// Position lifecycle states.
 #[contracttype]
@@ -8,7 +8,8 @@ pub enum PositionStatus {
     /// Loan fully repaid; protocol co-signature for BTC release has been emitted.
     Closed,
     /// Unpaid at its maturity, or undercollateralized before it, and
-    /// liquidated by the keeper.
+    /// liquidated: the selected rung was proven on Bitcoin and the escrow
+    /// settled.
     Liquidated,
     /// The loan was not repaid while it could still be liquidated: the
     /// Bitcoin tip reached 287 blocks before the timelock height with debt
@@ -17,6 +18,10 @@ pub enum PositionStatus {
     /// written-off amount is in the `written_off` event. Terminal: it is
     /// never repaid, liquidated or released by the protocol.
     Defaulted,
+    /// The keeper's USDC is in escrow until the selected rung is proven on
+    /// Bitcoin. `usdc_debt` stays at the debt the liquidation opened with and
+    /// earns no interest.
+    Liquidating,
 }
 
 /// A single BTC-collateralized lending position.
@@ -64,6 +69,38 @@ pub struct Position {
     pub maturity_height: u32,
 }
 
+/// The pre-signed liquidation transactions of a position, stored beside it
+/// for as long as it is.
+///
+/// With the position, enough to rebuild every rung (`spv_types::ladder`) and
+/// check its signature again.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// Bitcoin output script that receives the borrower's remainder.
+    pub payout_spk: Bytes,
+    /// `Config::keeper_script_pubkey`, which every rung pays the keeper to.
+    pub keeper_spk: Bytes,
+    /// The borrower's signature for each rung, `r || s || recovery_id`, in
+    /// rung order.
+    pub sigs: Vec<BytesN<65>>,
+}
+
+/// A stored ladder with what its rungs are built from (`get_ladder`).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LadderView {
+    /// Index of the output every rung spends.
+    pub collateral_vout: u32,
+    /// Value of that output.
+    pub collateral_sats: u64,
+    pub payout_spk: Bytes,
+    pub keeper_spk: Bytes,
+    pub sigs: Vec<BytesN<65>>,
+    /// Txid of each rung, internal byte order, in rung order.
+    pub rung_txids: Vec<BytesN<32>>,
+}
+
 /// Global protocol accounting.
 ///
 /// A single instance stored under `DataKey::Protocol`.
@@ -82,13 +119,12 @@ pub struct ProtocolState {
     /// counterpart of `borrow_index`.
     pub supply_index: i128,
     /// Total outstanding USDC debt across all active positions (in stroops).
-    /// Updated on every borrow, repay, accrual, and liquidation.
+    /// Updated on every borrow, repay, accrual, liquidation and write-off.
     pub total_borrowed: i128,
     /// Protocol reserve in USDC (stroops): the share of accrued interest kept
-    /// back from lenders (`PROTOCOL_FEE_BP`). Pays the keeper's liquidation
-    /// bonus, so the bonus never comes from BTC and never from lender principal
-    /// beyond this reserve (GHSA-5rxp-7f9g-r66x, #193).
-    /// It is also the first to absorb a written-off debt, before the lenders.
+    /// back from lenders (`PROTOCOL_FEE_BP`). The first to absorb a loss, before
+    /// the lenders: a written-off debt or a liquidation's shortfall. Nothing
+    /// else takes from it.
     pub reserve_usdc: i128,
     /// Cumulative borrow index, scaled by `rates::INDEX_ONE`. It grows at the
     /// borrow rate in force over each interval and is brought up to date
@@ -98,7 +134,7 @@ pub struct ProtocolState {
     pub borrow_index: i128,
     /// Ledger `borrow_index` was last brought up to date at.
     pub index_ledger: u32,
-    /// Written-off debt, in USDC stroops, that neither the reserve nor the
+    /// Uncollected debt, in USDC stroops, that neither the reserve nor the
     /// lenders' assets could absorb. While it is non-zero the pool refuses
     /// new supply and new borrows (`PoolImpaired`). There is no admin
     /// unfreeze: only `cover_loss`, which pays it first, lowers it.
@@ -112,6 +148,10 @@ pub struct ProtocolState {
     /// by the cover that repairs it, or by the first accrual after interest
     /// lifts the index back to one tenth, which ends the recovery.
     pub recovery_index: i128,
+    /// Sum of the debt of every open liquidation escrow (stroops). It left
+    /// `total_borrowed` and earns no interest, and until it settles or is
+    /// refunded it is neither liquidity nor room under `Config::max_total_borrowed`.
+    pub total_pending_liquidation: i128,
 }
 
 /// A lender's supply, projected to the current ledger (`get_supply_position`).
@@ -137,8 +177,11 @@ pub struct PoolTotals {
     /// The protocol's share of the interest.
     pub reserve_usdc: i128,
     /// Liquidity a lender could withdraw or a borrower draw now:
-    /// `total_supply_assets - total_borrowed`, never below zero.
+    /// `total_supply_assets - total_borrowed - pending_liquidation`, never
+    /// below zero.
     pub available: i128,
+    /// Debt of every open liquidation escrow.
+    pub pending_liquidation: i128,
 }
 
 /// Why a position can be liquidated.
@@ -151,6 +194,105 @@ pub enum LiquidationTrigger {
     /// The loan is not due yet, but its health ratio is below
     /// `Config::liquidation_threshold_bp`.
     Price,
+}
+
+/// The terms a liquidation was accepted on (`liquidate`). USDC amounts are in
+/// stroops.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationReceipt {
+    pub trigger: LiquidationTrigger,
+    /// Outstanding debt, interest included.
+    pub debt: i128,
+    /// The selected rung: the smallest whose keeper output covers the debt
+    /// plus the bonus at the oracle price, or the top one if none does.
+    pub rung: u32,
+    /// Satoshis that rung pays the keeper.
+    pub keeper_sats: u64,
+    /// What the keeper puts in escrow for that rung: its value less the bonus.
+    pub keeper_pays: i128,
+    /// The part of `keeper_pays` above the debt, owed to the borrower.
+    pub overshoot: i128,
+    /// Debt that `keeper_pays` leaves uncovered. Zero unless not even the top
+    /// rung covers.
+    pub shortfall: i128,
+    /// Txid of that rung, internal byte order.
+    pub rung_txid: BytesN<32>,
+    /// `Escrow::deadline_height`.
+    pub deadline_height: u32,
+}
+
+/// The terms `liquidate` would accept now (`quote_liquidation`), with the
+/// fields of [`LiquidationReceipt`].
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationQuote {
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    pub rung: u32,
+    pub keeper_sats: u64,
+    pub keeper_pays: i128,
+    pub overshoot: i128,
+    pub shortfall: i128,
+    pub rung_txid: BytesN<32>,
+    pub deadline_height: u32,
+}
+
+/// Where a liquidation escrow stands.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EscrowStatus {
+    /// The keeper's USDC is held until the selected rung is proven on Bitcoin.
+    Open,
+    /// The rung was proven and the USDC released to the lenders.
+    Settled,
+    /// The rung was not co-signed by the deadline: the position is `Active`
+    /// again and the USDC is the keeper's, paid or waiting for
+    /// `claim_keeper_refund`.
+    Refunded,
+}
+
+/// The liquidation of a position (`get_escrow`), on the terms it was opened
+/// with. Kept after it settles or is refunded, as the record, until another
+/// liquidation of the position replaces it. USDC amounts are in stroops.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Escrow {
+    pub keeper: Address,
+    pub trigger: LiquidationTrigger,
+    pub debt: i128,
+    /// USDC the keeper put in.
+    pub keeper_pays: i128,
+    /// The part of `keeper_pays` above the debt, paid to the depositor at
+    /// settlement.
+    pub overshoot: i128,
+    /// The part of the debt above `keeper_pays`, absorbed at settlement.
+    pub shortfall: i128,
+    /// Oracle price the rung was selected at, per BTC.
+    pub price: i128,
+    pub rung: u32,
+    /// Satoshis the rung pays the keeper.
+    pub keeper_sats: u64,
+    /// Txid of the rung, internal byte order: the transaction that settles it.
+    pub rung_txid: BytesN<32>,
+    /// `bitcoin-spv` tip height when it was opened.
+    pub opened_tip: u32,
+    /// What the depositor can still collect with `claim_overshoot`. Non-zero
+    /// only once settled, when the payment of `overshoot` failed.
+    pub overshoot_due: i128,
+    /// `bitcoin-spv` tip height from which `refund_liquidation` accepts it,
+    /// while its rung is not co-signed.
+    pub deadline_height: u32,
+    pub status: EscrowStatus,
+}
+
+/// The protocol's signature for the rung a liquidation selected.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RungCosignature {
+    pub rung: u32,
+    /// `r || s || recovery_id`, as the signatures of a [`Ladder`].
+    pub sig: BytesN<65>,
 }
 
 /// The registered keeper (`get_keeper`).
@@ -203,20 +345,22 @@ pub struct Config {
     /// Health ratio below which a position can be liquidated before its
     /// maturity (12_000 = 120%).
     pub liquidation_threshold_bp: u32,
-    /// Bonus the liquidator earns expressed as additional BTC % (1_000 = 10%).
+    /// Bonus the keeper earns in BTC, on what it pays (1_000 = 10%).
     pub liquidation_bonus_bp: u32,
     /// Minimum SPV confirmation depth before a deposit is accepted, set at deployment (6 on mainnet).
     pub min_confirmations: u32,
     /// When true, `deposit`/`borrow`/`supply_usdc` (new risk-taking actions)
-    /// are refused. `repay`/`withdraw_supply`/`liquidate`/`write_off`/
+    /// are refused. `repay`/`withdraw_supply`/`liquidate`/
+    /// `publish_rung_cosignature`/`settle_liquidation`/`refund_liquidation`/
+    /// `claim_overshoot`/`claim_keeper_refund`/`write_off`/
     /// `publish_release_psbt` stay open so users can still exit - a pause is an emergency brake on
     /// new exposure, not a freeze on existing positions. Admin-gated via
     /// `set_paused`. See `docs/architecture/contract-migration-runbook.md`,
     /// Track 2, for why this exists.
     pub paused: bool,
-    /// Ceiling on total USDC the pool may have borrowed out, in stroops. A
-    /// cap bounds how much bad debt a price crash can leave behind when
-    /// liquidation cannot release BTC (GHSA-5rxp-7f9g-r66x, #193).
+    /// Ceiling on total USDC the pool may have borrowed out, in stroops, debt
+    /// pending in a liquidation included. A cap bounds how much bad debt a
+    /// price crash can leave behind.
     pub max_total_borrowed: i128,
     /// How long each per-user entry (`Position`, supply balance, release
     /// PSBT) is kept live, in ledgers, from when it is written or last topped
@@ -229,8 +373,8 @@ pub struct Config {
     /// via `set_borrow_timelock_margin`.
     pub borrow_timelock_margin_blocks: u32,
     /// Oldest the `bitcoin-spv` tip may be, in seconds of ledger time, for
-    /// `borrow` and `liquidate` to measure a timelock against it (6 hours by
-    /// default): its header time for both, and for `borrow` also the ledger
+    /// `borrow`, `liquidate` and `refund_liquidation` to rely on it (6 hours
+    /// by default): its header time for all, and for `borrow` also the ledger
     /// time it last changed. Admin-mutable via `set_max_tip_age`.
     pub max_tip_age_secs: u64,
 }

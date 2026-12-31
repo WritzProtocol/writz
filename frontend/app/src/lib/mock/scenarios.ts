@@ -488,6 +488,7 @@ const STATUS: Scenario[] = [
   statusRow("repaid_locked", (now) => loans.repaidLocked(1, now)),
   statusRow("releasing", (now) => loans.releasing(1, now)),
   statusRow("released", (now) => loans.released(1, now)),
+  statusRow("liquidating", (now) => loans.liquidating(1, now)),
   statusRow("liquidated", (now) => loans.liquidated(1, now)),
   statusRow("defaulted", (now) => loans.defaulted(1, now)),
   statusRow("reclaimable", (now) => loans.reclaimable(1, now)),

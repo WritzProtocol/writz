@@ -66,6 +66,17 @@ export interface BestTip {
   chainwork: bigint;
 }
 
+/** Freshness of the best tip, from `bitcoin-spv` `get_tip_status`. */
+export interface TipStatus {
+  height: number;
+  /** Internal byte order. */
+  hash: string;
+  /** Unix seconds in the tip's Bitcoin header, set by its miner: up to two hours ahead of ledger time. */
+  headerTime: number;
+  /** Unix seconds of ledger time when the tip last changed. */
+  updatedAt: number;
+}
+
 export interface HeaderEntry {
   prev: string;
   merkleRoot: string;
@@ -107,10 +118,21 @@ export interface ProtocolState {
    * contracts deployed before `cover_loss` existed.
    */
   recoveryIndex: bigint;
+  /**
+   * Debt of every open liquidation escrow. It left `totalBorrowed`, earns no
+   * interest, and is not liquidity until its liquidation settles or is refunded. `0n` on
+   * contracts deployed before the escrow existed.
+   */
+  totalPendingLiquidation: bigint;
 }
 
-/** `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`). */
-export type PositionStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+/**
+ * `Liquidating`: the keeper's USDC is in escrow until its liquidation
+ * transaction is proven on Bitcoin; the debt no longer earns interest. A
+ * refunded liquidation makes the position `Active` again.
+ * `Defaulted`: unpaid past the liquidation cutoff and written off (`write_off`).
+ */
+export type PositionStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
 
 /** The Bitcoin output that identifies a `writz-lend` position. */
 export interface Outpoint {

@@ -14,7 +14,7 @@ Positions and balances live in `writz-lend`. Losing the relayer's data loses no 
 | Repay watcher cursor | `data/watcher.db` | Its place in the event stream |
 | Pending releases | `data/watcher.db` | Full repayments whose co-signed release is not on chain yet |
 
-Without a cursor, the repay watcher starts from `WRITZ_LEND_DEPLOY_LEDGER`, never from the chain tip. A lost database therefore delays a borrower's release. It does not drop it, as long as that ledger is inside RPC retention, or an exported archive covers what RPC no longer holds ([Past RPC retention](#past-rpc-retention)).
+The cursor belongs to one contract. Without one for `WRITZ_LEND_ID`, the repay watcher starts from `WRITZ_LEND_DEPLOY_LEDGER`, never from the chain tip. A lost database therefore delays a borrower's release. It does not drop it, as long as that ledger is inside RPC retention, or an exported archive covers what RPC no longer holds ([Past RPC retention](#past-rpc-retention)).
 
 ## Diagnose
 
@@ -94,7 +94,8 @@ Then configure the rest of the relayer as in [Deploy targets](/developers/deploy
 
 - **RPC retention.** Testnet RPC keeps 120,960 ledgers, 7 days. The rebuild reads from `WRITZ_LEND_DEPLOY_LEDGER`, so past that window it stops with `outside RPC retention`. Rebuild from an archive file instead.
 - **An archive file proves what it contains, not that nothing is missing.** The chain checks reject any event that disagrees with the contract, including a removed `supply`, `withdraw` or `repay_full` of a position the file still lists. The contract has no list of its positions, though, so a file that leaves out a position entirely, its `deposit` and everything after, passes. That position's release would not be queued. Use a file you exported yourself or one from a relayer you can name, and keep exporting on a schedule shorter than RPC retention. The borrower is never locked out: the timelock exit does not depend on the relayer.
-- **After each `writz-lend` redeploy,** update `WRITZ_LEND_ID` and `WRITZ_LEND_DEPLOY_LEDGER` together. Rows of the old contract stay in the tables, and the sweep ignores them.
+- **After each `writz-lend` redeploy,** update `WRITZ_LEND_ID` and `WRITZ_LEND_DEPLOY_LEDGER` together, within the RPC retention window. The watcher and the archive then read the new contract from its deployment ledger, so nothing that happened on it before the change is skipped. Check that `lendEvents.lastLedger` on `/health` reaches its first event. Rows of the old contract stay in the tables, and the sweep ignores them.
+- **A relayer updated from a version with a single cursor** (before 2026-12-31) reads its contract again from `WRITZ_LEND_DEPLOY_LEDGER`, because that cursor did not say which contract it followed. If that ledger is outside RPC retention, rebuild from an archive exported before the update.
 
 ### Past RPC retention
 

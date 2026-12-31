@@ -125,11 +125,14 @@ describe("W8 configuration events", () => {
     const store = await primed();
     const deposit = recorded(LEND_ID, "deposit", ADMIN, map({}));
     deposit.topics = ["deposit", new Uint8Array(32)];
+    const ladder = recorded(LEND_ID, "ladder_stored", ADMIN, map({}));
+    ladder.topics = ["ladder_stored", new Uint8Array(32)];
     const writtenOff = recorded(LEND_ID, "written_off", ADMIN, map({}));
     writtenOff.topics = ["written_off", new Uint8Array(32)];
     const covered = recorded(LEND_ID, "loss_covered", ADMIN, map({ used: nativeToScVal(953n, { type: "i128" }) }));
     const failed = { ...recorded(LEND_ID, "paused_set", ADMIN, map({ paused: xdr.ScVal.scvBool(true) })), inSuccessfulContractCall: false };
-    expect(await run(stellarWith(), store, { lend: [deposit, writtenOff, covered, failed] })).toEqual([]);
+    const liquidation = ["liquidation_opened", "rung_cosigned", "liquidation_settled", "liquidation_refunded", "overshoot_claimed", "keeper_refund_claimed", "liquidate"].map((name) => ({ ...recorded(LEND_ID, name, ADMIN, map({})), topics: [name, new Uint8Array(32)] }));
+    expect(await run(stellarWith(), store, { lend: [deposit, ladder, writtenOff, covered, ...liquidation, failed] })).toEqual([]);
   });
 
   test("an event this watchtower does not know pages, from either contract", async () => {

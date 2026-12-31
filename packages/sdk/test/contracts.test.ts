@@ -129,6 +129,25 @@ describe("BitcoinSpvClient", () => {
     expect(await new BitcoinSpvClient({ network: testnet, server: none }).getBestTip()).toBeNull();
   });
 
+  test("getTipStatus decodes both clocks, and returns null before the checkpoint", async () => {
+    const status = scStruct({
+      hash: scBytes(H("48")),
+      header_time: nativeToScVal(1_766_300_000, { type: "u32" }),
+      height: nativeToScVal(331_900, { type: "u32" }),
+      updated_at: nativeToScVal(1_766_300_420n, { type: "u64" }),
+    });
+    const { server, calls } = fakeServer({ retval: status });
+    expect(await new BitcoinSpvClient({ network: testnet, server }).getTipStatus()).toEqual({
+      height: 331_900,
+      hash: H("48"),
+      headerTime: 1_766_300_000,
+      updatedAt: 1_766_300_420,
+    });
+    expect(calls[0]!.fn).toBe("get_tip_status");
+    const none = fakeServer({ retval: xdr.ScVal.scvVoid() }).server;
+    expect(await new BitcoinSpvClient({ network: testnet, server: none }).getTipStatus()).toBeNull();
+  });
+
   test("contractId can be overridden", async () => {
     const other = "CAQBLCAPGXXCZTJDAJLY7E4PTJYGR6CY4YWH4JSJKFXYIHW3GANP6RFM";
     const { server, calls } = fakeServer({ retval: xdr.ScVal.scvVoid() });
@@ -158,9 +177,10 @@ describe("WritzLendClient", () => {
     expect(s.indexLedger).toBe(5352956);
     expect(s.unabsorbedLoss).toBe(0n);
     expect(s.recoveryIndex).toBe(0n);
+    expect(s.totalPendingLiquidation).toBe(0n);
   });
 
-  test("decodes the unabsorbed loss of a pool that has one", async () => {
+  test("decodes the unabsorbed loss and the pending liquidations of a pool that has them", async () => {
     const { server } = fakeServer({
       retval: scStruct({
         total_scaled_supply: nativeToScVal(10_000_000_000n, { type: "i128" }),
@@ -170,10 +190,12 @@ describe("WritzLendClient", () => {
         borrow_index: nativeToScVal(10n ** 18n, { type: "i128" }),
         index_ledger: nativeToScVal(5352956, { type: "u32" }),
         unabsorbed_loss: nativeToScVal(42n, { type: "i128" }),
+        total_pending_liquidation: nativeToScVal(7n, { type: "i128" }),
       }),
     });
     const s = await new WritzLendClient({ network: testnet, server }).getProtocolState();
     expect(s.unabsorbedLoss).toBe(42n);
+    expect(s.totalPendingLiquidation).toBe(7n);
     expect(s.supplyIndex).toBe(0n);
   });
 

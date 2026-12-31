@@ -50,7 +50,7 @@ cd contracts
 cargo test
 ```
 
-Expected output: 455 tests pass across `bitcoin-spv` (133), `writz-lend` (303), and `spv-types` (19).
+Expected output: 621 tests pass across `bitcoin-spv` (149), `writz-lend` (418), and `spv-types` (54).
 
 ### Bitcoin script toolkit (TypeScript, Bun)
 
@@ -60,7 +60,7 @@ bun install
 bun test
 ```
 
-Expected output: 85 tests pass.
+Expected output: 124 tests pass.
 
 ### Relayer service (TypeScript, Bun install + Jest)
 
@@ -75,9 +75,9 @@ cd ../packages/writz-lend && bun install
 cd ../../relayer && bun install && bun run test
 ```
 
-Expected output: 441 tests pass.
+Expected output: 458 tests pass.
 
-### All together: 981 tests, all passing.
+### All together: 1203 tests, all passing.
 
 ---
 
@@ -99,7 +99,7 @@ Both contracts are live on Stellar testnet. You can call them directly without d
 ```bash
 # Read the light client's Bitcoin tip
 stellar contract invoke \
-  --id CCCQXNWQGLAAVGOB7YCZNWNHIC456LZXML55Z65OOXRTAZ5BIPNIZ3HB \
+  --id CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX \
   --network testnet \
   --source-account GB2BSYQS3FRJ5LZSSIDF3ZCSG5MKWJT5SZ3OZO4QRCAMCR357YAVPTWT \
   --send=no \
@@ -167,9 +167,11 @@ contracts/
       merkle.rs     - Merkle proof verification
       crypto.rs     - SHA256d implementation in Soroban Wasm
       types.rs      - Config, Checkpoint, BestTip, HeaderEntry
-    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof
+    spv-types/src/  - shared types, the on-chain transaction parser, the deposit key proof, the liquidation ladder
     writz-lend/src/
       lib.rs        - lending contract
+      ladder.rs     - the pre-signed liquidation transactions a deposit carries
+      liquidation.rs - which of them a liquidation uses, and what the keeper owes for it
       oracle.rs     - Reflector BTC price read
       rates.rs      - kinked interest rate model
     writz-spv-client/src/ - the published Soroban client for bitcoin-spv
@@ -185,6 +187,7 @@ bitcoin-script/src/
   script.ts     - P2WSH redeem script builder
   address.ts    - Deposit address derivation
   spend.ts      - Path A/B PSBT signing
+  ladder.ts     - Pre-signed liquidation transactions (not used by the live contracts yet)
   keys.ts       - Key management utilities
 
 packages/sdk/   - @writz/sdk, the published TypeScript SDK

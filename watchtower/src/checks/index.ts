@@ -16,10 +16,11 @@ import { borrowAnomalyCheck } from "./w10-borrow-anomaly.ts";
 import { collateralCheck } from "./w11-collateral.ts";
 import { defaultCheck } from "./w12-defaults.ts";
 import { lightClientCheck } from "./w13-light-clients.ts";
+import { stuckLiquidationCheck } from "./w14-stuck-liquidations.ts";
 
 export interface CheckDeps {
   horizon: HorizonReader;
-  /** Durable state, for the checks that keep their own records (W5, W6, W8 to W12). */
+  /** Durable state, for the checks that keep their own records (W5, W6, W8 to W12, W14). */
   store: StateStore;
   /** The write-off job's sender, set only when its key is configured (W12). */
   writeOff?: WriteOffChain;
@@ -29,7 +30,7 @@ export interface CheckDeps {
 }
 
 /**
- * The checks the service runs, in order. Each check (W1 to W13) is its own
+ * The checks the service runs, in order. Each check (W1 to W14) is its own
  * module under `src/checks/` and is added here by its own change.
  */
 export function buildChecks(config: Config, deps: CheckDeps): Check[] {
@@ -58,5 +59,7 @@ export function buildChecks(config: Config, deps: CheckDeps): Check[] {
     collateralCheck(config.collateral, deps.store),
     defaultCheck(config.defaults, deps.store, { writeOff: deps.writeOff, txLink: deps.txLink ?? (() => null) }),
     lightClientCheck(config.lightClients),
+    // After W12, whose reads name the positions being liquidated.
+    stuckLiquidationCheck(config.liquidations, deps.store),
   ];
 }

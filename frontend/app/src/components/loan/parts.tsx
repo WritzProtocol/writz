@@ -81,6 +81,8 @@ export function badgeOf(status: PositionStatus): { label: string; tone: Tone } {
       return { label: "Releasing", tone: "info" };
     case "released":
       return { label: "BTC released", tone: "positive" };
+    case "liquidating":
+      return { label: "Being liquidated", tone: "danger" };
     case "liquidated":
       return { label: "Liquidated", tone: "danger" };
     case "defaulted":
@@ -1087,6 +1089,19 @@ export function ClosedNotice({ status, position }: { status: PositionStatus; pos
             {position.releaseAddress ? <> to <span className="wrap-anywhere mono">{position.releaseAddress}</span></> : null}. It arrives after 1
             Bitcoin confirmation. <ExternalLink className={ui.noteLink} href={btcTxUrl(status.btcTxid)}>View on mempool</ExternalLink>
           </p>
+        </Notice>
+      );
+    case "liquidating":
+      return (
+        <Notice tone="danger" label="Liquidation in progress">
+          <p>
+            <b>This loan is being liquidated.</b> It cannot be repaid or borrowed against meanwhile. The liquidation is not final yet.
+          </p>
+          <div className={ui.cx(ui.actions, "mt-1.5")}>
+            <ExternalLink href={LIQUIDATION_DOCS_URL} className={ui.cx(ui.btn("text"), ui.noteTextAlign)}>
+              Read how liquidation works
+            </ExternalLink>
+          </div>
         </Notice>
       );
     case "liquidated":

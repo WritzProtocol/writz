@@ -2,11 +2,14 @@ import { describe, expect, mock, test } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Client as WritzLendClient } from "writz-lend";
 import { assertDataDirFree, claimDataDir } from "../src/data-lock";
 import type { LendEventsCycleDeps } from "../src/lend-events/poller";
 import { openLendEventStore, type LendEventRow } from "../src/lend-events/store";
 import { RebuildMismatch, rebuildLendState, type RebuildServer } from "../src/lend-rebuild/rebuild";
 import { outpointKey, replay } from "../src/lend-rebuild/replay";
+import { totalScaledSupplyOf } from "../src/lend-rebuild/protocol-state";
 import type { LendChainReader } from "../src/lend-rebuild/verify";
 import { openReleaseStore } from "../src/repay-watcher/release-store";
 
@@ -115,7 +118,7 @@ describe("rebuildLendState", () => {
     const report = await run(serverWith(history()), honestChain(), s);
     expect(report).toMatchObject({ events: 9, positions: 3, suppliers: 1, totalScaled: 700n, repaidInFull: 1, swapped: true });
     expect(openLendEventStore(s.archivePath).list(CONTRACT)).toHaveLength(9);
-    expect(openReleaseStore(s.watcherPath).readCursor()).not.toBeNull();
+    expect(openReleaseStore(s.watcherPath).readCursor(CONTRACT)).not.toBeNull();
     noTemp(s.dir);
   });
 
@@ -174,7 +177,7 @@ describe("rebuildLendState", () => {
     test(`${name} fails and leaves the live data alone`, async () => {
       const s = setup();
       const live = openLendEventStore(s.archivePath);
-      live.commit([row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
+      live.commit(CONTRACT, [row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
       live.close();
       const liveBytes = fs.readFileSync(s.archivePath);
       const failure = await run(serverWith(events()), honestChain(chain), s).catch((e: unknown) => e);
@@ -234,7 +237,7 @@ describe("rebuildLendState", () => {
   test("a rebuild over an existing archive replaces it, with pending releases kept", async () => {
     const s = setup();
     const live = openLendEventStore(s.archivePath);
-    live.commit([row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
+    live.commit(CONTRACT, [row("supply", "GOLD", { scaled_amount: "5" })], cursorN(99));
     live.close();
     openReleaseStore(s.watcherPath).recordBatch(CONTRACT, [at(T1)], cursorN(99), 1);
     await run(serverWith(history()), honestChain({ hasRelease: async () => false }), s);
@@ -264,5 +267,30 @@ describe("data dir lock", () => {
 
   test("a directory with no marker is free", () => {
     expect(() => assertDataDirFree(fs.mkdtempSync(path.join(os.tmpdir(), "lock-")))).not.toThrow();
+  });
+});
+
+describe("total scaled supply", () => {
+  const retvalOf = (fields: Record<string, bigint>) => {
+    const type = Object.fromEntries(Object.keys(fields).map((k) => [k, ["symbol", "i128"]]));
+    return xdr.ScVal.fromXDR(nativeToScVal(fields, { type }).toXDR("base64"), "base64");
+  };
+  const older = { borrow_index: 1n, index_ledger: 2n, last_keeper_heartbeat: 3n, reserve_usdc: 4n, supply_index: 5n, total_borrowed: 6n, total_scaled_supply: 700n };
+  const newer = { borrow_index: 1n, index_ledger: 2n, recovery_index: 3n, reserve_usdc: 4n, supply_index: 5n, total_borrowed: 6n, total_pending_liquidation: 7n, total_scaled_supply: 700n, unabsorbed_loss: 8n };
+
+  test("is read by name from a contract with and without the newer fields", () => {
+    expect(totalScaledSupplyOf(retvalOf(older))).toBe(700n);
+    expect(totalScaledSupplyOf(retvalOf(newer))).toBe(700n);
+  });
+
+  test("the generated decoder misreads the older struct", () => {
+    const client = new WritzLendClient({ contractId: "CCMSOCBVX2S645MQFFXJRHVHRWH2NY62KLOJXNDYFOJRYHIC47EO6ZZK", networkPassphrase: "test", rpcUrl: "https://rpc.example" });
+    expect(client.spec.funcResToNative("get_protocol_state", retvalOf(older).toXDR("base64")).total_scaled_supply).not.toBe(700n);
+  });
+
+  test("is an error when the contract returns none", () => {
+    const { total_scaled_supply: _, ...rest } = newer;
+    expect(() => totalScaledSupplyOf(retvalOf(rest))).toThrow("no total_scaled_supply");
+    expect(() => totalScaledSupplyOf(xdr.ScVal.scvVoid())).toThrow("no total_scaled_supply");
   });
 });

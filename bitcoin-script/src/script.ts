@@ -25,6 +25,12 @@ import * as bitcoin from 'bitcoinjs-lib';
 export const MIN_TIMELOCK_HEIGHT = 100_000;
 
 /**
+ * From this value up, OP_CHECKLOCKTIMEVERIFY reads a timelock as a Unix time
+ * instead of a block height (`LOCKTIME_THRESHOLD` in Bitcoin Core).
+ */
+export const LOCKTIME_THRESHOLD = 500_000_000;
+
+/**
  * A deposit's timelock must be at least this many blocks (≈ 7 days) above the
  * block that confirms it (`MIN_TIMELOCK_MARGIN_BLOCKS` in the contract).
  */
@@ -60,6 +66,7 @@ function isCompressedPubkey(key: Buffer): boolean {
  * @param protocolPubkey - Writz co-signing public key (33 bytes, compressed).
  * @param userPubkey     - User's Bitcoin public key (33 bytes, compressed).
  * @param timelockHeight - Absolute block height for the emergency CLTV escape hatch.
+ * @throws if `timelockHeight` is not an integer from `MIN_TIMELOCK_HEIGHT` to `LOCKTIME_THRESHOLD - 1`.
  */
 export function buildRedeemScript(
   protocolPubkey: Buffer,
@@ -72,8 +79,10 @@ export function buildRedeemScript(
   if (!isCompressedPubkey(protocolPubkey)) throw new Error('protocolPubkey must start with 0x02 or 0x03');
   if (!isCompressedPubkey(userPubkey))     throw new Error('userPubkey must start with 0x02 or 0x03');
   if (userPubkey.equals(protocolPubkey))   throw new Error('userPubkey must differ from protocolPubkey');
-  if (timelockHeight < MIN_TIMELOCK_HEIGHT) {
-    throw new Error(`timelockHeight must be ≥ ${MIN_TIMELOCK_HEIGHT}`);
+  if (!Number.isInteger(timelockHeight) || timelockHeight < MIN_TIMELOCK_HEIGHT || timelockHeight >= LOCKTIME_THRESHOLD) {
+    throw new Error(
+      `timelockHeight must be a block height ≥ ${MIN_TIMELOCK_HEIGHT} and < ${LOCKTIME_THRESHOLD} (got ${timelockHeight})`,
+    );
   }
 
   return bitcoin.script.compile([
