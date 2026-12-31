@@ -69,7 +69,7 @@ The relayer has run on these contracts since 2026-12-30 17:47 UTC, with `WRITZ_L
 | Supply | 20 USDC from `writz-deployer` ([`f26316f699…`](https://stellar.expert/explorer/testnet/tx/f26316f69902783a41855703c541b3e7153a66ccb3516711be69fd63b9b8a95b)) |
 | `admin`, `keeper` | `writz-deployer` |
 | `keeper_script_pubkey` | `0014fb395a956bc7ab6496671a4c7ffe514389b3c872` (P2WPKH, `tb1qlvu449ttc74kf9n8rfx8llj3gwym8jrjfwu3jt`) |
-| `guardian` | not set |
+| `guardian` | `GBTJLQW4L3S537Z4BPEMKUZASE7QKNOM5DAOD7I3JMZGK422G63OOMFV`, set on 2026-12-31 ([`c86518fd71…`](https://stellar.expert/explorer/testnet/tx/c86518fd7122b542a4718ed62195ab3fd09493e2bc8fb42029cf2ffb7f8598d8)). A dedicated account for the watchtower's pause mode: it can only call `guardian_pause` |
 | `relayer` | `GAC5QKKJEG6UA2JSRUX62PSRWRYWRNLETS5UMXTWPTKELSIZJQVKWENZ` |
 | `spv_contract` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
 | `usdc_token` | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
