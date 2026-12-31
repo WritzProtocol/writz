@@ -12,7 +12,7 @@
 
 ## TTL of the live contracts
 
-The live `bitcoin-spv` `CCCQXNWQ…` and `writz-lend` `CBI4AGUL…`, deployed on 2026-11-19, carry #422 and #424: every call that reads their configuration extends the contract instance and its wasm code entry once less than 30 days remain, so activity keeps them live without a manual extension. Persistent data entries (positions, pool records, headers) keep their own windows from [Storage TTL parameters](#storage-ttl-parameters).
+The live `bitcoin-spv` `CABEI3A4…` and `writz-lend` `CCCWOS3D…`, deployed on 2026-12-30, and the pair they replaced (2026-11-19) carry #422 and #424: every call that reads their configuration extends the contract instance and its wasm code entry once less than 30 days remain, so activity keeps them live without a manual extension. Persistent data entries (positions, pool records, headers) keep their own windows from [Storage TTL parameters](#storage-ttl-parameters).
 
 The superseded `writz-lend` `CD3BRE32…` and `bitcoin-spv` `CBX23YKC…` predate that change. On 2026-11-09 their instance and wasm entries were extended to about 2027-01-31 (about ledger 7,066,000) with `scripts/deploy/extend_ttl.mjs`; on 2026-11-14 the RPC reported them live until ledgers 7,065,999 to 7,066,013. `CD3BRE32…` still holds open loans and supply, so it is kept live while those positions can be repaid or reclaimed.
 
@@ -29,6 +29,59 @@ No official USDT0 exists on any testnet. The app's swap to USDT0 uses the USDT0 
 | Peer on Arbitrum Sepolia (EID 40231) | `0x21a5553a83655d024361E510f32Da165bDd7758D` |
 | Soroswap pool | Circle USDC / USDT0 testnet token |
 
+## `bitcoin-spv` and `writz-lend` redeploy (2026-12-30)
+
+Both protocol contracts redeployed together, built at `e64a673` (#579) with `stellar contract build --locked` (stellar-cli 30.1.0) and deployed by `writz-deployer`, with the testnet storage windows from [Storage TTL parameters](#storage-ttl-parameters). The reason is the position key: since #567 the app and the relayer address a position by its Bitcoin outpoint, and the 2026-11-19 `writz-lend` addressed it by txid. `e64a673` is the last commit before a deposit has to carry the pre-signed liquidation transactions (#581), which the app does not sign yet (#512); another redeploy follows when it does (#522). They carry:
+
+- `writz-lend`: positions keyed by outpoint (#567), maturity fixed at deposit (#569) and liquidation from maturity (#571) by the registered keeper only (#572), the keeper's Bitcoin output script (#568), write-off of defaulted positions (#555, #562), the guardian role (#543) and an event from every admin setter (#548).
+- `bitcoin-spv`: the replay registry keyed by outpoint (#553), proofs bound to the block's tree depth (#539), immature coinbases refused (#540), and the ledger time of the last tip change (#542). There is no consumer allowlist any more, so no consumer is registered.
+
+The protocol key and the relayer account are new. The checkpoint is the first block above the tip the previous `bitcoin-spv` had when the older pools were paused, so no block proven there can be proven here.
+
+The six earlier `writz-lend` pools were paused before the deployment and stay paused: repayment and withdrawal still work on them, deposits and borrowing do not. The relayer no longer co-signs releases for their positions, and each depositor keeps the timelock exit. Pause transactions: `CBI4AGUL…` [`c1f945526b…`](https://stellar.expert/explorer/testnet/tx/c1f945526bf3a9660ca8d93ba0793783b14105b7da35103b0fa1f6a781a36c29), `CD3BRE32…` [`ec773efa97…`](https://stellar.expert/explorer/testnet/tx/ec773efa97bbd2224b064c696ec4910fbd5b8c5e42e0c13ccee247f9207fa972), `CC7XGEWA…` [`029b5a9dcd…`](https://stellar.expert/explorer/testnet/tx/029b5a9dcd42866efeb9dc378960cc43ebc2db96312ef661e8a6af80899b6957), `CDKXFBHU…` [`4a59825e84…`](https://stellar.expert/explorer/testnet/tx/4a59825e8463d6788000b42b0e3ad543a6f3ea7a5e889aed5534b07089e5bbda), `CABF7VK7…` [`13f22492f9…`](https://stellar.expert/explorer/testnet/tx/13f22492f9bc326d478455ae1852ff17e6a033a5334c40af6737ee2e85893c4e), `CCMSOCBV…` [`6ea43ca175…`](https://stellar.expert/explorer/testnet/tx/6ea43ca1758d879c16297ed8e289c0cbe97de9872470de58060d47e131d5f287).
+
+The relayer has run on these contracts since 2026-12-30 17:47 UTC, with `WRITZ_LEND_DEPLOY_LEDGER=6515262` and `SPV_SYNC_FROM_HEIGHT=337352`. It brought `bitcoin-spv` from the checkpoint to the signet tip, block 337,455, in 8 transactions by 17:49 UTC. The testnet app takes the new contract IDs and protocol key with its first build after this record.
+
+### bitcoin-spv
+
+| Field | Value |
+|---|---|
+| **Contract ID** | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| wasm sha256 | `4f02273c43476917c49199e67f6b4f56a651fecafe4a37e872dcd4bbec5c7b06` (38,956 bytes) |
+| Upload tx | [`92d1269cbd…`](https://stellar.expert/explorer/testnet/tx/92d1269cbd6274a91bfec80410f335b6fe450ba97a5953df91994eaa116f57b5) |
+| Deploy tx | [`209fb4c320…`](https://stellar.expert/explorer/testnet/tx/209fb4c3200f4dec05a5ab2603cbd8f3a4c95bb877a7b38496d26e0affc13e9b) |
+| `admin` | `writz-deployer` |
+| `pow_limit_bits` | `0x1e0377ae` (signet) |
+| `header_ttl_ledgers` | `120960` (7 days, the network minimum; 90 days on mainnet) |
+| `consumed_ttl_ledgers` | `120960` (7 days; 90 days on mainnet) |
+| Checkpoint | signet block 337,352, `0000000befc84432c2a4d93ffb804ae34d677c3ddd1cac278cf24cc36aff7b76`, bits `0x1d1518e7`, time `1798599222`, period start time `1798186256` (height 336,672) - [`8df5a26925…`](https://stellar.expert/explorer/testnet/tx/8df5a26925246474d01f1a6b054cdf14ff1470670bb58f53fe7ae1fd77409ecb) |
+| Submitter | `GAC5QKKJEG6UA2JSRUX62PSRWRYWRNLETS5UMXTWPTKELSIZJQVKWENZ` (the relayer account; signet blocks are signature-authenticated, which this contract does not check) - [`7cdf655fd0…`](https://stellar.expert/explorer/testnet/tx/7cdf655fd091ef7460c50bfabd3492a64574423e6e5147f5b497061c2e8cd357) |
+
+### writz-lend
+
+| Field | Value |
+|---|---|
+| **Contract ID** | `CCCWOS3DI6JBDAOSPAUWHNMFO5D73FCEWEH2A4JRSET3XXYQTKTUANBO` |
+| wasm sha256 | `01f7827a905b24bd60b31468e729b6f7c379b12259a9684fdfc0754e3018b361` (76,443 bytes) |
+| Deployment ledger | 6515262 |
+| Upload tx | [`3924de9b96…`](https://stellar.expert/explorer/testnet/tx/3924de9b96510a856af0995a8d2b67a4cb78659d3e87803280a39b33ae84fadd) |
+| Deploy tx | [`6728f25f55…`](https://stellar.expert/explorer/testnet/tx/6728f25f554f4ac5a2e4e76925dec71a76181926201509e1e1063b4fb05152ba) |
+| Supply | 20 USDC from `writz-deployer` ([`f26316f699…`](https://stellar.expert/explorer/testnet/tx/f26316f69902783a41855703c541b3e7153a66ccb3516711be69fd63b9b8a95b)) |
+| `admin`, `keeper` | `writz-deployer` |
+| `keeper_script_pubkey` | `0014fb395a956bc7ab6496671a4c7ffe514389b3c872` (P2WPKH, `tb1qlvu449ttc74kf9n8rfx8llj3gwym8jrjfwu3jt`) |
+| `guardian` | `GBTJLQW4L3S537Z4BPEMKUZASE7QKNOM5DAOD7I3JMZGK422G63OOMFV`, set on 2026-12-31 ([`c86518fd71…`](https://stellar.expert/explorer/testnet/tx/c86518fd7122b542a4718ed62195ab3fd09493e2bc8fb42029cf2ffb7f8598d8)). A dedicated account for the watchtower's pause mode: it can only call `guardian_pause` |
+| `relayer` | `GAC5QKKJEG6UA2JSRUX62PSRWRYWRNLETS5UMXTWPTKELSIZJQVKWENZ` |
+| `spv_contract` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` |
+| `usdc_token` | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| `oracle` | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` (Reflector, external CEXs & DEXs) |
+| `protocol_pubkey` | `02777fb8830a878523411bdd43b4fe0ce42b6fc943822b38bad3b739db1181c0b4` |
+| `min_confirmations` | `1` (testnet) |
+| `min_deposit_satoshis` | `5,000` (testnet; 100,000 on mainnet) |
+| `entry_ttl_ledgers` | `691200` (40 days; 180 days on mainnet) |
+| `borrow_timelock_margin_blocks` | `4320` (default and minimum) |
+| `max_tip_age_secs` | `21600` (6 hours, default) |
+| `max_total_borrowed` | 50,000 USDC (default) |
+
 ## `bitcoin-spv` and `writz-lend` redeploy (2026-11-19)
 
 Both protocol contracts redeployed together, built at `ec46267` with `cargo build --release --target wasm32v1-none --locked -p bitcoin-spv -p writz-lend` and deployed by `writz-deployer` with `stellar contract deploy` and `stellar contract invoke`, the same steps as `scripts/deploy/deploy_stack.mjs`, with the testnet storage windows from [Storage TTL parameters](#storage-ttl-parameters). They carry:
@@ -37,9 +90,9 @@ Both protocol contracts redeployed together, built at `ec46267` with `cargo buil
 - `bitcoin-spv`: chain switches of any depth, rewritten across calls (16 slots per `submit_headers`, 28 per `continue_reorg`) with proofs refused with `ReorgPending` (29) until the switch completes, and the median-time-past check from the 11th block after the checkpoint (#462).
 - Both: the contract instance and code TTL extended on every call (#422, #424), see [TTL of the live contracts](#ttl-of-the-live-contracts).
 
-The relayer runs on these contracts from 2026-11-19 (`BITCOIN_SPV_ID`, `WRITZ_LEND_ID`, `WRITZ_LEND_DEPLOY_LEDGER` 5805054, `SPV_SYNC_FROM_HEIGHT` 331476); the app follows when its environment is updated. The superseded `writz-lend` `CD3BRE32…` keeps its open loans (about 2 USDC borrowed) and its supply: borrowers can still repay or reclaim against it directly, and the app and the relayer no longer show it. `bitcoin-spv` `CBX23YKC…` keeps serving `CD3BRE32…` as its consumer.
+The relayer ran on these contracts from 2026-11-19 until the 2026-12-30 redeploy. The superseded `writz-lend` `CD3BRE32…` keeps its open loans (about 2 USDC borrowed) and its supply: borrowers can still repay or reclaim against it directly, and the app and the relayer no longer show it. `bitcoin-spv` `CBX23YKC…` keeps serving `CD3BRE32…` as its consumer.
 
-### bitcoin-spv
+### bitcoin-spv (superseded 2026-12-30)
 
 | Field | Value |
 |---|---|
@@ -55,7 +108,7 @@ The relayer runs on these contracts from 2026-11-19 (`BITCOIN_SPV_ID`, `WRITZ_LE
 | Submitter | `GCNBKRZO5T24SF7EPLVUABSFO76TFWXJBIHKL4TH6ZAX7IJOFRQ5GWN4` (the relayer account; signet blocks are signature-authenticated, which this contract does not check) - [`a37babf21f…`](https://stellar.expert/explorer/testnet/tx/a37babf21f9b635040aa03aa413e4304efde6e11c76c16ef2e4221b63508aafd) |
 | Consumers | `writz-lend` `CBI4AGUL…` [`37df6189f7…`](https://stellar.expert/explorer/testnet/tx/37df6189f72e7cff67d155db677f17bf26a5a24aa73520a991ff02ce100b5669) |
 
-### writz-lend
+### writz-lend (superseded 2026-12-30)
 
 | Field | Value |
 |---|---|

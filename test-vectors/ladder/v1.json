@@ -1,0 +1,2416 @@
+{
+  "schema": "writz-ladder-vectors/1",
+  "generator": {
+    "package": "@writz/bitcoin-script",
+    "script": "bitcoin-script/scripts/ladder_vectors.ts"
+  },
+  "params": {
+    "rungs_bp": [
+      2000,
+      3000,
+      4000,
+      5000,
+      6000,
+      7000,
+      8000,
+      8750,
+      9500,
+      10000
+    ],
+    "ladder_base_fee_sats": "250",
+    "anchor_sats": "240",
+    "anchor_spk": "51024e73",
+    "version": 3,
+    "sequence": "4294967293",
+    "locktime": 0,
+    "dust": {
+      "p2wpkh": "294",
+      "p2wsh": "330",
+      "p2tr": "330"
+    }
+  },
+  "vectors": [
+    {
+      "id": "amounts-6581-p2wsh-to-p2tr",
+      "description": "Smallest collateral with a P2WSH or P2TR payout.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "6581",
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc"
+      },
+      "expected": {
+        "rungs": [
+          {
+            "gross": "1316",
+            "keeper": "826",
+            "remainder": "5265"
+          },
+          {
+            "gross": "1974",
+            "keeper": "1484",
+            "remainder": "4607"
+          },
+          {
+            "gross": "2632",
+            "keeper": "2142",
+            "remainder": "3949"
+          },
+          {
+            "gross": "3290",
+            "keeper": "2800",
+            "remainder": "3291"
+          },
+          {
+            "gross": "3948",
+            "keeper": "3458",
+            "remainder": "2633"
+          },
+          {
+            "gross": "4606",
+            "keeper": "4116",
+            "remainder": "1975"
+          },
+          {
+            "gross": "5264",
+            "keeper": "4774",
+            "remainder": "1317"
+          },
+          {
+            "gross": "5758",
+            "keeper": "5268",
+            "remainder": "823"
+          },
+          {
+            "gross": "6251",
+            "keeper": "5761",
+            "remainder": "330"
+          },
+          {
+            "gross": "6581",
+            "keeper": "6091",
+            "remainder": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "amounts-100000-p2wsh-to-p2wpkh",
+      "description": "Every division is exact.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "100000",
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "rungs": [
+          {
+            "gross": "20000",
+            "keeper": "19510",
+            "remainder": "80000"
+          },
+          {
+            "gross": "30000",
+            "keeper": "29510",
+            "remainder": "70000"
+          },
+          {
+            "gross": "40000",
+            "keeper": "39510",
+            "remainder": "60000"
+          },
+          {
+            "gross": "50000",
+            "keeper": "49510",
+            "remainder": "50000"
+          },
+          {
+            "gross": "60000",
+            "keeper": "59510",
+            "remainder": "40000"
+          },
+          {
+            "gross": "70000",
+            "keeper": "69510",
+            "remainder": "30000"
+          },
+          {
+            "gross": "80000",
+            "keeper": "79510",
+            "remainder": "20000"
+          },
+          {
+            "gross": "87500",
+            "keeper": "87010",
+            "remainder": "12500"
+          },
+          {
+            "gross": "95000",
+            "keeper": "94510",
+            "remainder": "5000"
+          },
+          {
+            "gross": "100000",
+            "keeper": "99510",
+            "remainder": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "amounts-2000000-p2tr-to-p2wsh",
+      "description": "Large collateral.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "2000000",
+        "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5",
+        "payout_spk": "0020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559"
+      },
+      "expected": {
+        "rungs": [
+          {
+            "gross": "400000",
+            "keeper": "399510",
+            "remainder": "1600000"
+          },
+          {
+            "gross": "600000",
+            "keeper": "599510",
+            "remainder": "1400000"
+          },
+          {
+            "gross": "800000",
+            "keeper": "799510",
+            "remainder": "1200000"
+          },
+          {
+            "gross": "1000000",
+            "keeper": "999510",
+            "remainder": "1000000"
+          },
+          {
+            "gross": "1200000",
+            "keeper": "1199510",
+            "remainder": "800000"
+          },
+          {
+            "gross": "1400000",
+            "keeper": "1399510",
+            "remainder": "600000"
+          },
+          {
+            "gross": "1600000",
+            "keeper": "1599510",
+            "remainder": "400000"
+          },
+          {
+            "gross": "1750000",
+            "keeper": "1749510",
+            "remainder": "250000"
+          },
+          {
+            "gross": "1900000",
+            "keeper": "1899510",
+            "remainder": "100000"
+          },
+          {
+            "gross": "2000000",
+            "keeper": "1999510",
+            "remainder": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "amounts-4500000000-p2wsh-to-p2wpkh",
+      "description": "Collateral above 2^32 sats.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "4500000000",
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "rungs": [
+          {
+            "gross": "900000000",
+            "keeper": "899999510",
+            "remainder": "3600000000"
+          },
+          {
+            "gross": "1350000000",
+            "keeper": "1349999510",
+            "remainder": "3150000000"
+          },
+          {
+            "gross": "1800000000",
+            "keeper": "1799999510",
+            "remainder": "2700000000"
+          },
+          {
+            "gross": "2250000000",
+            "keeper": "2249999510",
+            "remainder": "2250000000"
+          },
+          {
+            "gross": "2700000000",
+            "keeper": "2699999510",
+            "remainder": "1800000000"
+          },
+          {
+            "gross": "3150000000",
+            "keeper": "3149999510",
+            "remainder": "1350000000"
+          },
+          {
+            "gross": "3600000000",
+            "keeper": "3599999510",
+            "remainder": "900000000"
+          },
+          {
+            "gross": "3937500000",
+            "keeper": "3937499510",
+            "remainder": "562500000"
+          },
+          {
+            "gross": "4275000000",
+            "keeper": "4274999510",
+            "remainder": "225000000"
+          },
+          {
+            "gross": "4500000000",
+            "keeper": "4499999510",
+            "remainder": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "amounts-5861-p2wpkh-to-p2wpkh",
+      "description": "Smallest collateral with a P2WPKH payout.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "5861",
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "rungs": [
+          {
+            "gross": "1172",
+            "keeper": "682",
+            "remainder": "4689"
+          },
+          {
+            "gross": "1758",
+            "keeper": "1268",
+            "remainder": "4103"
+          },
+          {
+            "gross": "2344",
+            "keeper": "1854",
+            "remainder": "3517"
+          },
+          {
+            "gross": "2930",
+            "keeper": "2440",
+            "remainder": "2931"
+          },
+          {
+            "gross": "3516",
+            "keeper": "3026",
+            "remainder": "2345"
+          },
+          {
+            "gross": "4102",
+            "keeper": "3612",
+            "remainder": "1759"
+          },
+          {
+            "gross": "4688",
+            "keeper": "4198",
+            "remainder": "1173"
+          },
+          {
+            "gross": "5128",
+            "keeper": "4638",
+            "remainder": "733"
+          },
+          {
+            "gross": "5567",
+            "keeper": "5077",
+            "remainder": "294"
+          },
+          {
+            "gross": "5861",
+            "keeper": "5371",
+            "remainder": "0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "amounts-5860-p2wpkh-to-p2wpkh",
+      "description": "One sat short: the 9,500 bp remainder is 293 sats, under 294.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "5860",
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "error": {
+          "rust_error": "LadderAmountTooSmall",
+          "ts_error": "LadderAmountTooSmallError"
+        }
+      }
+    },
+    {
+      "id": "amounts-6580-p2tr-to-p2wsh",
+      "description": "One sat short: the 9,500 bp remainder is 329 sats, under 330.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "6580",
+        "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5",
+        "payout_spk": "0020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559"
+      },
+      "expected": {
+        "error": {
+          "rust_error": "LadderAmountTooSmall",
+          "ts_error": "LadderAmountTooSmallError"
+        }
+      }
+    },
+    {
+      "id": "amounts-5000-p2wpkh-to-p2wpkh",
+      "description": "The 9,500 bp remainder is 250 sats, under 294.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "5000",
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "error": {
+          "rust_error": "LadderAmountTooSmall",
+          "ts_error": "LadderAmountTooSmallError"
+        }
+      }
+    },
+    {
+      "id": "amounts-1000-p2wpkh-to-p2wpkh",
+      "description": "The 2,000 bp share does not cover the fee and the anchor, so the keeper amount is negative.",
+      "kind": "ladder_amounts",
+      "input": {
+        "collateral_sats": "1000",
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d"
+      },
+      "expected": {
+        "error": {
+          "rust_error": "LadderAmountTooSmall",
+          "ts_error": "LadderAmountTooSmallError"
+        }
+      }
+    },
+    {
+      "id": "tx-main-rung-0",
+      "description": "The 2000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 0
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8038010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "38cb63c43d56002f517b30608f8b0e7c2118cc6a4ef8b55a7b97834b3dfecb9c",
+        "txid_internal": "9ccbfe3d4b83977b5ab5f84e6acc18217c0e8b8f60307b512f00563dc463cb38",
+        "sighash": "490026e21615917c4388654be3c540ef54fb84ecb439751b4142258ebf5b1525",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8038010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-0",
+      "description": "tx-main-rung-0 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-0",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "30450221009ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb230220273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b1301",
+          "304402200d4c1e76063a7172a106e435681a87bfd1528accefea0d653b68bd2082ce5f5002200b0e5c84b1e56cf2b89d00c0955e0ba175aa5504ae1ef0ec691ac48857b1aee501",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8038010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73044830450221009ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb230220273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b130147304402200d4c1e76063a7172a106e435681a87bfd1528accefea0d653b68bd2082ce5f5002200b0e5c84b1e56cf2b89d00c0955e0ba175aa5504ae1ef0ec691ac48857b1aee50101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-1",
+      "description": "The 3000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 1
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0346730000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df7011010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "40c76d05a0420102900a8e273d10cfe618b5a0b854144fc4d41ea5624564844c",
+        "txid_internal": "4c84644562a51ed4c44f1454b8a0b518e6cf103d278e0a90020142a0056dc740",
+        "sighash": "5ec709ccf9afb7e552447b2c98f90ea2ea4d5641902befc240d02d921ce129d6",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0346730000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df7011010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-1",
+      "description": "tx-main-rung-1 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-1",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e070220060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda90601",
+          "30440220163b4567e68fdf5e866f2d119699ee1f5749f9567b1974d85b23a2f53bbcc2f002202b0f9defb281d9429e1f7c724f03d305dc79dccdb7e4b3f615304a4c5cdb1a7601",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0346730000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df7011010000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e070220060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda906014730440220163b4567e68fdf5e866f2d119699ee1f5749f9567b1974d85b23a2f53bbcc2f002202b0f9defb281d9429e1f7c724f03d305dc79dccdb7e4b3f615304a4c5cdb1a760101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-2",
+      "description": "The 4000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 2
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03569a0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df60ea000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "acdac1e7f4b45bce1ccf35673b71eacf90ab65ebe515add93ce6c763c2172b3c",
+        "txid_internal": "3c2b17c263c7e63cd9ad15e5eb65ab90cfea713b6735cf1cce5bb4f4e7c1daac",
+        "sighash": "6b3e9dca765a6ee9ee48786fa7394d93525c8aa627c019778a6370fbea662def",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03569a0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df60ea000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-2",
+      "description": "tx-main-rung-2 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-2",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3044022071db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f02203fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d0301",
+          "3044022068316d3e91e85d9de4a07928995044514812f92b0e84d1234504ac0a7f88eb2c02207ad6df8dd3501a30b0e3121a386df82f21715ccc965724a262ffc7c7325d685e01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03569a0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df60ea000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304473044022071db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f02203fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d0301473044022068316d3e91e85d9de4a07928995044514812f92b0e84d1234504ac0a7f88eb2c02207ad6df8dd3501a30b0e3121a386df82f21715ccc965724a262ffc7c7325d685e0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 204
+      }
+    },
+    {
+      "id": "tx-main-rung-3",
+      "description": "The 5000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0366c10000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df50c3000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "c61f8b06b7ba6db1404c3417344620ab6b5691d4ec4abb6b015673b552d520c9",
+        "txid_internal": "c920d552b57356016bbb4aecd491566bab20463417344c40b16dbab7068b1fc6",
+        "sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0366c10000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df50c3000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-3",
+      "description": "tx-main-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c602206a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc01",
+          "3045022100eeca5790c2cb57de3bfee6d722167894ce01b0fe6f3e4dd843ab2a301d91d8b4022059f21cf42900d8738930a435c6a94b495bedeadf21a9cbf4001a5f465337e6d501",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0366c10000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df50c3000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c602206a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc01483045022100eeca5790c2cb57de3bfee6d722167894ce01b0fe6f3e4dd843ab2a301d91d8b4022059f21cf42900d8738930a435c6a94b495bedeadf21a9cbf4001a5f465337e6d50101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-4",
+      "description": "The 6000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 4
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0376e80000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df409c000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "ef56db7480e396da602294bda87ecc7952eaa81ab21e2248419c4f3ed4de05bc",
+        "txid_internal": "bc05ded43e4f9c4148221eb21aa8ea5279cc7ea8bd942260da96e38074db56ef",
+        "sighash": "75b165fd921ca39ad78114f878c1a25559803a2352b5bace0bf4bd8e081fe195",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0376e80000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df409c000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-4",
+      "description": "tx-main-rung-4 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-4",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f360220061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e601",
+          "3045022100e40696844f352124021ac8342b5e0edb30bffc7dc0eda400c20b7d4f3b1630cd02201ec183fab807b645fda06d87a33264afdd7380d8393791a54c988d15f6c33cb001",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0376e80000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df409c000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f360220061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e601483045022100e40696844f352124021ac8342b5e0edb30bffc7dc0eda400c20b7d4f3b1630cd02201ec183fab807b645fda06d87a33264afdd7380d8393791a54c988d15f6c33cb00101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-5",
+      "description": "The 7000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 5
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03860f0100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df3075000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "f63b8706107c8a302426327a206b07b6bf55163a256a3e1e54c141cebe78b1a7",
+        "txid_internal": "a7b178bece41c1541e3e6a253a1655bfb6076b207a322624308a7c1006873bf6",
+        "sighash": "779af56c34ef9d39e24aec64efd91731762aaea0addfe95e3bd4c87db20e664f",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03860f0100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df3075000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-5",
+      "description": "tx-main-rung-5 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-5",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3044022011eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b02206f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f0701",
+          "30450221009c3a407d8ceff41a7cd7f5a7f3d7527472091f4880942f219b09e3635ebb24470220744cbb4e0121c206ebcbeb95b3a21852896550b89bc8edec845d066d965715b701",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03860f0100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df3075000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304473044022011eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b02206f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f07014830450221009c3a407d8ceff41a7cd7f5a7f3d7527472091f4880942f219b09e3635ebb24470220744cbb4e0121c206ebcbeb95b3a21852896550b89bc8edec845d066d965715b70101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-6",
+      "description": "The 8000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 6
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0396360100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df204e000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "51da7fb5a174abcd3201659d214e4eacee7a63aa0c8d2040d931c1fa329e30e0",
+        "txid_internal": "e0309e32fac131d940208d0caa637aeeac4e4e219d650132cdab74a1b57fda51",
+        "sighash": "de9c41d48d263197afc9df437a699afa30f488b1d7468e6f6ac27aa6c76102fb",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0396360100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df204e000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-6",
+      "description": "tx-main-rung-6 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-6",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304402205b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f0220127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e01",
+          "3045022100ca93b11bf332b2e28301f262055bb614aa1d1ff90e8386d2a8e8f7523e7d5202022050f644ad77f2c785f14c9c6bcd815ae4926c5deaff2bb9004a5db17fc47dbc6101",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff0396360100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df204e000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e730447304402205b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f0220127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e01483045022100ca93b11bf332b2e28301f262055bb614aa1d1ff90e8386d2a8e8f7523e7d5202022050f644ad77f2c785f14c9c6bcd815ae4926c5deaff2bb9004a5db17fc47dbc610101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-7",
+      "description": "The 8750 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 7
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03e2530100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dfd430000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "52de63a48e0f002d42fff472b16b4627a9046105fc710f0d4d53869954299b0a",
+        "txid_internal": "0a9b29549986534d0d0f71fc056104a927466bb172f4ff422d000f8ea463de52",
+        "sighash": "863d45532509f3ac946631c703ee6cd540745bac59aca946d5730191486f589f",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03e2530100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dfd430000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-7",
+      "description": "tx-main-rung-7 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-7",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac3322022048d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc601",
+          "3045022100c09dc168e3dcaef4e027cc9dbb29d8cf72fbea9c188ed46d6759c1f4eb522caf0220599ddb649e5b23956211e0aa2cd346a78cb99bf2a04065a1c54fe23fce67dae901",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff03e2530100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dfd430000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac3322022048d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc601483045022100c09dc168e3dcaef4e027cc9dbb29d8cf72fbea9c188ed46d6759c1f4eb522caf0220599ddb649e5b23956211e0aa2cd346a78cb99bf2a04065a1c54fe23fce67dae90101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-main-rung-8",
+      "description": "The 9500 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 8
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff032e710100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8813000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "c4e98b18a7c34df19efa38c9d72ee7c0456497b761d8cd66c40615dc80bc0627",
+        "txid_internal": "2706bc80dc1506c466cdd861b7976445c0e72ed7c938fa9ef14dc3a7188be9c4",
+        "sighash": "3084a723f49f7498c888fa302c69d89e40703a3bfdb5c88ffee766999766ff96",
+        "psbt": "70736274ff01008a0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff032e710100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8813000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-8",
+      "description": "tx-main-rung-8 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-8",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304402206b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c02207d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff2001",
+          "304402200195d53b8b8797bf6c55d1c31b96b8741d28d2b1c42581b1e0cb29beb455fda502200728ba72e46228f467a9f0d66c19d36a2690d5321a685c8611c12155acd4744b01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff032e710100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df8813000000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e730447304402206b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c02207d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff200147304402200195d53b8b8797bf6c55d1c31b96b8741d28d2b1c42581b1e0cb29beb455fda502200728ba72e46228f467a9f0d66c19d36a2690d5321a685c8611c12155acd4744b0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 204
+      }
+    },
+    {
+      "id": "tx-main-rung-9",
+      "description": "The 10000 bp rung of one position.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "a5912586ce1a992254ef97672e3cf92236209bad28d7f53f4026a700985c0ec0",
+          "txid_internal": "c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a5",
+          "vout": 1
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 9
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff02b6840100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e7300000000",
+        "txid_display": "6ea3a6e96815395ecbc5a7524e91c849202fc090c824be4234f8a079f8a38ef0",
+        "txid_internal": "f08ea3f879a0f83442be24c890c02f2049c8914e52a7c5cb5e391568e9a6a36e",
+        "sighash": "52dd311db003f907e3cebaae7a92e918b7e7ea96ecfb0ec5fe7ba560ecb85427",
+        "psbt": "70736274ff01006b0300000001c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff02b6840100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e73000000000001012ba0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68000000"
+      }
+    },
+    {
+      "id": "witness-main-rung-9",
+      "description": "tx-main-rung-9 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-main-rung-9",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304402206d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef65471091022076f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df1101",
+          "304502210099ce7969be060d4d07fcca69d632e3a8efe9772c12cc14de54ab94d241ef37ff022068fbf76f3677da187c7d6e5388a3ef9415b234b8840243bb3add0ec309d7e28101",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c00e5c9800a726403ff5d728ad9b203622f93c2e6797ef5422991ace862591a50100000000fdffffff02b6840100000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e730447304402206d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef65471091022076f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df110148304502210099ce7969be060d4d07fcca69d632e3a8efe9772c12cc14de54ab94d241ef37ff022068fbf76f3677da187c7d6e5388a3ef9415b234b8840243bb3add0ec309d7e2810101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 174
+      }
+    },
+    {
+      "id": "tx-p2wpkh-to-p2wpkh-rung-3",
+      "description": "p2wpkh keeper script, p2wpkh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "e8cc48b2eaff9634af9285ea5dd327e5d6f0c46c07d2a26dea296c96e23ad0ae",
+          "txid_internal": "aed03ae2966c29ea6da2d2076cc4f0d6e527d35dea8592af3496ffeab248cce8",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001aed03ae2966c29ea6da2d2076cc4f0d6e527d35dea8592af3496ffeab248cce80100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "9e1bbcaffe0de41de3535a14d895f20545589ad884cd4246e5af0842b9dddd0c",
+        "txid_internal": "0cddddb94208afe54642cd84d89a584505f295d8145a53e31de40dfeafbc1b9e",
+        "sighash": "6969730a4ae7ff12914a2173b169868179b01738b70b669bbb49ef8ab47cbefa",
+        "psbt": "70736274ff01007e0300000001aed03ae2966c29ea6da2d2076cc4f0d6e527d35dea8592af3496ffeab248cce80100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wpkh-to-p2wpkh-rung-3",
+      "description": "tx-p2wpkh-to-p2wpkh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wpkh-to-p2wpkh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304502210094357eed1a0f9dc61e42807a0c7eb3f88adac8eed996bf767bdabc7b58d9a81e022067ad46f029877789c6d3f3f9a5727735da8c21ab280a95711b9f7b443c72f30701",
+          "304402200260d8f5589b2ae7d94c9c7a77524f9d35e698dfd1b84e0465747b21d107a47202203518ba9764cf1c445e3bb528a8d26cddbb75517ddc7e60b5df73e765343c3aeb01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101aed03ae2966c29ea6da2d2076cc4f0d6e527d35dea8592af3496ffeab248cce80100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e730448304502210094357eed1a0f9dc61e42807a0c7eb3f88adac8eed996bf767bdabc7b58d9a81e022067ad46f029877789c6d3f3f9a5727735da8c21ab280a95711b9f7b443c72f3070147304402200260d8f5589b2ae7d94c9c7a77524f9d35e698dfd1b84e0465747b21d107a47202203518ba9764cf1c445e3bb528a8d26cddbb75517ddc7e60b5df73e765343c3aeb0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 193
+      }
+    },
+    {
+      "id": "tx-p2wpkh-to-p2wsh-rung-3",
+      "description": "p2wpkh keeper script, p2wsh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "1e8ccb8d3e956f592ce57ec3cf4666bb4c0c3eb9f91e0f700be61306f19fe3ef",
+          "txid_internal": "efe39ff10613e60b700f1ef9b93e0c4cbb6646cfc37ee52c596f953e8dcb8c1e",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "0020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001efe39ff10613e60b700f1ef9b93e0c4cbb6646cfc37ee52c596f953e8dcb8c1e0100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e7300000000",
+        "txid_display": "12a504e4babee0c06678797f4d1f85188dfa7f28649f168f9b9abf9262f9b212",
+        "txid_internal": "12b2f96292bf9a9b8f169f64287ffa8d18851f4d7f797866c0e0bebae404a512",
+        "sighash": "f279033b6d147ce6a8e8be1b8c0195e6cda0a0ecfe22b8e597b39dc2861ba252",
+        "psbt": "70736274ff01008a0300000001efe39ff10613e60b700f1ef9b93e0c4cbb6646cfc37ee52c596f953e8dcb8c1e0100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wpkh-to-p2wsh-rung-3",
+      "description": "tx-p2wpkh-to-p2wsh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wpkh-to-p2wsh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "30450221009beb41c099f76067042ad5b9b3dab0c28cce76746de4a5be05200181ecf08acf022037415eca7c05ba274a0d653128d37841a0a7e64fe0ab64121e323d61bc25e00d01",
+          "3045022100a908a72b5ff796c66d46d840e804a33f5225ccbba573dc37388e9391b85cc6dc02204f9464e340ca94b1a3c14878d445c6b8e18847f0ffc32e76423d6445d7c6625601",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101efe39ff10613e60b700f1ef9b93e0c4cbb6646cfc37ee52c596f953e8dcb8c1e0100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e73044830450221009beb41c099f76067042ad5b9b3dab0c28cce76746de4a5be05200181ecf08acf022037415eca7c05ba274a0d653128d37841a0a7e64fe0ab64121e323d61bc25e00d01483045022100a908a72b5ff796c66d46d840e804a33f5225ccbba573dc37388e9391b85cc6dc02204f9464e340ca94b1a3c14878d445c6b8e18847f0ffc32e76423d6445d7c662560101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-p2wpkh-to-p2tr-rung-3",
+      "description": "p2wpkh keeper script, p2tr payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "8347d65b42f15da1300dcf2f99aa3e81cf6b5be599d9daaa5a16a88219fc680a",
+          "txid_internal": "0a68fc1982a8165aaadad999e55b6bcf813eaa992fcf0d30a15df1425bd64783",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00149eda104f88a22b04f96d676ffc927b1365864755",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "03000000010a68fc1982a8165aaadad999e55b6bcf813eaa992fcf0d30a15df1425bd647830100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "8f641131012d2a928b62928cc15642d6673d6d905c21c8d02b96645f59d422df",
+        "txid_internal": "df22d4595f64962bd0c8215c906d3d67d64256c18c92628b922a2d013111648f",
+        "sighash": "10073901bea4b733d11a1f58fa9423d8286d2fe8762f9d5a62fd1f7793e95b2a",
+        "psbt": "70736274ff01008a03000000010a68fc1982a8165aaadad999e55b6bcf813eaa992fcf0d30a15df1425bd647830100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wpkh-to-p2tr-rung-3",
+      "description": "tx-p2wpkh-to-p2tr-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wpkh-to-p2tr-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3044022029141b7cecb1877e1c0c6e2a7b59c61d91ba3866c201b9ec76d7c05c6d097a8b022016a414b45ee70b2fdbc34158b8cd73d92b150bf869e850127c1a38a19b6a56b301",
+          "3045022100a443f6e023560f6e78dcdc9ae133089e63efdd2c4aec198d3ce462fd592bc8fa022054969aa543b51b0864feb238b33d7c58546a4c92504c7afdad0ee5541ff80ab401",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "030000000001010a68fc1982a8165aaadad999e55b6bcf813eaa992fcf0d30a15df1425bd647830100000000fdffffff0356400f00000000001600149eda104f88a22b04f96d676ffc927b136586475540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7304473044022029141b7cecb1877e1c0c6e2a7b59c61d91ba3866c201b9ec76d7c05c6d097a8b022016a414b45ee70b2fdbc34158b8cd73d92b150bf869e850127c1a38a19b6a56b301483045022100a443f6e023560f6e78dcdc9ae133089e63efdd2c4aec198d3ce462fd592bc8fa022054969aa543b51b0864feb238b33d7c58546a4c92504c7afdad0ee5541ff80ab40101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-p2wsh-to-p2wpkh-rung-3",
+      "description": "p2wsh keeper script, p2wpkh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "f38e9a65290dc16e750bbae461affce83cccf18d223102f7bac977a461e8880b",
+          "txid_internal": "0b88e861a477c9baf70231228df1cc3ce8fcaf61e4ba0b756ec10d29659a8ef3",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "03000000010b88e861a477c9baf70231228df1cc3ce8fcaf61e4ba0b756ec10d29659a8ef30100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "bd23280416d6ba6304815b67476d858a84f50b1d3b29cf1efb3e2540ebe3ff03",
+        "txid_internal": "03ffe3eb40253efb1ecf293b1d0bf5848a856d47675b810463bad616042823bd",
+        "sighash": "ff32ad7815961abeaf0b0b4417773e2d8781921111638e0fd9d630e13d4bb8d1",
+        "psbt": "70736274ff01008a03000000010b88e861a477c9baf70231228df1cc3ce8fcaf61e4ba0b756ec10d29659a8ef30100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wsh-to-p2wpkh-rung-3",
+      "description": "tx-p2wsh-to-p2wpkh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wsh-to-p2wpkh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "30440220376704c65f40d5f62fe889077d52106f4a2dc7d798ba63d3f02a422d7b0e070c022062bae6de9eee436c7dd3e6f320956af17b7a0d92b561824455270e24da2e018901",
+          "30450221009af972e4af366ac0a1a185e379f179dd54ff31db0888235b06baca9b201666b002203d5f32fc3b42d4cc40cf567f66e346563919203b76ab017a6464fec33406c54501",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "030000000001010b88e861a477c9baf70231228df1cc3ce8fcaf61e4ba0b756ec10d29659a8ef30100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73044730440220376704c65f40d5f62fe889077d52106f4a2dc7d798ba63d3f02a422d7b0e070c022062bae6de9eee436c7dd3e6f320956af17b7a0d92b561824455270e24da2e0189014830450221009af972e4af366ac0a1a185e379f179dd54ff31db0888235b06baca9b201666b002203d5f32fc3b42d4cc40cf567f66e346563919203b76ab017a6464fec33406c5450101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-p2wsh-to-p2wsh-rung-3",
+      "description": "p2wsh keeper script, p2wsh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "d4ddab65685ae9950458aac3b445b73f668d9dd0d3c939018d1f864a1dd5a6ad",
+          "txid_internal": "ada6d51d4a861f8d0139c9d3d09d8d663fb745b4c3aa580495e95a6865abddd4",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001ada6d51d4a861f8d0139c9d3d09d8d663fb745b4c3aa580495e95a6865abddd40100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e7300000000",
+        "txid_display": "3b3022e8d668e9bff14d3119ed7f58909b83f0cd5ef0a4d2f3fd62a32766b05c",
+        "txid_internal": "5cb06627a362fdf3d2a4f05ecdf0839b90587fed19314df1bfe968d6e822303b",
+        "sighash": "12fa3edcd7c11f8b39a2167ff9b06d1922be4580fff4ad010bb61e93640a429e",
+        "psbt": "70736274ff0100960300000001ada6d51d4a861f8d0139c9d3d09d8d663fb745b4c3aa580495e95a6865abddd40100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wsh-to-p2wsh-rung-3",
+      "description": "tx-p2wsh-to-p2wsh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wsh-to-p2wsh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304402205d07b8b28f67adbbff889b5e62236243bfcbb398d86bc7a7ca5a21fcb68173a802207b4c12ace9d6da67b91af10ce3e5ab96d27a7bc8b1288ddfbc704f9fd251c65901",
+          "30440220623a903456cf097c8c4c02ae2fa39c9f65ce9b888dbfcd60af8bca19be0259a502205e81504f830c4a8b9e3f3b22863c2214d6f90a7cfbcdd1574e0babaadc71075f01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101ada6d51d4a861f8d0139c9d3d09d8d663fb745b4c3aa580495e95a6865abddd40100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e730447304402205d07b8b28f67adbbff889b5e62236243bfcbb398d86bc7a7ca5a21fcb68173a802207b4c12ace9d6da67b91af10ce3e5ab96d27a7bc8b1288ddfbc704f9fd251c659014730440220623a903456cf097c8c4c02ae2fa39c9f65ce9b888dbfcd60af8bca19be0259a502205e81504f830c4a8b9e3f3b22863c2214d6f90a7cfbcdd1574e0babaadc71075f0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 216
+      }
+    },
+    {
+      "id": "tx-p2wsh-to-p2tr-rung-3",
+      "description": "p2wsh keeper script, p2tr payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "aebae3054d23bbc04352c1ca5d4971701850e830c6fe7ed41ed62d02a6209a9f",
+          "txid_internal": "9f9a20a6022dd61ed47efec630e850187071495dcac15243c0bb234d05e3baae",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "03000000019f9a20a6022dd61ed47efec630e850187071495dcac15243c0bb234d05e3baae0100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "0b29d53ba98dd77e25cbdaa0f94b88fa8e6ab165ace7fc3af2c236dd69cbfe90",
+        "txid_internal": "90fecb69dd36c2f23afce7ac65b16a8efa884bf9a0dacb257ed78da93bd5290b",
+        "sighash": "395d92c7df4502ccae6a279500b4fa561c988c8c6416562ea451d57097bcb00c",
+        "psbt": "70736274ff01009603000000019f9a20a6022dd61ed47efec630e850187071495dcac15243c0bb234d05e3baae0100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2wsh-to-p2tr-rung-3",
+      "description": "tx-p2wsh-to-p2tr-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2wsh-to-p2tr-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "304402207c81b8fe546f43e39ea80ebeb7bded223277f6d1d2703b403356af28af494e1602207a83f3c282ff163e3dc930bdd1f3e87d2d56f80ef26a36d40aa41135044c117101",
+          "30440220315950038543d21183d29ecfd50302bab8a2a0292ba52329e23958d03e23588c0220257d0dbcd4457f962e523171a530d7967cbb96eb9a20713d7261e3e0efdfc22401",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "030000000001019f9a20a6022dd61ed47efec630e850187071495dcac15243c0bb234d05e3baae0100000000fdffffff0356400f00000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df40420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e730447304402207c81b8fe546f43e39ea80ebeb7bded223277f6d1d2703b403356af28af494e1602207a83f3c282ff163e3dc930bdd1f3e87d2d56f80ef26a36d40aa41135044c1171014730440220315950038543d21183d29ecfd50302bab8a2a0292ba52329e23958d03e23588c0220257d0dbcd4457f962e523171a530d7967cbb96eb9a20713d7261e3e0efdfc2240101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 216
+      }
+    },
+    {
+      "id": "tx-p2tr-to-p2wpkh-rung-3",
+      "description": "p2tr keeper script, p2wpkh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "d41460bbe5addc3858217828b1c54f6e0ed41db189b00396b7dba3405b7796c4",
+          "txid_internal": "c496775b40a3dbb79603b089b11dd40e6e4fc5b12878215838dcade5bb6014d4",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001c496775b40a3dbb79603b089b11dd40e6e4fc5b12878215838dcade5bb6014d40100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "acc4cf0839865aa61d2b786120d25efba7a056739c80141e50b815530232da9d",
+        "txid_internal": "9dda32025315b8501e14809c7356a0a7fb5ed22061782b1da65a863908cfc4ac",
+        "sighash": "c40b4032584a674fd0ac6a9e22210be4b33f3232b1519f119765ef477d4e2dd5",
+        "psbt": "70736274ff01008a0300000001c496775b40a3dbb79603b089b11dd40e6e4fc5b12878215838dcade5bb6014d40100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2tr-to-p2wpkh-rung-3",
+      "description": "tx-p2tr-to-p2wpkh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2tr-to-p2wpkh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100c44e40755659f7cdc27c3a154ce3533eeb184b5e33e6e3a274a86c3bac46bca402203bbfa75d605894cd91f5447f792855de2bd76e81be8103850ac773fb496c05b201",
+          "3045022100b2a58ac8f41b543694e285bafb56aee27cbc5707d7506191d082348c7df0ccdf02200a9a799447e9e8786818f52bf8ba5d71dea28360bfe0041300eef80f83be83e401",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101c496775b40a3dbb79603b089b11dd40e6e4fc5b12878215838dcade5bb6014d40100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100c44e40755659f7cdc27c3a154ce3533eeb184b5e33e6e3a274a86c3bac46bca402203bbfa75d605894cd91f5447f792855de2bd76e81be8103850ac773fb496c05b201483045022100b2a58ac8f41b543694e285bafb56aee27cbc5707d7506191d082348c7df0ccdf02200a9a799447e9e8786818f52bf8ba5d71dea28360bfe0041300eef80f83be83e40101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-p2tr-to-p2wsh-rung-3",
+      "description": "p2tr keeper script, p2wsh payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "daba891a7d6fd094403dd3d59084da068b9b3bafd11024a6a98fd69c450701ad",
+          "txid_internal": "ad0107459cd68fa9a62410d1af3b9b8b06da8490d5d33d4094d06f7d1a89bada",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5",
+        "payout_spk": "0020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001ad0107459cd68fa9a62410d1af3b9b8b06da8490d5d33d4094d06f7d1a89bada0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e7300000000",
+        "txid_display": "f921e672e936dea745078651845370af1fd8e3b9ca3f8dc3ce151e61fa505231",
+        "txid_internal": "315250fa611e15cec38d3fcab9e3d81faf70538451860745a7de36e972e621f9",
+        "sighash": "713b5ef5517032048db262ad2f45fae9fb09199690909a299bfe7604a3570eb3",
+        "psbt": "70736274ff0100960300000001ad0107459cd68fa9a62410d1af3b9b8b06da8490d5d33d4094d06f7d1a89bada0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2tr-to-p2wsh-rung-3",
+      "description": "tx-p2tr-to-p2wsh-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2tr-to-p2wsh-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100b8110e2ff49997b56b43b0b951844089dad5804a090adc2acb0d7e13198b8849022048e7566b11a6d7232ba20b5d82ec10957b87359a26583e30a406c51c50004a0e01",
+          "304502210088502d75d4c16f4471d1ed27635d001e0256c486cd7272134aa08ff172fc384402205d93daa3b607cde35611977dfb83cd56c8f13bd8793dbe6a73f56853e6cf41b301",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101ad0107459cd68fa9a62410d1af3b9b8b06da8490d5d33d4094d06f7d1a89bada0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f0000000000220020ca2b639d207126c61ab583deec6a4d09a3d9c012205b15ebbd3a83466a422559f0000000000000000451024e7304483045022100b8110e2ff49997b56b43b0b951844089dad5804a090adc2acb0d7e13198b8849022048e7566b11a6d7232ba20b5d82ec10957b87359a26583e30a406c51c50004a0e0148304502210088502d75d4c16f4471d1ed27635d001e0256c486cd7272134aa08ff172fc384402205d93daa3b607cde35611977dfb83cd56c8f13bd8793dbe6a73f56853e6cf41b30101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 217
+      }
+    },
+    {
+      "id": "tx-p2tr-to-p2tr-rung-3",
+      "description": "p2tr keeper script, p2tr payout script.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "3caa4ce69ff7860615881bff4a841ac211a9661d97330211d3b3a7afd16bde0b",
+          "txid_internal": "0bde6bd1afa7b3d3110233971d66a911c21a844aff1b88150686f79fe64caa3c",
+          "vout": 1
+        },
+        "collateral_sats": "2000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 3
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "03000000010bde6bd1afa7b3d3110233971d66a911c21a844aff1b88150686f79fe64caa3c0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "eb7148d89b2d17a6a76e6251f10e1b1e60fd7a5f24a45714cc2e104adef26cb6",
+        "txid_internal": "b66cf2de4a102ecc1457a4245f7afd601e1b0ef151626ea7a6172d9bd84871eb",
+        "sighash": "c0bf864eee742df8ac90e77ed95cae6ea58c76a0b60cc442750d4de77aa46605",
+        "psbt": "70736274ff01009603000000010bde6bd1afa7b3d3110233971d66a911c21a844aff1b88150686f79fe64caa3c0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012b80841e00000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-p2tr-to-p2tr-rung-3",
+      "description": "tx-p2tr-to-p2tr-rung-3 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-p2tr-to-p2tr-rung-3",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "30440220049e46dca7e4e50304f95c4c9751513237f5ad48298535a82ffcf5f19c681b1f02202f8e597aa7acad12dbc7a9e8f18456a798b2ae547e618cfb71376d66b6ebc73801",
+          "3045022100e43d0ad613be806eae518868c0eee3bd536dd076f6ebcb811a64a4c48d8378260220543856e02c2a3556b28f391dbb8b58579d6cc8a47bbba671c722049d9c59a72c01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "030000000001010bde6bd1afa7b3d3110233971d66a911c21a844aff1b88150686f79fe64caa3c0100000000fdffffff0356400f00000000002251209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b540420f00000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73044730440220049e46dca7e4e50304f95c4c9751513237f5ad48298535a82ffcf5f19c681b1f02202f8e597aa7acad12dbc7a9e8f18456a798b2ae547e618cfb71376d66b6ebc73801483045022100e43d0ad613be806eae518868c0eee3bd536dd076f6ebcb811a64a4c48d8378260220543856e02c2a3556b28f391dbb8b58579d6cc8a47bbba671c722049d9c59a72c0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 217
+      }
+    },
+    {
+      "id": "tx-smallest-rung-0",
+      "description": "Smallest keeper output of the smallest collateral.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "deee5945ee2d5abd015999cda743d7ee426dfb8e5468af9b1b7d7c7710c31edf",
+          "txid_internal": "df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede",
+          "vout": 0
+        },
+        "collateral_sats": "6581",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 0
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff033a030000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df91140000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "92f5ef679c5e8a6ba884994a5d3fc071c6c216bbb8b783169e0690b816aed368",
+        "txid_internal": "68d3ae16b890069e1683b7b8bb16c2c671c03f5d4a9984a86b8a5e9c67eff592",
+        "sighash": "49ce6f862f2efe46580c943108f6db2d4c580a1f4c1c5234c186c4cfa0fc7456",
+        "psbt": "70736274ff0100960300000001df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff033a030000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df91140000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012bb5190000000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-smallest-rung-0",
+      "description": "tx-smallest-rung-0 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-smallest-rung-0",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100b88f2e205299b56da7cf8646e903817d819a9ebefa05ef9b84c784c9046957be02200bd83b856511b7fd92f53d8b07f3c110b67f2393231aba511246b0075617e2de01",
+          "30440220206954fdb64b8b5f2476464f7846634cb278fd66ae820ffb1dfbabc4ee0876f5022007d94c335f3f4179919be6287c710e8a9dd09872245b4c03feb8ec18d35e18b801",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff033a030000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df91140000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7304483045022100b88f2e205299b56da7cf8646e903817d819a9ebefa05ef9b84c784c9046957be02200bd83b856511b7fd92f53d8b07f3c110b67f2393231aba511246b0075617e2de014730440220206954fdb64b8b5f2476464f7846634cb278fd66ae820ffb1dfbabc4ee0876f5022007d94c335f3f4179919be6287c710e8a9dd09872245b4c03feb8ec18d35e18b80101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 217
+      }
+    },
+    {
+      "id": "tx-smallest-rung-8",
+      "description": "Smallest remainder of the smallest collateral, at the dust limit.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "deee5945ee2d5abd015999cda743d7ee426dfb8e5468af9b1b7d7c7710c31edf",
+          "txid_internal": "df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede",
+          "vout": 0
+        },
+        "collateral_sats": "6581",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 8
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "0300000001df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff0381160000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df4a010000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "48b00ee804ca44864b31d1c5d6616b4f476f671328156cf1582d874f431e56ef",
+        "txid_internal": "ef561e434f872d58f16c152813676f474f6b61d6c5d1314b8644ca04e80eb048",
+        "sighash": "441cdec72348dee5e81859e31efcdf79c9e1274bb36e0adfc18d5b757397cdeb",
+        "psbt": "70736274ff0100960300000001df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff0381160000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df4a010000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012bb5190000000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-smallest-rung-8",
+      "description": "tx-smallest-rung-8 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-smallest-rung-8",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100cb07dcbc3c8c7ae18b91cd4ad1908079481e17bc4e481461295cf45d87e49a2902202e395c41a0f0ca048a024da7b448f8cfcbbac6e75cd0e2772b8fb7cddef3625d01",
+          "304402205cfe53ba91b4e759335c4e22d1a30d679b393eb51815494765f758168c1c17dc02205e89709b29e1afc7be699db0a366917e2e6bf9da00c53d2dc14512cef5f1c09c01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "03000000000101df1ec310777c7d1b9baf68548efb6d42eed743a7cd995901bd5a2dee4559eede0000000000fdffffff0381160000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df4a010000000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7304483045022100cb07dcbc3c8c7ae18b91cd4ad1908079481e17bc4e481461295cf45d87e49a2902202e395c41a0f0ca048a024da7b448f8cfcbbac6e75cd0e2772b8fb7cddef3625d0147304402205cfe53ba91b4e759335c4e22d1a30d679b393eb51815494765f758168c1c17dc02205e89709b29e1afc7be699db0a366917e2e6bf9da00c53d2dc14512cef5f1c09c0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 217
+      }
+    },
+    {
+      "id": "tx-padded-timelock-rung-0",
+      "description": "The timelock script number needs a zero pad byte, and the output index two bytes.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "8461837b2280d46a3ea070365fd30540aa23b0256773c33748637bbc2faafb79",
+          "txid_internal": "79fbaa2fbc7b634837c3736725b023aa4005d35f3670a03e6ad480227b836184",
+          "vout": 261
+        },
+        "collateral_sats": "100000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 8388608,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc",
+        "rung": 0
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac670400008000b1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "030000000179fbaa2fbc7b634837c3736725b023aa4005d35f3670a03e6ad480227b8361840501000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df80380100000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7300000000",
+        "txid_display": "9665971be5910f0c4761a5747da15e432c744551b6a3a25c0e7587dbc7c578a4",
+        "txid_internal": "a478c5c7db87750e5ca2a3b65145742c435ea17d74a561470c0f91e51b976596",
+        "sighash": "59edd1705329463de516b391e9865a821fe31c91ce4cac62393221d89fd1e63b",
+        "psbt": "70736274ff010096030000000179fbaa2fbc7b634837c3736725b023aa4005d35f3670a03e6ad480227b8361840501000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df80380100000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e73000000000001012ba0860100000000002200202320a4ac9f2960c58febf3e5677c4037cc4b53b51334c583be3ec083011305b50103040100000001057363210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac670400008000b1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-padded-timelock-rung-0",
+      "description": "tx-padded-timelock-rung-0 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-padded-timelock-rung-0",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100ec36aa5214c425d057f48ea2bcfb2c85552702f95b7cc2c0dbda846df18eb35d02203a9b8c2d669046b0b167525bf12f09c4a44e80b5a01435de4c71cc7d2ae2a74e01",
+          "30450221008b6b640a26fe93e83a97a5b462c12b38a1ed13a6a9ce60e9d67f6953b9538deb02204e1b6cf3d62e2a25b21819d85ca84ed01b602e52941e8f254f2411051248745d01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac670400008000b1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "0300000000010179fbaa2fbc7b634837c3736725b023aa4005d35f3670a03e6ad480227b8361840501000000fdffffff03364c0000000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df80380100000000002251200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fcf0000000000000000451024e7304483045022100ec36aa5214c425d057f48ea2bcfb2c85552702f95b7cc2c0dbda846df18eb35d02203a9b8c2d669046b0b167525bf12f09c4a44e80b5a01435de4c71cc7d2ae2a74e014830450221008b6b640a26fe93e83a97a5b462c12b38a1ed13a6a9ce60e9d67f6953b9538deb02204e1b6cf3d62e2a25b21819d85ca84ed01b602e52941e8f254f2411051248745d0101017363210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac670400008000b1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 217
+      }
+    },
+    {
+      "id": "tx-large-rung-0",
+      "description": "Collateral above 2^32 sats, both outputs below.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "24ca392f8a3a81c837dbc9d1eb53494f75d0cff919532df199c022e50d4dd693",
+          "txid_internal": "93d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca24",
+          "vout": 0
+        },
+        "collateral_sats": "4500000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 0
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "030000000193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff0316e7a435000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df00a493d600000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7300000000",
+        "txid_display": "26ca6fa45400b26e4c40cd2f9ed4afe717b23c8183a502ebccc900c00dd24bbd",
+        "txid_internal": "bd4bd20dc000c9cceb02a583813cb217e7afd49e2fcd404c6eb20054a46fca26",
+        "sighash": "eaa217646931db21dafb69d9400231cb3a3a57068fd57fea6d78bfbc137e33e7",
+        "psbt": "70736274ff01008a030000000193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff0316e7a435000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df00a493d600000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e73000000000001012b008d380c010000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000"
+      }
+    },
+    {
+      "id": "witness-large-rung-0",
+      "description": "tx-large-rung-0 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-large-rung-0",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100aba6bbeca461d8c0f8f4edf688bca2333a61128ad11af6a1342a62a640fc4c3802204cd540912ecfe166e78aebe9dbd96ccd6ad97329c8b75d7305d056d20a1d114101",
+          "3045022100e5092aa68eeb8d1a465a97482841310863aeffa6739082d9873bcb63e30734f002204f852eea69297b7c6a9cbc880e5c9f114fdef133f545dbed159deba20acedb3d01",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "0300000000010193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff0316e7a435000000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df00a493d600000000160014500295e66b917dd3b34fd09138909ab3b323a26df0000000000000000451024e7304483045022100aba6bbeca461d8c0f8f4edf688bca2333a61128ad11af6a1342a62a640fc4c3802204cd540912ecfe166e78aebe9dbd96ccd6ad97329c8b75d7305d056d20a1d114101483045022100e5092aa68eeb8d1a465a97482841310863aeffa6739082d9873bcb63e30734f002204f852eea69297b7c6a9cbc880e5c9f114fdef133f545dbed159deba20acedb3d0101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 205
+      }
+    },
+    {
+      "id": "tx-large-rung-9",
+      "description": "Collateral and keeper output above 2^32 sats.",
+      "kind": "ladder_tx",
+      "input": {
+        "outpoint": {
+          "txid_display": "24ca392f8a3a81c837dbc9d1eb53494f75d0cff919532df199c022e50d4dd693",
+          "txid_internal": "93d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca24",
+          "vout": 0
+        },
+        "collateral_sats": "4500000000",
+        "user_pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788",
+        "protocol_pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a",
+        "timelock_height": 900000,
+        "keeper_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df",
+        "payout_spk": "0014500295e66b917dd3b34fd09138909ab3b323a26d",
+        "rung": 9
+      },
+      "expected": {
+        "witness_script": "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68",
+        "unsigned_tx": "030000000193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff02168b380c010000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e7300000000",
+        "txid_display": "855f5183f65a97462291a916bd14764b3164db1b6c5d2ba6e35ee7eb9a7227c5",
+        "txid_internal": "c527729aebe75ee3a62b5d6c1bdb64314b7614bd16a9912246975af683515f85",
+        "sighash": "cfa1b8c6df15ee54eee2ac741c7d0371c7def2db3f3de26df0d3ea2f37361a18",
+        "psbt": "70736274ff01006b030000000193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff02168b380c010000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e73000000000001012b008d380c010000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea40103040100000001057263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68000000"
+      }
+    },
+    {
+      "id": "witness-large-rung-9",
+      "description": "tx-large-rung-9 signed by both keys.",
+      "kind": "witness",
+      "input": {
+        "ladder_tx": "tx-large-rung-9",
+        "user_seed_label": "writz ladder test user",
+        "protocol_seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "witness_items": [
+          "3045022100e4d6b5bae71b4fa8878e67a479e1ffc23ec27765a97f372660313ad9e0bafa1d022055e229b3bdd4989032992e1c7718f084089627832433e8eb67f57cc46759adfb01",
+          "304402202ecbd990446a88c3517919bc0cb8f1e418a677b7b972137ae09b2fb90eebcb3002203adbdb4d333d20d70e685e4d32dbaa0cd9de9f14f0ee7b3f64afe2f06295036701",
+          "01",
+          "63210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac68"
+        ],
+        "signed_tx": "0300000000010193d64d0de522c099f12d5319f9cfd0754f4953ebd1c9db37c8813a8a2f39ca240000000000fdffffff02168b380c010000002200208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2dff0000000000000000451024e7304483045022100e4d6b5bae71b4fa8878e67a479e1ffc23ec27765a97f372660313ad9e0bafa1d022055e229b3bdd4989032992e1c7718f084089627832433e8eb67f57cc46759adfb0147304402202ecbd990446a88c3517919bc0cb8f1e418a677b7b972137ae09b2fb90eebcb3002203adbdb4d333d20d70e685e4d32dbaa0cd9de9f14f0ee7b3f64afe2f0629503670101017263210289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8aad2103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6703a0bb0db1752103a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788ac6800000000",
+        "vsize": 174
+      }
+    },
+    {
+      "id": "signature-main-rung-0-user",
+      "description": "Signature by the user key over tx-main-rung-0.",
+      "kind": "signature",
+      "input": {
+        "sighash": "490026e21615917c4388654be3c540ef54fb84ecb439751b4142258ebf5b1525",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "30450221009ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb230220273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b13",
+        "sig_65": "9ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb23273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b1300",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-0-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-0.",
+      "kind": "signature",
+      "input": {
+        "sighash": "490026e21615917c4388654be3c540ef54fb84ecb439751b4142258ebf5b1525",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "304402200d4c1e76063a7172a106e435681a87bfd1528accefea0d653b68bd2082ce5f5002200b0e5c84b1e56cf2b89d00c0955e0ba175aa5504ae1ef0ec691ac48857b1aee5",
+        "sig_65": "0d4c1e76063a7172a106e435681a87bfd1528accefea0d653b68bd2082ce5f500b0e5c84b1e56cf2b89d00c0955e0ba175aa5504ae1ef0ec691ac48857b1aee501",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-1-user",
+      "description": "Signature by the user key over tx-main-rung-1.",
+      "kind": "signature",
+      "input": {
+        "sighash": "5ec709ccf9afb7e552447b2c98f90ea2ea4d5641902befc240d02d921ce129d6",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3045022100ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e070220060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda906",
+        "sig_65": "ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e07060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda90600",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-1-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-1.",
+      "kind": "signature",
+      "input": {
+        "sighash": "5ec709ccf9afb7e552447b2c98f90ea2ea4d5641902befc240d02d921ce129d6",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "30440220163b4567e68fdf5e866f2d119699ee1f5749f9567b1974d85b23a2f53bbcc2f002202b0f9defb281d9429e1f7c724f03d305dc79dccdb7e4b3f615304a4c5cdb1a76",
+        "sig_65": "163b4567e68fdf5e866f2d119699ee1f5749f9567b1974d85b23a2f53bbcc2f02b0f9defb281d9429e1f7c724f03d305dc79dccdb7e4b3f615304a4c5cdb1a7600",
+        "recovery_id": 0,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-2-user",
+      "description": "Signature by the user key over tx-main-rung-2.",
+      "kind": "signature",
+      "input": {
+        "sighash": "6b3e9dca765a6ee9ee48786fa7394d93525c8aa627c019778a6370fbea662def",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3044022071db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f02203fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d03",
+        "sig_65": "71db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f3fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d0300",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-2-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-2.",
+      "kind": "signature",
+      "input": {
+        "sighash": "6b3e9dca765a6ee9ee48786fa7394d93525c8aa627c019778a6370fbea662def",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3044022068316d3e91e85d9de4a07928995044514812f92b0e84d1234504ac0a7f88eb2c02207ad6df8dd3501a30b0e3121a386df82f21715ccc965724a262ffc7c7325d685e",
+        "sig_65": "68316d3e91e85d9de4a07928995044514812f92b0e84d1234504ac0a7f88eb2c7ad6df8dd3501a30b0e3121a386df82f21715ccc965724a262ffc7c7325d685e01",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-3-user",
+      "description": "Signature by the user key over tx-main-rung-3.",
+      "kind": "signature",
+      "input": {
+        "sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3045022100d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c602206a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc",
+        "sig_65": "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c66a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc01",
+        "recovery_id": 1,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-3-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-3.",
+      "kind": "signature",
+      "input": {
+        "sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3045022100eeca5790c2cb57de3bfee6d722167894ce01b0fe6f3e4dd843ab2a301d91d8b4022059f21cf42900d8738930a435c6a94b495bedeadf21a9cbf4001a5f465337e6d5",
+        "sig_65": "eeca5790c2cb57de3bfee6d722167894ce01b0fe6f3e4dd843ab2a301d91d8b459f21cf42900d8738930a435c6a94b495bedeadf21a9cbf4001a5f465337e6d501",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-4-user",
+      "description": "Signature by the user key over tx-main-rung-4.",
+      "kind": "signature",
+      "input": {
+        "sighash": "75b165fd921ca39ad78114f878c1a25559803a2352b5bace0bf4bd8e081fe195",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3045022100d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f360220061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e6",
+        "sig_65": "d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f36061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e600",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-4-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-4.",
+      "kind": "signature",
+      "input": {
+        "sighash": "75b165fd921ca39ad78114f878c1a25559803a2352b5bace0bf4bd8e081fe195",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3045022100e40696844f352124021ac8342b5e0edb30bffc7dc0eda400c20b7d4f3b1630cd02201ec183fab807b645fda06d87a33264afdd7380d8393791a54c988d15f6c33cb0",
+        "sig_65": "e40696844f352124021ac8342b5e0edb30bffc7dc0eda400c20b7d4f3b1630cd1ec183fab807b645fda06d87a33264afdd7380d8393791a54c988d15f6c33cb001",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-5-user",
+      "description": "Signature by the user key over tx-main-rung-5.",
+      "kind": "signature",
+      "input": {
+        "sighash": "779af56c34ef9d39e24aec64efd91731762aaea0addfe95e3bd4c87db20e664f",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3044022011eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b02206f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f07",
+        "sig_65": "11eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b6f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f0700",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-5-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-5.",
+      "kind": "signature",
+      "input": {
+        "sighash": "779af56c34ef9d39e24aec64efd91731762aaea0addfe95e3bd4c87db20e664f",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "30450221009c3a407d8ceff41a7cd7f5a7f3d7527472091f4880942f219b09e3635ebb24470220744cbb4e0121c206ebcbeb95b3a21852896550b89bc8edec845d066d965715b7",
+        "sig_65": "9c3a407d8ceff41a7cd7f5a7f3d7527472091f4880942f219b09e3635ebb2447744cbb4e0121c206ebcbeb95b3a21852896550b89bc8edec845d066d965715b701",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-6-user",
+      "description": "Signature by the user key over tx-main-rung-6.",
+      "kind": "signature",
+      "input": {
+        "sighash": "de9c41d48d263197afc9df437a699afa30f488b1d7468e6f6ac27aa6c76102fb",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "304402205b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f0220127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e",
+        "sig_65": "5b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e00",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-6-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-6.",
+      "kind": "signature",
+      "input": {
+        "sighash": "de9c41d48d263197afc9df437a699afa30f488b1d7468e6f6ac27aa6c76102fb",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3045022100ca93b11bf332b2e28301f262055bb614aa1d1ff90e8386d2a8e8f7523e7d5202022050f644ad77f2c785f14c9c6bcd815ae4926c5deaff2bb9004a5db17fc47dbc61",
+        "sig_65": "ca93b11bf332b2e28301f262055bb614aa1d1ff90e8386d2a8e8f7523e7d520250f644ad77f2c785f14c9c6bcd815ae4926c5deaff2bb9004a5db17fc47dbc6101",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-7-user",
+      "description": "Signature by the user key over tx-main-rung-7.",
+      "kind": "signature",
+      "input": {
+        "sighash": "863d45532509f3ac946631c703ee6cd540745bac59aca946d5730191486f589f",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3045022100affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac3322022048d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc6",
+        "sig_65": "affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac332248d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc600",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-7-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-7.",
+      "kind": "signature",
+      "input": {
+        "sighash": "863d45532509f3ac946631c703ee6cd540745bac59aca946d5730191486f589f",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3045022100c09dc168e3dcaef4e027cc9dbb29d8cf72fbea9c188ed46d6759c1f4eb522caf0220599ddb649e5b23956211e0aa2cd346a78cb99bf2a04065a1c54fe23fce67dae9",
+        "sig_65": "c09dc168e3dcaef4e027cc9dbb29d8cf72fbea9c188ed46d6759c1f4eb522caf599ddb649e5b23956211e0aa2cd346a78cb99bf2a04065a1c54fe23fce67dae901",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-8-user",
+      "description": "Signature by the user key over tx-main-rung-8.",
+      "kind": "signature",
+      "input": {
+        "sighash": "3084a723f49f7498c888fa302c69d89e40703a3bfdb5c88ffee766999766ff96",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "304402206b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c02207d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff20",
+        "sig_65": "6b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c7d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff2000",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-8-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-8.",
+      "kind": "signature",
+      "input": {
+        "sighash": "3084a723f49f7498c888fa302c69d89e40703a3bfdb5c88ffee766999766ff96",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "304402200195d53b8b8797bf6c55d1c31b96b8741d28d2b1c42581b1e0cb29beb455fda502200728ba72e46228f467a9f0d66c19d36a2690d5321a685c8611c12155acd4744b",
+        "sig_65": "0195d53b8b8797bf6c55d1c31b96b8741d28d2b1c42581b1e0cb29beb455fda50728ba72e46228f467a9f0d66c19d36a2690d5321a685c8611c12155acd4744b00",
+        "recovery_id": 0,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-main-rung-9-user",
+      "description": "Signature by the user key over tx-main-rung-9.",
+      "kind": "signature",
+      "input": {
+        "sighash": "52dd311db003f907e3cebaae7a92e918b7e7ea96ecfb0ec5fe7ba560ecb85427",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "304402206d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef65471091022076f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df11",
+        "sig_65": "6d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef6547109176f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df1100",
+        "recovery_id": 0,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-main-rung-9-protocol",
+      "description": "Signature by the protocol key over tx-main-rung-9.",
+      "kind": "signature",
+      "input": {
+        "sighash": "52dd311db003f907e3cebaae7a92e918b7e7ea96ecfb0ec5fe7ba560ecb85427",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "304502210099ce7969be060d4d07fcca69d632e3a8efe9772c12cc14de54ab94d241ef37ff022068fbf76f3677da187c7d6e5388a3ef9415b234b8840243bb3add0ec309d7e281",
+        "sig_65": "99ce7969be060d4d07fcca69d632e3a8efe9772c12cc14de54ab94d241ef37ff68fbf76f3677da187c7d6e5388a3ef9415b234b8840243bb3add0ec309d7e28101",
+        "recovery_id": 1,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-short-r-user",
+      "description": "The r value starts with a zero byte, which DER drops.",
+      "kind": "signature",
+      "input": {
+        "sighash": "3aef722ae4147942961e2486fa5fea4f93ef4db2456e07f67ecb7ecdd8b7b023",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3043021f6790835c028a4dde8ab3ed7b2f03b6048808f33aa5b37fd814bbc6eed70ed102206da1aef6dd0fe6d6e5795e3038504e3f669f9cc0de89824cd52fea24df2b7da0",
+        "sig_65": "006790835c028a4dde8ab3ed7b2f03b6048808f33aa5b37fd814bbc6eed70ed16da1aef6dd0fe6d6e5795e3038504e3f669f9cc0de89824cd52fea24df2b7da001",
+        "recovery_id": 1,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-short-s-user",
+      "description": "The s value starts with a zero byte, which DER drops.",
+      "kind": "signature",
+      "input": {
+        "sighash": "ab05ba7ada7105c5fef7604cfb5b7e09265cd7e4af5dca7813b0443a9d2d41ae",
+        "seed_label": "writz ladder test user"
+      },
+      "expected": {
+        "sig_der": "3044022100e823c15fda066faaf361180445936ab60182d85f2ac02d93d5725b730be04039021f36109c8792ad21f5de18cb3210a9c7c9aa32d028fc43d5003456ba85f0fd42",
+        "sig_65": "e823c15fda066faaf361180445936ab60182d85f2ac02d93d5725b730be040390036109c8792ad21f5de18cb3210a9c7c9aa32d028fc43d5003456ba85f0fd4201",
+        "recovery_id": 1,
+        "pubkey": "03a3117ca3c60efcbb01aaef7164da0f95ad2c9fb4889e829125880ac6c98f3788"
+      }
+    },
+    {
+      "id": "signature-short-r-protocol",
+      "description": "The r value starts with a zero byte, which DER drops.",
+      "kind": "signature",
+      "input": {
+        "sighash": "dcffb9877bfcad7f3d2b45cebc4b8e0255682a5a975e3470e4aea2b820268125",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3043021f7b411e3dc22b90e1e9d087c88bac7e56681c9399c55a12643433ba54ee497502201030f91a1321ed086b6b5da01a6b40cbee0c63023f50e02143cf0dfe95063fe2",
+        "sig_65": "007b411e3dc22b90e1e9d087c88bac7e56681c9399c55a12643433ba54ee49751030f91a1321ed086b6b5da01a6b40cbee0c63023f50e02143cf0dfe95063fe200",
+        "recovery_id": 0,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "signature-short-s-protocol",
+      "description": "The s value starts with a zero byte, which DER drops.",
+      "kind": "signature",
+      "input": {
+        "sighash": "eb11b8274051926c3692ba6826a34a9c721dffae25a4dd69a7f627066d56dd43",
+        "seed_label": "writz ladder test protocol"
+      },
+      "expected": {
+        "sig_der": "3044022100b2a9cd7de1db6d6d28e376864178bd5eafe759f0fe3fc06f42d4294142812c15021f4a7c0d47faa6d767370e79cee01a2749c994bfdba4918c3d731efdc1539d96",
+        "sig_65": "b2a9cd7de1db6d6d28e376864178bd5eafe759f0fe3fc06f42d4294142812c15004a7c0d47faa6d767370e79cee01a2749c994bfdba4918c3d731efdc1539d9600",
+        "recovery_id": 0,
+        "pubkey": "0289b7fcc12d35da08b89f9b13b789898ef93de479968dcbf0d773e64609bcbc8a"
+      }
+    },
+    {
+      "id": "negative-sighash-none",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "sighash_none",
+        "change": {
+          "sighash_type": 2
+        },
+        "target": "rung_signature",
+        "signed_sighash": "e7c0efad074214501d5de2fa39513e5b06a66cb2ad888817d0515ab4b8c7d7f0",
+        "sig_65": "5d53435f47d3ec68d8ba45fe973dae34155082381139977c3e9b301b4aa4766217d1961ccfda26efa33f22fd82356e19d2a9086e56a939c5577071084a9e068b00"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSighashError"
+      }
+    },
+    {
+      "id": "negative-sighash-single",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "sighash_single",
+        "change": {
+          "sighash_type": 3
+        },
+        "target": "rung_signature",
+        "signed_sighash": "ec9157ad521e072ed666649dbcdc6310995c14cd1d160b6a435f80371c0ccb09",
+        "sig_65": "5e9b2ea07ee907963412473c76f6f371a921a03ad9ead88fdacf8795c5234a7b6caafbeaae8c80612fa687536c40c0b20b50ce2ccf5c4a2002be69550857c10800"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSighashError"
+      }
+    },
+    {
+      "id": "negative-sighash-all-acp",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "sighash_all_acp",
+        "change": {
+          "sighash_type": 129
+        },
+        "target": "rung_signature",
+        "signed_sighash": "db2005d3ebfe519af84f63e2aa9fab286d25aa92aef45f3578e8eac4dcffb316",
+        "sig_65": "5b04289ebfa6b91a7d6f88b817b7c274aca59c027b04ddeda69fc5cff695c89f41bf60745f49b23795d0f96d478e546c22b3ad68907029f9be190731d3e5c14b01"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSighashError"
+      }
+    },
+    {
+      "id": "negative-locktime",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "locktime",
+        "change": {
+          "locktime": 1
+        },
+        "target": "rung_signature",
+        "signed_sighash": "3f4dd0a9c4011a030c143af40d8c7ee8f121ee719dd177254401b6eb3041ae66",
+        "sig_65": "76468eaedfc2f6de184aedad9a6363d7d3009cec09d867b827698764fc7e61902d40bcaa197d090ba45500ce3b3932c1c37b1848bd25f5f97895b980b13fab6701"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-sequence",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "sequence",
+        "change": {
+          "sequence": "4294967294"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "6260e0b0b570196bb5f83afc8080d50a4aa08a83fb961896195b906377bf182b",
+        "sig_65": "6cbbf5216e270694f3adb571c9d35737b3e13eb0922a1d68b1b74aefa18ce06e0b0545b5f607375e413e64dd026cb47e28f35b3db23e54cd0e7c9fb5a473a91001"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-version",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "version",
+        "change": {
+          "version": 2
+        },
+        "target": "rung_signature",
+        "signed_sighash": "f4b2efb15ddcdd1fab6fd52895cb00bfe24329a61f49d2a81dc353a9c49b0980",
+        "sig_65": "f53265bf8473254c237db59c172e25da55250cbd2ae55a14c3e9bb86cd9687837262aab79d8c7c2fb6e8f45c10c81977b050f43d7789c4b4412fa90cf0efda6e00"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-amount-collateral",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "amount",
+        "change": {
+          "collateral_sats": "100001"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "5ac34d70da616646ac7e595c07cca9a554f5ef02a3160e0d7bece88d21aab005",
+        "sig_65": "b4399bcb8d1c15011258bc075475e9f45345df82cf8152612e79d00b05bc00500daf003a1cb067c0dc532425573b644258ba58d8a1c0062832366ae5ea05099901"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-amount-outputs",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "amount",
+        "change": {
+          "output_sats": [
+            "49509",
+            "50001"
+          ]
+        },
+        "target": "rung_signature",
+        "signed_sighash": "4676939cff3705d16164defc2688980da8b39541f75130f45cd42dbd5858c060",
+        "sig_65": "c1b8aa3d05107f3b425d01d10dab14fc976ce4dc507e25422103ab2a4145f3263cb214705491220ae630d38fbc5aff2631a1a0419a268c07cc2e0e37b7cc391e00"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-outpoint-txid",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "outpoint",
+        "change": {
+          "txid_internal": "3447ba78a9cbb2be7e47b3e704220826e700f038c0fd460b252ae9854d7fab08"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "059d16e213762f17c99409dc1c9cfc475625469e290edbb79c20f80f3330002f",
+        "sig_65": "f9d1f98f9686dd745a50afd8dfef2a410f9ef0f5c3c0c63cad05b0fb34a96b4f28b1f10a18fcb3b2f859da077a5baa5e3203fc926b7e303b0fce08f40c03920200"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-outpoint-vout",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "outpoint",
+        "change": {
+          "vout": 2
+        },
+        "target": "rung_signature",
+        "signed_sighash": "28d25ffb828c668ccaebb8e572608b5e24a3a44cfab63337335eb32526f86d91",
+        "sig_65": "4cd3ed40746a8f307dc80d804df82f9bcce773de2d0b79ee3fa0782314c919d863308c1ec08e2ed72281fae704ddd1b2445304a08a4a83d2c726a2b7a70bde0701"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-output-order",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "output_order",
+        "change": {
+          "output_order": [
+            "remainder",
+            "keeper",
+            "anchor"
+          ]
+        },
+        "target": "rung_signature",
+        "signed_sighash": "4c8af513be74c8edf7deeb2fb9afbec1dd0ae18d4a5cb62d8f7549852839d3ff",
+        "sig_65": "fb34a5a09ec2060ad348f182ad2c2e8fcac89fd91a7aa9b2e43266e6a3c13d154dac4b733e457143abe29624875cd8ce73834c1cd971c12d2d567a64e573280e00"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-payout",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "payout",
+        "change": {
+          "payout_spk": "51200ed698d6a720d81a5286269168b2a0ee6daad030dee788eb3532d29a49b699fc"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "d9e090bcb26ddcd19ae6664dbdaaa9220418628800d9f5ef3b70de710ee0f6d0",
+        "sig_65": "f0d751df3d4d61e6fcb6410ae12213eeb90571c8ef3ac3f3559d6572c82d30f146fead9bc8f397c7ad0690f113c8c2bae95f034aa21ddef9533077866b73c38200"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-keeper-script",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "keeper_script",
+        "change": {
+          "keeper_spk": "51209915620cb8aa927776364073659470a8d675bbfc330fbaebc4a0ad826b68d0b5"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "f5cf9e14668f53476d986e20125ae6f61ab321bc78f428ba34f26aa37dd59d40",
+        "sig_65": "0aa336acd0817bc1033305d1c2a8b2302186fa8b103bfe6284094f06187d1e695eb718dcbf618ce97ebad5707c0ec183127fffe0d76b673be03a05105df7401901"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-wrong-key",
+      "description": "The signature is valid for the changed rung, not for the one the contract rebuilds.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "wrong_key",
+        "change": {
+          "seed_label": "writz ladder test stranger"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "sig_65": "a66e3d1196b7b14cc2b1ba9170a80411fb037ed46fb27fd770f761faf2cb56ea214cfdc24e3cd970715702169824913cd7e211f249183b09e339bb030b5c775501"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-high-s",
+      "description": "s replaced by n - s and the recovery id flipped: it recovers to the key but is not relayed.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "high_s",
+        "change": {
+          "s": "95ae1d68074dcfc72c0011ccc24c9131b30d9081c2d8514045ee646b422b9845"
+        },
+        "target": "rung_signature",
+        "signed_sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "sig_65": "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c695ae1d68074dcfc72c0011ccc24c9131b30d9081c2d8514045ee646b422b984500"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureHighS",
+        "ts_error": "LadderHighSError"
+      }
+    },
+    {
+      "id": "negative-bad-recovery-id",
+      "description": "The other recovery id recovers another key.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "bad_recovery_id",
+        "change": {
+          "recovery_id": 0
+        },
+        "target": "rung_signature",
+        "signed_sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "sig_65": "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c66a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc00"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-recovery-id-out-of-range",
+      "description": "Recovery ids go from 0 to 3.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "bad_recovery_id",
+        "change": {
+          "recovery_id": 4
+        },
+        "target": "rung_signature",
+        "signed_sighash": "2b853b1870383fc34d58b53614af2e79da1690d66cd9ca5ee148afc64cf258a9",
+        "sig_65": "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c66a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc04"
+      },
+      "expected": {
+        "rust_error": "LadderSignatureInvalid",
+        "ts_error": "LadderSignatureError"
+      }
+    },
+    {
+      "id": "negative-missing-rung",
+      "description": "9 signatures instead of 10.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "missing_rung",
+        "change": {
+          "signature_count": 9
+        },
+        "target": "ladder_submission",
+        "sigs_65": [
+          "9ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb23273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b1300",
+          "ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e07060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda90600",
+          "71db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f3fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d0300",
+          "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c66a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc01",
+          "d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f36061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e600",
+          "11eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b6f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f0700",
+          "5b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e00",
+          "affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac332248d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc600",
+          "6b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c7d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff2000"
+        ]
+      },
+      "expected": {
+        "rust_error": "LadderLength",
+        "ts_error": "LadderLengthError"
+      }
+    },
+    {
+      "id": "negative-no-rungs",
+      "description": "0 signatures instead of 10.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "missing_rung",
+        "change": {
+          "signature_count": 0
+        },
+        "target": "ladder_submission",
+        "sigs_65": []
+      },
+      "expected": {
+        "rust_error": "LadderMissing",
+        "ts_error": "LadderLengthError"
+      }
+    },
+    {
+      "id": "negative-extra-rung",
+      "description": "11 signatures instead of 10.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "extra_rung",
+        "change": {
+          "signature_count": 11
+        },
+        "target": "ladder_submission",
+        "sigs_65": [
+          "9ddd231e2b4279cfb66088fa3451c6fd88e5b56b0c0ce5bb6959f21b4f97bb23273724999cfaa1d3bd11dcdd4d9c35811dc5b81a1d5263f6bd5dcb367cce7b1300",
+          "ea687e7c68511d279e58b422d9f3f131dc1ad520667c6afd36906a6449818e07060accc7c354a587817ea5100da8bf0f32cad54a17596422aac9326749fda90600",
+          "71db6321258b4df7fa8d0312533df539a8ed4dc6f8d5ab04e7f88c7a5016549f3fa26ef284ad3f7914e80194205e94c0443f37fffc717be233e9704563674d0300",
+          "d7aea287eec13f47c4de053b4164410bdad89a1ecb602fd590c3c36c0a97a2c66a51e297f8b23038d3ffee333db36ecd07a14c64ec704efb79e3fa218e0aa8fc01",
+          "d316d4774beeb3cd8b66256c7565d5a74dd674bb56ce43deb41de595a8931f36061e8b27b3393189862e20bc6545aca31772edb2af35cc75b77b3ad9f74dc1e600",
+          "11eacca1ba34a73a5e94250881700a4db6590d32d24b6dd1ecf58e24d8e4607b6f841e898c3927681c7e6e455d336d2334df6cf320229cb1cbe376b06e308f0700",
+          "5b2d198aff96b53ed151a31b7e69214c1e13460ab56a485da493835dc70e6f7f127e2a75095b99182015f9184e98608e3aecd445b36d57c872cfcd4ad5fbb01e00",
+          "affe8fa0cbd4eebdf11c657276bdee2ff39a80f1f71801fb7453b9db6fac332248d187bb6c4d0d130c54b4dc4f6cb328281d905510e2da72447f0124883f0cc600",
+          "6b89f8e77ecb1c584a9e4b0c07fd272d07eb193deb221442f95a338d99e9460c7d6fe6d8788f99a2f86a2d9e6f07cca4016b88793bd3003a4734410ab142ff2000",
+          "6d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef6547109176f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df1100",
+          "6d8d7fff41b8193c5d6285299a6279c29e6b8dd14a0c37cba7da20ef6547109176f3c9d42f93f975440c6009ac193bb37565d77e787d7bce4e0b7dec17a5df1100"
+        ]
+      },
+      "expected": {
+        "rust_error": "LadderLength",
+        "ts_error": "LadderLengthError"
+      }
+    },
+    {
+      "id": "negative-dust",
+      "description": "One sat under the smallest collateral of these scripts.",
+      "kind": "negative",
+      "input": {
+        "base": "amounts-6581-p2wsh-to-p2tr",
+        "mutation": "dust",
+        "change": {
+          "collateral_sats": "6580"
+        },
+        "target": "ladder_amounts"
+      },
+      "expected": {
+        "rust_error": "LadderAmountTooSmall",
+        "ts_error": "LadderAmountTooSmallError"
+      }
+    },
+    {
+      "id": "negative-payout-p2pkh",
+      "description": "A P2PKH payout script.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "payout",
+        "change": {
+          "payout_spk": "76a91406d635b8d61118f009320ab9c55603c07c1b6e5e88ac"
+        },
+        "target": "output_script"
+      },
+      "expected": {
+        "rust_error": "InvalidPayoutScript",
+        "ts_error": "InvalidLadderScriptError"
+      }
+    },
+    {
+      "id": "negative-payout-vault",
+      "description": "The payout script is the vault script.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "payout",
+        "change": {
+          "payout_spk": "00204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea4"
+        },
+        "target": "output_script"
+      },
+      "expected": {
+        "rust_error": "InvalidPayoutScript",
+        "ts_error": "InvalidLadderScriptError"
+      }
+    },
+    {
+      "id": "negative-payout-keeper",
+      "description": "The payout script is the keeper script.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "payout",
+        "change": {
+          "payout_spk": "00208e7188a7aea14a0b97ed4fab0392a20af6d027150d053dec9ad4920afc3fb2df"
+        },
+        "target": "output_script"
+      },
+      "expected": {
+        "rust_error": "InvalidPayoutScript",
+        "ts_error": "InvalidLadderScriptError"
+      }
+    },
+    {
+      "id": "negative-keeper-p2pkh",
+      "description": "A P2PKH keeper script.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "keeper_script",
+        "change": {
+          "keeper_spk": "76a91406d635b8d61118f009320ab9c55603c07c1b6e5e88ac"
+        },
+        "target": "output_script"
+      },
+      "expected": {
+        "rust_error": "InvalidKeeperScript",
+        "ts_error": "InvalidLadderScriptError"
+      }
+    },
+    {
+      "id": "negative-two-vault-outputs",
+      "description": "A deposit transaction with two outputs to the vault script.",
+      "kind": "negative",
+      "input": {
+        "base": "tx-main-rung-3",
+        "mutation": "two_vault_outputs",
+        "change": {
+          "vault_outputs": 2
+        },
+        "target": "funding_tx",
+        "raw_tx": "02000000017e2f66f997f1ca5af05e74ca04dc5d4d4d59ce3f3f9ac078e85a016b56648f640000000000ffffffff02a0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea4a0860100000000002200204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea400000000",
+        "vault_spk": "00204d2f843e55521e383190576e4a6f3bc2c3926d86be405e6d967adf1560175ea4"
+      },
+      "expected": {
+        "rust_error": "VaultOutputAmbiguous",
+        "ts_error": null
+      }
+    }
+  ]
+}

@@ -101,11 +101,11 @@ Figures are as reported by the linked post-mortems, announcements and press cove
 | Merkle proof against a stored header, 64-byte transaction refusal | Live | A transaction is accepted only if it is in a block the light client already accepted |
 | Confirmation depth | Live, set per deployment | 6 confirmations planned on mainnet |
 | Exposure caps | Global cap live, per-borrower cap planned | Bound what any verification failure could cost lenders |
-| Proof-depth binding | Planned | Close known SPV edge cases |
+| Proof-depth binding | Built, on testnet since 2026-12-30 | Binds a Merkle branch to the transaction index and the block's recorded tree depth |
 | Median-time-past | Built, on testnet since 2026-11-19 | Rejects a header not later than the median time of the 11 blocks before it, from the 11th block after the checkpoint |
 | On-chain freshness rule | Live | Borrows and liquidations are refused when the light client's tip header is older than six hours (admin-set, 1 to 48 hours) |
 | Multiple relayers, permissionless submission | Planned for mainnet | Any honest relayer keeps the light client live |
-| Independent monitor with automatic pause of new loans | Built, not yet running | A separate service, sharing no code with the relayer or the verifier, checks the light client against a quorum of independent Bitcoin sources (checkpoint, tip lag, canonical chain, chainwork, reorgs, relayer health, configuration changes), re-verifies every credited deposit on Bitcoin, watches each loan's collateral until it is released, and flags borrow anomalies. On a critical finding it can pause new deposits, borrows and USDC supply through a guardian role that can do nothing else; only the admin unpauses. The testnet instances deployed on 2026-11-19 predate the guardian role. Procedures: [Watchtower runbook](/architecture/watchtower-runbook) |
+| Independent monitor with automatic pause of new loans | Built, not yet running | A separate service, sharing no code with the relayer or the verifier, checks the light client against a quorum of independent Bitcoin sources (checkpoint, tip lag, canonical chain, chainwork, reorgs, relayer health, configuration changes), re-verifies every credited deposit on Bitcoin, watches each loan's collateral until it is released, and flags borrow anomalies. On a critical finding it can pause new deposits, borrows and USDC supply through a guardian role that can do nothing else; only the admin unpauses. The testnet instance has the role but no guardian set. Procedures: [Watchtower runbook](/architecture/watchtower-runbook) |
 
 ---
 

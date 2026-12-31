@@ -40,6 +40,7 @@ let t: number;
 function appWith(overrides: Partial<ProofRouterDeps>) {
   const router = createProofRouter({
     lightClientTip: async () => undefined,
+    ensureBlockDepth: async () => undefined,
     rateLimit: 1_000,
     rateWindowMs: 60_000,
     cacheMaxEntries: 100,
@@ -376,5 +377,55 @@ describe('cachedTipReader', () => {
   test('a failed read resolves to undefined', async () => {
     const tip = cachedTipReader(() => Promise.reject(new Error('rpc down')), 5_000);
     await expect(tip()).resolves.toBeUndefined();
+  });
+});
+
+describe('block tree depth', () => {
+  test('records the depth of the proof block, in internal byte order, before a 200', async () => {
+    const ensureBlockDepth = jest.fn().mockResolvedValue(1);
+    const { app } = appWith({ build: jest.fn().mockResolvedValue(bundle()), lightClientTip: async () => BLOCK + 9, ensureBlockDepth });
+
+    const res = await request(app).get(`/spv-proof/${TXID}?confirmations=1`);
+
+    expect(res.status).toBe(200);
+    expect(ensureBlockDepth).toHaveBeenCalledWith('dd'.repeat(32));
+  });
+
+  test('503 block_depth_unavailable with Retry-After when the depth cannot be recorded', async () => {
+    const ensureBlockDepth = jest.fn().mockRejectedValue(new Error('register_block_depth timed out'));
+    const { app } = appWith({ build: jest.fn().mockResolvedValue(bundle()), ensureBlockDepth });
+
+    const res = await request(app).get(`/spv-proof/${TXID}?confirmations=1`);
+
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('10');
+    expect(res.body).toMatchObject({ error: 'block_depth_unavailable', retryAfterSeconds: 10 });
+    expect(res.body.message).toContain('register_block_depth timed out');
+  });
+
+  test('a cached proof still checks the depth on every answer', async () => {
+    const ensureBlockDepth = jest.fn().mockRejectedValueOnce(new Error('rpc down')).mockResolvedValue(1);
+    const build = jest.fn().mockResolvedValue(bundle());
+    const { app } = appWith({ build, ensureBlockDepth });
+
+    expect((await request(app).get(`/spv-proof/${TXID}?confirmations=1`)).status).toBe(503);
+    expect((await request(app).get(`/spv-proof/${TXID}?confirmations=1`)).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(1);
+  });
+
+  test('not asked while the light client does not hold the block', async () => {
+    const ensureBlockDepth = jest.fn();
+    const { app } = appWith({ build: jest.fn().mockResolvedValue(bundle()), lightClientTip: async () => BLOCK - 1, ensureBlockDepth });
+
+    expect((await request(app).get(`/spv-proof/${TXID}?confirmations=1`)).status).toBe(409);
+    expect(ensureBlockDepth).not.toHaveBeenCalled();
+  });
+
+  test('not asked for an answer other than a proof', async () => {
+    const ensureBlockDepth = jest.fn();
+    const { app } = appWith({ build: jest.fn().mockRejectedValue(new UnconfirmedTxError(TXID)), ensureBlockDepth });
+
+    expect((await request(app).get(`/spv-proof/${TXID}`)).status).toBe(404);
+    expect(ensureBlockDepth).not.toHaveBeenCalled();
   });
 });

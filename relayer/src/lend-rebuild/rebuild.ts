@@ -99,7 +99,7 @@ export async function rebuildLendState(deps: RebuildDeps): Promise<RebuildReport
   const tempPath = path.join(workDir, "lend-events.db");
   const temp = openLendEventStore(tempPath);
   try {
-    if (archive) temp.commit(archive.rows, archive.cursor);
+    if (archive) temp.commit(contractId, archive.rows, archive.cursor);
     const catchUp = async () => {
       for (let i = 0; i < MAX_CYCLES; i++) {
         if (await runLendEventsCycle({ server, contractId, store: temp, deployLedger, decodeEvent })) return;
@@ -133,7 +133,7 @@ export async function rebuildLendState(deps: RebuildDeps): Promise<RebuildReport
       };
       if (dryRun) return report;
 
-      const cursor = temp.readCursor();
+      const cursor = temp.readCursor(contractId);
       if (!cursor) throw new Error("the replay finished with no cursor");
       const finished = path.join(workDir, "finished.db");
       temp.exportTo(finished);

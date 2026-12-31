@@ -54,6 +54,7 @@ export const WRITZ_LEND_ERRORS: Readonly<Record<number, string>> = Object.freeze
   43: "SettlementDeadlineNotReached",
   44: "RungCosigned",
   45: "InvalidKeeperScript",
+  46: "NothingToClaim",
   60: "LadderMissing",
   61: "LadderLength",
   62: "LadderSignatureInvalid",

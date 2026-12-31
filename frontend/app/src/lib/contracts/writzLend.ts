@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { Address, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
-import { Client, type Position as RawPosition, type ProtocolState } from "@/lib/contracts/writzLendGenerated";
+import { Client, type PoolTotals, type Position as RawPosition, type ProtocolState } from "@/lib/contracts/writzLendGenerated";
 import { config, requireContract } from "@/config";
 
 /**
@@ -47,7 +47,7 @@ const LEDGERS_PER_YEAR = 6_311_520n;
 /** The fields of `ProtocolState` interest accrual reads. */
 export type RateState = Pick<
   ProtocolState,
-  "borrow_index" | "supply_index" | "index_ledger" | "total_borrowed" | "total_scaled_supply"
+  "borrow_index" | "supply_index" | "index_ledger" | "total_borrowed" | "total_scaled_supply" | "total_pending_liquidation"
 >;
 
 export function totalSupplyAssets(p: Pick<RateState, "total_scaled_supply">, supplyIndex: bigint): bigint {
@@ -95,8 +95,8 @@ export function debtAt(p: Pick<RawPosition, "usdc_debt" | "debt_index">, borrowI
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
-/** `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
-export type ChainPositionStatus = "active" | "closed" | "liquidated" | "defaulted";
+/** `liquidating`: the liquidator's USDC is in escrow until its transaction is proven on Bitcoin; the debt is frozen and cannot be repaid. `defaulted`: unpaid past the liquidation cutoff and written off; the debt is gone and the BTC is the borrower's to reclaim through the timelock. */
+export type ChainPositionStatus = "active" | "closed" | "liquidating" | "liquidated" | "defaulted";
 
 /** A `writz-lend` position as the chain holds it, with its debt brought up to the latest ledger. */
 export interface ChainPosition {
@@ -125,20 +125,21 @@ export interface ChainPosition {
 const STATUS: Record<RawPosition["status"]["tag"], ChainPositionStatus> = {
   Active: "active",
   Closed: "closed",
+  Liquidating: "liquidating",
   Liquidated: "liquidated",
   Defaulted: "defaulted",
 };
 
-/** Pure: shapes a raw `get_position` result, projecting its debt to `ledger`. */
+/** Pure: shapes a raw `get_position` result, projecting an active loan's debt to `ledger`; no other earns interest. */
 export function toChainPosition(raw: RawPosition, proto: RateState, ledger: number): ChainPosition {
-  const { borrowIndex } = projectRates(proto, ledger);
+  const status = STATUS[raw.status.tag];
   return {
     txid: displayTxid(raw.btc_txid),
     vout: raw.collateral_vout,
-    status: STATUS[raw.status.tag],
+    status,
     depositor: raw.depositor,
     collateralSats: BigInt(raw.btc_satoshis),
-    debtStroops: debtAt(raw, borrowIndex),
+    debtStroops: status === "active" ? debtAt(raw, projectRates(proto, ledger).borrowIndex) : raw.usdc_debt,
     storedDebtStroops: raw.usdc_debt,
     timelockHeight: raw.timelock_height,
     maturityHeight: raw.maturity_height,
@@ -156,8 +157,31 @@ export async function latestLedger(): Promise<number> {
   return (await server().getLatestLedger()).sequence;
 }
 
-export async function getProtocolState(): Promise<ProtocolState> {
-  return (await writzLendClient().get_protocol_state()).result;
+type Simulated = { simulationData: { result: { retval: xdr.ScVal } } };
+
+/**
+ * `fields` of the struct a read returned, by name. The generated client
+ * decodes a struct by position, so its `result` is wrong against a deployed
+ * contract whose struct has other fields. `added` is zero where the contract
+ * predates it; any other missing field is an error.
+ */
+function structByName<T>(tx: Simulated, fields: readonly (keyof T & string)[], added: keyof T & string): T {
+  const raw = scValToNative(tx.simulationData.result.retval) as Record<string, unknown> | null;
+  const value = (f: string) => {
+    const v = raw?.[f] ?? (raw && f === added ? 0n : undefined);
+    if (v === undefined) throw new Error(`writz-lend returned no ${f}`);
+    return v;
+  };
+  return Object.fromEntries([...fields, added].map((f) => [f, value(f)])) as T;
+}
+
+/** The stored protocol state interest is projected from. */
+export async function getProtocolState(client: Pick<Client, "get_protocol_state"> = writzLendClient()): Promise<RateState> {
+  return structByName<RateState>(
+    await client.get_protocol_state(),
+    ["borrow_index", "supply_index", "index_ledger", "total_borrowed", "total_scaled_supply"],
+    "total_pending_liquidation",
+  );
 }
 
 // Outputs probed for a position known only by its txid: the most keys one
@@ -217,11 +241,11 @@ export async function readPosition(
 ): Promise<ChainPosition | null> {
   const [pos, proto, ledger] = await Promise.all([
     reads.client.get_position({ outpoint: positionOutpoint({ txid: txidDisplay, vout }) }),
-    reads.client.get_protocol_state(),
+    getProtocolState(reads.client),
     reads.latestLedger(),
   ]);
   if (!pos.result) return null;
-  const chain = toChainPosition(pos.result, proto.result, ledger);
+  const chain = toChainPosition(pos.result, proto, ledger);
   if (chain.txid !== txidDisplay.toLowerCase() || chain.vout !== vout) throw new Error("PositionMismatch");
   return chain;
 }
@@ -240,7 +264,7 @@ export interface PoolState {
   totalSupplied: bigint;
   /** USDC borrowed across all open loans, interest included, in stroops. */
   totalBorrowed: bigint;
-  /** Liquidity available to borrow (`supplied - borrowed`), in stroops. */
+  /** Liquidity available to borrow (`supplied - borrowed`, less the debt pending in a liquidation), in stroops. */
   available: bigint;
 }
 
@@ -248,7 +272,8 @@ export interface PoolState {
 export function poolStateAt(proto: RateState, ledger: number): PoolState {
   const { supplyIndex, totalBorrowed } = projectRates(proto, ledger);
   const totalSupplied = totalSupplyAssets(proto, supplyIndex);
-  const available = totalSupplied > totalBorrowed ? totalSupplied - totalBorrowed : 0n;
+  const out = totalBorrowed + proto.total_pending_liquidation;
+  const available = totalSupplied > out ? totalSupplied - out : 0n;
   return { totalSupplied, totalBorrowed, available };
 }
 
@@ -264,10 +289,15 @@ export interface LendPoolState extends PoolState {
   borrowRateBp: bigint;
 }
 
-export async function getLendPool(): Promise<LendPoolState> {
-  const client = writzLendClient();
+export async function getLendPool(
+  client: Pick<Client, "get_pool_totals" | "get_borrow_rate_bp"> = writzLendClient(),
+): Promise<LendPoolState> {
   const [totals, rate] = await Promise.all([client.get_pool_totals(), client.get_borrow_rate_bp()]);
-  const t = totals.result;
+  const t = structByName<PoolTotals>(
+    totals,
+    ["total_supply_assets", "total_borrowed", "reserve_usdc", "available"],
+    "pending_liquidation",
+  );
   return { totalSupplied: t.total_supply_assets, totalBorrowed: t.total_borrowed, available: t.available, borrowRateBp: rate.result };
 }
 

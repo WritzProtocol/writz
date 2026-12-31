@@ -23,6 +23,7 @@ import { decodeLendEvent } from "../lend-events/decode.js";
 import type { LendEventsCycleDeps } from "../lend-events/poller.js";
 import { lendEventsDbPath } from "../lend-events/store.js";
 import { openReleaseStore, watcherDbPath } from "../repay-watcher/release-store.js";
+import { totalScaledSupplyOf } from "./protocol-state.js";
 import { RebuildMismatch, rebuildLendState, type ArchiveSource, type RebuildServer } from "./rebuild.js";
 import { outpointKey, type PositionOutpoint } from "./replay.js";
 import type { LendChainReader } from "./verify.js";
@@ -41,7 +42,7 @@ function chainReader(client: WritzLendClient): LendChainReader {
     positionStatus: async (position) =>
       (await client.get_position({ outpoint: outpoint(position) })).result?.status.tag ?? null,
     scaledSupply: async (lender) => (await client.get_supply_position({ lender })).result.scaled,
-    totalScaledSupply: async () => (await client.get_protocol_state()).result.total_scaled_supply,
+    totalScaledSupply: async () => totalScaledSupplyOf((await client.get_protocol_state()).simulationData.result.retval),
     hasRelease: async (position) =>
       Boolean((await client.get_release_psbt({ outpoint: outpoint(position) })).result),
     escrowStatus: async (position) =>

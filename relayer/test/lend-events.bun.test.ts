@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { Database } from "bun:sqlite";
 import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { decodeLendEvent, decodeRawXdr, type RawLendEvent } from "../src/lend-events/decode";
 import { runLendEventsCycle, type LendEventsCycleDeps } from "../src/lend-events/poller";
@@ -332,6 +333,35 @@ describe("runLendEventsCycle", () => {
     expect(server.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ startLedger: DEPLOY_LEDGER })] as never);
   });
 
+  test("a new contract is read from its deployment ledger, and keeps the rows of the previous one", async () => {
+    const store = fresh();
+    await cycle(store, pages({ events: [supply(1)], cursor: cursorN(1) }, { events: [], cursor: cursorN(9) }));
+    const server = pages({ events: [supply(2)], cursor: cursorN(2) }, { events: [], cursor: cursorN(3) });
+    await runLendEventsCycle({
+      server,
+      contractId: "CNEXT",
+      store,
+      deployLedger: DEPLOY_LEDGER + 1,
+      decodeEvent: decodeLendEvent as LendEventsCycleDeps["decodeEvent"],
+    });
+    expect(server.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ startLedger: DEPLOY_LEDGER + 1 })] as never);
+    expect(store.lastLedger("CNEXT")).toBe(102);
+    expect(store.snapshot("CNEXT").cursor).toBe(cursorN(3));
+    expect(store.list(CONTRACT)).toHaveLength(1);
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(9));
+  });
+
+  test("a single cursor from an older build is not used, because it names no contract", async () => {
+    const file = dbFile();
+    const old = new Database(file);
+    old.exec("CREATE TABLE lend_events_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), cursor TEXT NOT NULL)");
+    old.run("INSERT INTO lend_events_cursor (id, cursor) VALUES (1, ?)", [cursorN(9)]);
+    old.close();
+    const server = pages({ events: [], cursor: cursorN(1) });
+    await cycle(openLendEventStore(file), server);
+    expect(server.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ startLedger: DEPLOY_LEDGER })] as never);
+  });
+
   test("an empty archive with no deployment ledger refuses to start", async () => {
     const store = fresh();
     const server = pages({ events: [], cursor: cursorN(1) });
@@ -356,7 +386,7 @@ describe("runLendEventsCycle", () => {
     );
     await cycle(store, server);
     expect(store.list(CONTRACT).map((r) => r.name)).toEqual(["repay_full", "supply"]);
-    expect(store.readCursor()).toBe(cursorN(3));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(3));
     expect(store.lastLedger(CONTRACT)).toBe(103);
     expect(server.getEvents).toHaveBeenCalledTimes(3);
   });
@@ -383,11 +413,11 @@ describe("runLendEventsCycle", () => {
 
   test("a malformed event stops the page with nothing written", async () => {
     const store = fresh();
-    store.commit([], cursorN(5));
+    store.commit(CONTRACT, [], cursorN(5));
     const bad = { ...supply(2), topic: [sym("supply")] };
     await expect(cycle(store, pages({ events: [repayFull(1), bad], cursor: cursorN(6) }))).rejects.toThrow("no subject");
     expect(store.list(CONTRACT)).toEqual([]);
-    expect(store.readCursor()).toBe(cursorN(5));
+    expect(store.readCursor(CONTRACT)).toBe(cursorN(5));
   });
 
   test("a failure between two pages keeps the first and resumes after it", async () => {
@@ -402,7 +432,7 @@ describe("runLendEventsCycle", () => {
     };
     await expect(cycle(store, server)).rejects.toThrow("ledger range");
     const reopened = openLendEventStore(file);
-    expect(reopened.readCursor()).toBe(cursorN(1));
+    expect(reopened.readCursor(CONTRACT)).toBe(cursorN(1));
     const next = pages({ events: [supply(2)], cursor: cursorN(2) }, { events: [], cursor: cursorN(3) });
     await cycle(reopened, next);
     expect(next.getEvents.mock.calls[0]).toEqual([expect.objectContaining({ cursor: cursorN(1) })] as never);

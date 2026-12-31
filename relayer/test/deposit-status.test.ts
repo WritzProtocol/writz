@@ -38,6 +38,7 @@ function deps(overrides: Partial<DepositStatusRouterDeps> = {}): Partial<Deposit
     registration: jest.fn().mockResolvedValue(NOT_REGISTERED),
     submission: jest.fn().mockRejectedValue(new Error('no stellarTx was named')),
     lightClientTip: jest.fn().mockResolvedValue(100),
+    ensureBlockDepth: jest.fn().mockResolvedValue(1),
     warm: jest.fn().mockResolvedValue(undefined),
     notConfiguredReason: null,
     rateLimit: 1000,
@@ -604,5 +605,40 @@ describe('PositionEventIndex', () => {
   test('ledgerOfCursor reads the ledger from the TOID', () => {
     expect(ledgerOfCursor(cursorForLedger(5_382_891))).toBe(5_382_891);
     expect(ledgerOfCursor('0023119345097900031-4294967295')).toBe(5_382_891);
+  });
+});
+
+describe('GET /deposit-status/:txid - block tree depth', () => {
+  const BLOCK_DISPLAY = '201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201';
+  const BLOCK_INTERNAL = '0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20';
+  const inBlock = { confirmed: true, block_height: 100, block_hash: BLOCK_DISPLAY, block_time: 1 };
+
+  test('ready only after the block depth is recorded, asked in internal byte order', async () => {
+    const d = deps({ bitcoinTx: jest.fn().mockResolvedValue(inBlock) });
+    const res = await get(d);
+    expect(res.status).toBe(200);
+    expect(res.body.stage).toBe('ready');
+    expect(d.ensureBlockDepth).toHaveBeenCalledWith(BLOCK_INTERNAL);
+  });
+
+  test('503 block_depth_unavailable with Retry-After when the depth cannot be recorded', async () => {
+    const d = deps({
+      bitcoinTx: jest.fn().mockResolvedValue(inBlock),
+      ensureBlockDepth: jest.fn().mockRejectedValue(new Error('register_block_depth failed')),
+    });
+    const res = await get(d);
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('10');
+    expect(res.body).toMatchObject({ error: 'block_depth_unavailable', retryAfterSeconds: 10 });
+  });
+
+  test('not asked before the proof is ready, nor once the deposit is registered', async () => {
+    const confirming = deps({ bitcoinTx: jest.fn().mockResolvedValue(inBlock), lightClientTip: jest.fn().mockResolvedValue(99) });
+    expect((await get(confirming)).body.stage).toBe('confirming');
+    expect(confirming.ensureBlockDepth).not.toHaveBeenCalled();
+
+    const verified = deps({ bitcoinTx: jest.fn().mockResolvedValue(inBlock), registration: jest.fn().mockResolvedValue(REGISTERED) });
+    expect((await get(verified)).body.stage).toBe('verified');
+    expect(verified.ensureBlockDepth).not.toHaveBeenCalled();
   });
 });

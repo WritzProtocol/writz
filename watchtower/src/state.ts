@@ -13,7 +13,8 @@ import type { FindingSource, Severity } from "./checks/types.ts";
  * configuration events and the last configuration entry hashes; W11 what it
  * last found for each position's collateral; W12 each position's timelock
  * height, the write-offs it sent, the fees its key signed for over the
- * last day, each position's failed sends and the run of failed sends. In pause mode the guardian keeps
+ * last day, each position's failed sends and the run of failed sends; W14
+ * the liquidations it follows. In pause mode the guardian keeps
  * every incident it paused for, so a restart never pauses twice for one.
  */
 
@@ -143,6 +144,8 @@ export interface LoanRecord {
   timelockHeight: number | null;
   /** `Closed`, `Liquidated` or `Defaulted` once read so: it is not read again. */
   finalStatus: string | null;
+  /** Read as `Liquidating` the last time. */
+  liquidating: boolean;
 }
 
 /** A `write_off` transaction W12 sent and saw confirmed. */
@@ -189,6 +192,8 @@ interface DepositRow {
 }
 
 const LEND_CURSOR = "writz-lend.events";
+/** The writz-lend a state file belongs to. */
+const OWNER_MARKER = "writz-lend";
 
 export class StateStore {
   private readonly db: Database;
@@ -197,6 +202,10 @@ export class StateStore {
     if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
     this.db = new Database(file, { create: true, strict: true });
     this.db.exec("PRAGMA journal_mode = WAL");
+    const loanColumns = this.db.query<{ name: string }, []>("PRAGMA table_info(loans)").all();
+    if (loanColumns.length > 0 && !loanColumns.some((c) => c.name === "liquidating")) {
+      this.db.exec("ALTER TABLE loans ADD COLUMN liquidating INTEGER NOT NULL DEFAULT 0");
+    }
     const depositColumns = this.db.query<{ name: string }, []>("PRAGMA table_info(deposits)").all();
     if (depositColumns.length > 0 && !depositColumns.some((c) => c.name === "vout")) {
       throw new Error(
@@ -295,7 +304,15 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS loans (
         txid TEXT PRIMARY KEY,
         timelock_height INTEGER,
-        final_status TEXT
+        final_status TEXT,
+        liquidating INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS liquidations (
+        txid TEXT NOT NULL,
+        vout INTEGER NOT NULL,
+        opened_tip INTEGER NOT NULL,
+        ledger INTEGER NOT NULL,
+        PRIMARY KEY (txid, vout)
       );
       CREATE TABLE IF NOT EXISTS write_offs (
         txid TEXT PRIMARY KEY,
@@ -328,6 +345,20 @@ export class StateStore {
     // A deposit found clean before its block was recorded is verified again,
     // so the checks that need its block (W6) know it.
     this.db.exec("UPDATE deposits SET verdict = 'pending' WHERE verdict = 'clean' AND txid NOT IN (SELECT txid FROM deposit_blocks)");
+  }
+
+  /**
+   * Tie the file to one writz-lend, on its first start, and refuse it for any
+   * other: its cursor would skip what happened on the new contract before the
+   * change, and its deposits and loans are not that contract's. bitcoin-spv
+   * may change, since an admin can point the same writz-lend at another one.
+   */
+  claim(writzLendId: string): void {
+    const owner = this.textMarker(OWNER_MARKER);
+    if (owner === null) this.setTextMarker(OWNER_MARKER, writzLendId);
+    else if (owner !== writzLendId) {
+      throw new Error(`the state file belongs to writz-lend ${owner}, not ${writzLendId}: start the watchtower with a new one (WATCHTOWER_STATE_PATH)`);
+    }
   }
 
   lendCursor(): StoredCursor | null {
@@ -565,21 +596,48 @@ export class StateStore {
   /**
    * Every position W12 still follows: each deposit recorded, whatever its
    * W9 verdict, not yet read as closed, liquidated or written off, oldest
-   * deposit first, with its output index and its timelock height once read.
+   * deposit first, with its output index and what the last read found.
    */
   openLoans(): (LoanRecord & { vout: number })[] {
     return this.db
-      .query<{ txid: string; vout: number; timelock_height: number | null; final_status: string | null }, []>(
-        "SELECT d.txid, d.vout, l.timelock_height, l.final_status FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
+      .query<{ txid: string; vout: number; timelock_height: number | null; final_status: string | null; liquidating: number | null }, []>(
+        "SELECT d.txid, d.vout, l.timelock_height, l.final_status, l.liquidating FROM deposits d LEFT JOIN loans l ON l.txid = d.txid WHERE l.final_status IS NULL ORDER BY d.ledger, d.event_id",
       )
       .all()
-      .map((r) => ({ txid: r.txid, vout: r.vout, timelockHeight: r.timelock_height, finalStatus: r.final_status }));
+      .map((r) => ({ txid: r.txid, vout: r.vout, timelockHeight: r.timelock_height, finalStatus: r.final_status, liquidating: r.liquidating === 1 }));
   }
 
   setLoan(l: LoanRecord): void {
     this.db
-      .query("INSERT INTO loans (txid, timelock_height, final_status) VALUES (?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status")
-      .run(l.txid, l.timelockHeight, l.finalStatus);
+      .query("INSERT INTO loans (txid, timelock_height, final_status, liquidating) VALUES (?, ?, ?, ?) ON CONFLICT (txid) DO UPDATE SET timelock_height = excluded.timelock_height, final_status = excluded.final_status, liquidating = excluded.liquidating")
+      .run(l.txid, l.timelockHeight, l.finalStatus, l.liquidating ? 1 : 0);
+  }
+
+  /** Record a liquidation that was opened; a later one of the same position replaces it. */
+  recordLiquidation(l: { txid: string; vout: number; openedTip: number; ledger: number }): void {
+    this.db
+      .query(
+        "INSERT INTO liquidations (txid, vout, opened_tip, ledger) VALUES (?, ?, ?, ?) ON CONFLICT (txid, vout) DO UPDATE SET opened_tip = excluded.opened_tip, ledger = excluded.ledger WHERE excluded.ledger > ledger",
+      )
+      .run(l.txid, l.vout, l.openedTip, l.ledger);
+  }
+
+  /** Liquidations recorded and not seen settled or refunded, oldest first, then positions W12 last read as being liquidated without a recorded event. */
+  openLiquidations(): { txid: string; vout: number; openedTip: number | null }[] {
+    return this.db
+      .query<{ txid: string; vout: number; opened_tip: number | null }, []>(
+        `SELECT txid, vout, opened_tip, ledger FROM liquidations
+         UNION ALL
+         SELECT d.txid, d.vout, NULL, NULL FROM loans l JOIN deposits d ON d.txid = l.txid
+         WHERE l.liquidating = 1 AND NOT EXISTS (SELECT 1 FROM liquidations q WHERE q.txid = d.txid AND q.vout = d.vout)
+         ORDER BY ledger NULLS LAST, txid, vout`,
+      )
+      .all()
+      .map((r) => ({ txid: r.txid, vout: r.vout, openedTip: r.opened_tip }));
+  }
+
+  closeLiquidation(txid: string, vout: number): void {
+    this.db.query("DELETE FROM liquidations WHERE txid = ? AND vout = ?").run(txid, vout);
   }
 
   /** Record a confirmed write-off; the first one recorded for a position is kept. */

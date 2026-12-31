@@ -348,6 +348,25 @@ export function BitcoinStep({ m }: { m: JourneyModel }) {
             detail={<span className="mono">{shortAddress(b.address, 8, 6)}</span>}
           />
           {b.balance?.kind === "checking" && <Status>Checking your balance</Status>}
+          {/* Shown here because the review step needs a lock address to open. */}
+          {m.review.lockFailed && (
+            <Notice
+              tone="warning"
+              label="No lock address yet"
+              actions={
+                <>
+                  <button type="button" className={ui.btn("gold")} onClick={m.review.retryLock}>
+                    Try again
+                  </button>
+                  <button type="button" className={ui.btn("line")} onClick={b.useOther}>
+                    Use a different wallet
+                  </button>
+                </>
+              }
+            >
+              Couldn&apos;t build your lock address from the Bitcoin block height and your wallet&apos;s key. No BTC was sent.
+            </Notice>
+          )}
           {short && b.balance?.kind === "ok" && (
             <Notice
               tone="warning"
@@ -435,18 +454,9 @@ export function ReviewStep({ m }: { m: JourneyModel }) {
         <div>
           <dt>To your lock address</dt>
           <dd>
-            {r.lockFailed ? (
-              <span className={bj.actions}>
-                <span>Can&apos;t read the Bitcoin block height to build your lock address.</span>
-                <button type="button" className={ui.btn("line", "sm")} onClick={r.retryLock}>
-                  Try again
-                </button>
-              </span>
-            ) : (
-              <span className={ui.cx("mono", bj.addr)}>
-                {r.lockAddress ?? (m.bitcoin.address ? "Checking..." : `Connect ${m.bitcoin.walletName} first`)}
-              </span>
-            )}
+            <span className={ui.cx("mono", bj.addr)}>
+              {r.lockAddress ?? (m.bitcoin.address ? "Checking..." : `Connect ${m.bitcoin.walletName} first`)}
+            </span>
             <div className={bj.tools}>
               {r.lockAddress && (
                 <CopyButton value={r.lockAddress} className={ui.btn("default", "sm")} />

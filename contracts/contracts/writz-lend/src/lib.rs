@@ -2,6 +2,8 @@
 
 mod error;
 mod events;
+mod ladder;
+mod liquidation;
 mod loss;
 mod oracle;
 mod rates;
@@ -14,9 +16,11 @@ mod test;
 use error::WritzLendError;
 use events::{
     BorrowEvent, BorrowTimelockMarginSetEvent, DepositEvent, EntryTtlSetEvent, GuardianPausedEvent,
-    GuardianSetEvent, LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent,
-    OracleSetEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, SpvContractSetEvent,
-    SupplyEvent, WithdrawEvent, WrittenOffEvent,
+    GuardianSetEvent, KeeperRefundClaimedEvent, LadderStoredEvent, LiquidationOpenedEvent,
+    LiquidationRefundedEvent, LiquidationSettledEvent,
+    LossCoveredEvent, MaxTipAgeSetEvent, MaxTotalBorrowedSetEvent, OracleSetEvent,
+    OvershootClaimedEvent, PausedSetEvent, RelayerSetEvent, RepayEvent, RepayFullEvent, RungCosignedEvent,
+    SpvContractSetEvent, SupplyEvent, WithdrawEvent, WrittenOffEvent,
 };
 use oracle::{collateral_value_stroops, get_btc_price_stroops, health_ratio_bp};
 use rates::{borrow_rate_bp, supply_rate_bp, total_supply_assets};
@@ -25,18 +29,20 @@ use soroban_sdk::{
     Vec,
 };
 use spv_types::{btc_parser, key_proof, script, Outpoint, SpvVerificationResult, TipStatus};
-use storage::{get_config, get_position, get_protocol, get_release_psbt, get_supply_balance,
-               set_config, set_position, set_protocol, set_release_psbt, set_supply_balance};
-use types::{
-    Config, Escrow, KeeperInfo, LadderView, LiquidationQuote, LiquidationReceipt, LiquidationTrigger,
-    PoolTotals, Position, PositionStatus, ProtocolState, SupplyPosition,
-};
+use storage::{create_position, get_config, get_escrow, get_ladder, get_position, get_protocol, get_release_psbt,
+               get_rung_cosignature, get_supply_balance, has_ladder, ladder_window, set_config, set_escrow,
+               set_position, set_protocol, set_release_psbt, set_rung_cosignature, set_supply_balance};
+use types::{Config, Escrow, EscrowStatus, KeeperInfo, Ladder, LadderView, LiquidationQuote, LiquidationReceipt,
+            LiquidationTrigger, PoolTotals, Position, PositionStatus, ProtocolState, RungCosignature, SupplyPosition};
 
 /// Highest `min_confirmations` the constructor accepts (the relayer serves
 /// SPV proofs for 1 to 20 confirmations).
 pub const MAX_MIN_CONFIRMATIONS: u32 = 20;
-/// Lowest `min_deposit_satoshis` the constructor accepts.
-pub const MIN_DEPOSIT_FLOOR_SATS: u64 = 1_000;
+/// Lowest `min_deposit_satoshis` the constructor accepts: the smallest deposit
+/// whose 10 liquidation transactions keep every output above the dust limit,
+/// whatever script the borrower is paid to. A lower minimum would accept
+/// Bitcoin into a script that `deposit` then refuses.
+pub const MIN_DEPOSIT_FLOOR_SATS: u64 = 6_581;
 pub use storage::{LEDGERS_PER_DAY, MAX_ENTRY_TTL_LEDGERS, MIN_ENTRY_TTL_LEDGERS};
 
 // Time ordering between a loan and its Bitcoin timelock H. The recovery path
@@ -55,9 +61,14 @@ pub const DEFAULT_BORROW_TIMELOCK_MARGIN_BLOCKS: u32 = 4_320;
 /// liquidation is accepted: `liquidate` requires
 /// `H >= tip + LIQUIDATION_CUTOFF_BLOCKS`.
 pub const LIQUIDATION_CUTOFF_BLOCKS: u32 = 288;
-/// Default oldest age, in seconds, of the `bitcoin-spv` tip that `borrow`
-/// and `liquidate` will measure a timelock against: of its header time for
-/// both, and for `borrow` also of the ledger time the tip last changed.
+/// Blocks (about 1 day) after a liquidation opens from which
+/// `refund_liquidation` accepts it, if its rung is still not co-signed.
+/// Below `LIQUIDATION_CUTOFF_BLOCKS`, so the deadline is always at least 144
+/// blocks before the timelock height.
+pub const SETTLEMENT_WINDOW_BLOCKS: u32 = 144;
+/// Default oldest age, in seconds, of the `bitcoin-spv` tip that `borrow`,
+/// `liquidate` and `refund_liquidation` will rely on: of its header time for
+/// all, and for `borrow` also of the ledger time the tip last changed.
 pub const DEFAULT_MAX_TIP_AGE_SECS: u64 = 6 * 60 * 60;
 /// Bounds of `set_max_tip_age`: 1 to 48 hours.
 pub const MIN_MAX_TIP_AGE_SECS: u64 = 60 * 60;
@@ -97,7 +108,7 @@ impl WritzLendContract {
     ///                       1..=`MAX_MIN_CONFIRMATIONS`.
     /// - `min_deposit_satoshis` - Smallest deposit output accepted (100,000
     ///                       on mainnet). At least `MIN_DEPOSIT_FLOOR_SATS`,
-    ///                       so a release fee cannot consume the deposit.
+    ///                       so every liquidation transaction can be built.
     /// - `entry_ttl_ledgers` - How long each per-user entry (a deposit's
     ///                       `Position`, a lender's supply balance, a release
     ///                       PSBT) is kept live, in ledgers, from when it is
@@ -175,13 +186,21 @@ impl WritzLendContract {
     /// 2. Calls the `bitcoin-spv` contract to verify the transaction inclusion,
     ///    and requires the timelock to lie 1,008..=105,000 blocks above the
     ///    block that confirmed the deposit.
-    /// 3. Parses the raw transaction on-chain to find the P2WSH output matching
-    ///    `p2wsh_script_pubkey` and read the deposited satoshi amount, then
-    ///    records that output in the `bitcoin-spv` replay registry, so it can
+    /// 3. Parses the raw transaction on-chain to find the one P2WSH output
+    ///    matching `p2wsh_script_pubkey` and read the deposited satoshi
+    ///    amount.
+    /// 4. Rebuilds the 10 liquidation transactions of that output and requires
+    ///    `ladder` to hold the depositor's signature over each.
+    /// 5. Records the output in the `bitcoin-spv` replay registry, so it can
     ///    never back a position in this or any other Writz pool again.
-    /// 4. Creates a `Position` entry in persistent storage.
+    /// 6. Creates the `Position` and `Ladder` entries in persistent storage.
     ///
     /// After this call succeeds the user can borrow USDC against the position.
+    ///
+    /// The stored signatures are public, and each needs only the protocol key's
+    /// signature to spend the output, from this call until the Bitcoin is
+    /// spent, also after the position is closed. A rung pays only the keeper
+    /// and `payout_spk`, in its own shares.
     ///
     /// # Parameters
     /// - `depositor`          - Stellar address of the depositor (must authorize).
@@ -201,6 +220,18 @@ impl WritzLendContract {
     ///                          the redeem script and return address without
     ///                          a separate off-chain store. Must differ
     ///                          from the protocol key (`UserKeyIsProtocolKey`).
+    /// - `key_sig`            - Bitcoin signed message by `user_pubkey` over this
+    ///                          contract, `depositor` and the txid
+    ///                          (`spv_types::key_proof`).
+    /// - `payout_spk`         - Bitcoin output script the depositor's remainder
+    ///                          is paid to if the position is liquidated:
+    ///                          P2WPKH, P2WSH or P2TR, and neither the deposit
+    ///                          script nor the keeper's. The contract cannot
+    ///                          tell whether the depositor can spend it.
+    /// - `ladder`             - Signature by `user_pubkey` over each of the 10
+    ///                          liquidation transactions, in rung order, each
+    ///                          `r || s || recovery_id` with a low s
+    ///                          (`spv_types::ladder`).
     pub fn deposit(
         env: Env,
         depositor: Address,
@@ -215,7 +246,6 @@ impl WritzLendContract {
         payout_spk: Bytes,
         ladder: Vec<BytesN<65>>,
     ) -> Result<Outpoint, WritzLendError> {
-        let _ = (payout_spk, ladder);
         depositor.require_auth();
 
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -255,18 +285,7 @@ impl WritzLendContract {
         }
 
         // 1. Cross-contract SPV verification.
-        let spv_result: SpvVerificationResult = env.invoke_contract(
-            &config.spv_contract,
-            &Symbol::new(&env, "verify_transaction"),
-            (
-                block_hash,
-                merkle_proof,
-                tx_index,
-                raw_tx.clone(),
-                config.min_confirmations,
-            )
-                .into_val(&env),
-        );
+        let spv_result = verify_inclusion(&env, &config, block_hash, merkle_proof, tx_index, raw_tx.clone());
         let txid = spv_result.txid;
 
         // The CLTV escape hatch must not be an instant exit, nor absurdly
@@ -285,41 +304,25 @@ impl WritzLendContract {
 
         // 2. Parse the raw transaction on-chain to find the P2WSH output, and
         //    reject an output that already backs a position here.
-        let (vout, btc_satoshis) =
-            btc_parser::find_output(&raw_tx, &p2wsh_script_pubkey)
+        let (vout, btc_satoshis, matches) =
+            btc_parser::find_p2wsh_output_indexed(&raw_tx, &p2wsh_script_pubkey)
                 .ok_or(WritzLendError::OutputNotFound)?;
+        if matches > 1 {
+            return Err(WritzLendError::VaultOutputAmbiguous);
+        }
         let outpoint = Outpoint { txid, vout };
         let ttl = config.entry_ttl_ledgers;
         if get_position(&env, &outpoint, ttl).is_some() {
             return Err(WritzLendError::PositionAlreadyExists);
         }
 
-        // 3. Record the output in the light client's Writz namespace, shared
-        //    by every Writz pool on it. The light client re-checks the script
-        //    and the key proof and refuses an output already recorded, so the
-        //    same output never backs two positions.
-        env.invoke_contract::<BytesN<32>>(
-            &config.spv_contract,
-            &Symbol::new(&env, "consume_writz_outpoint"),
-            (
-                env.current_contract_address(),
-                depositor.clone(),
-                raw_tx,
-                vout,
-                config.protocol_pubkey.clone(),
-                user_pubkey.clone(),
-                timelock_height,
-                key_sig,
-            )
-                .into_val(&env),
-        );
-
-        // 4. Enforce minimum deposit.
+        // 3. Enforce minimum deposit.
         if btc_satoshis < config.min_deposit_satoshis {
             return Err(WritzLendError::DepositTooSmall);
         }
 
-        // 5. Create the position.
+        // 4. Check the ladder against the position it would liquidate, before
+        //    the output is recorded anywhere.
         let pos = Position {
             btc_txid: outpoint.txid.clone(),
             btc_satoshis,
@@ -334,7 +337,32 @@ impl WritzLendContract {
             collateral_vout: vout,
             maturity_height: timelock_height.saturating_sub(config.borrow_timelock_margin_blocks),
         };
-        set_position(&env, &outpoint, &pos, ttl);
+        let ladder = Ladder { payout_spk, keeper_spk: config.keeper_script_pubkey, sigs: ladder };
+        let rung_txids = ladder::check(&env, &config.protocol_pubkey, &pos, &ladder)?;
+
+        // 5. Record the output in the light client's Writz namespace, shared
+        //    by every Writz pool on it. The light client re-checks the script
+        //    and the key proof and refuses an output already recorded, so the
+        //    same output never backs two positions.
+        env.invoke_contract::<BytesN<32>>(
+            &config.spv_contract,
+            &Symbol::new(&env, "consume_writz_outpoint"),
+            (
+                env.current_contract_address(),
+                pos.depositor.clone(),
+                raw_tx,
+                vout,
+                config.protocol_pubkey,
+                pos.user_pubkey.clone(),
+                timelock_height,
+                key_sig,
+            )
+                .into_val(&env),
+        );
+
+        // 6. Create the position and its ladder.
+        let window = ladder_window(timelock_height, spv_result.block_height, ttl);
+        create_position(&env, &outpoint, &pos, &ladder, window);
 
         DepositEvent {
             txid:            outpoint.txid.clone(),
@@ -342,6 +370,15 @@ impl WritzLendContract {
             timelock_height: pos.timelock_height,
             vout,
             maturity_height: pos.maturity_height,
+        }
+        .publish(&env);
+        LadderStoredEvent {
+            txid:       outpoint.txid.clone(),
+            vout,
+            payout_spk: ladder.payout_spk,
+            keeper_spk: ladder.keeper_spk,
+            rung_txids,
+            sigs:       ladder.sigs,
         }
         .publish(&env);
 
@@ -353,7 +390,7 @@ impl WritzLendContract {
     /// Lender supplies USDC to the pool, making it available for borrowing.
     /// The deposit is stored as scaled units, so the lender's balance grows
     /// with `supply_index` as borrowers pay interest, and falls with it if a
-    /// written-off debt exceeds the reserve.
+    /// written-off debt or a liquidation's shortfall exceeds the reserve.
     ///
     /// Refused with `PoolImpaired` while the supply index is below one tenth
     /// of its starting value or a loss was left unabsorbed (see `write_off`
@@ -428,9 +465,7 @@ impl WritzLendContract {
             return Err(WritzLendError::InsufficientSupply);
         }
 
-        let assets = total_supply_assets(&proto, proto.supply_index);
-        let available = assets.saturating_sub(proto.total_borrowed);
-        if amount > available {
+        if amount > available(&proto) {
             return Err(WritzLendError::InsufficientLiquidity);
         }
 
@@ -472,7 +507,8 @@ impl WritzLendContract {
     /// The resulting debt must keep the position's collateral ratio at or above
     /// `min_collateral_ratio_bp` (150%).  Interest starts accruing immediately.
     ///
-    /// Only the depositor who created the position can borrow against it.
+    /// Only the depositor who created the position can borrow against it, and
+    /// only while its ladder is stored (`LadderMissing`).
     ///
     /// Every borrow, including a top-up of an existing loan, also requires
     /// the `bitcoin-spv` tip to be below the position's `maturity_height`,
@@ -511,6 +547,10 @@ impl WritzLendContract {
         if pos.depositor != borrower {
             return Err(WritzLendError::Unauthorized);
         }
+        // No loan without the transactions that can liquidate it.
+        if !has_ladder(&env, &outpoint) {
+            return Err(WritzLendError::LadderMissing);
+        }
 
         let tip = fresh_tip(&env, &config)?;
         if env.ledger().timestamp() > tip.updated_at.saturating_add(config.max_tip_age_secs) {
@@ -529,12 +569,12 @@ impl WritzLendContract {
         }
 
         // Check pool has enough liquidity.
-        let available = total_supply_assets(&proto, proto.supply_index)
-            .saturating_sub(proto.total_borrowed);
-        if usdc_amount > available {
+        if usdc_amount > available(&proto) {
             return Err(WritzLendError::InsufficientLiquidity);
         }
-        if proto.total_borrowed.saturating_add(usdc_amount) > config.max_total_borrowed {
+        // Debt being liquidated is still exposure until it settles.
+        let exposure = proto.total_borrowed.saturating_add(proto.total_pending_liquidation);
+        if exposure.saturating_add(usdc_amount) > config.max_total_borrowed {
             return Err(WritzLendError::ExposureCapExceeded);
         }
 
@@ -645,26 +685,247 @@ impl WritzLendContract {
 
     // ── Liquidation ───────────────────────────────────────────────────────────
 
-    /// Opens a liquidation: the registered keeper pays for the smallest
-    /// pre-signed rung that covers the debt, and its USDC is held in escrow.
+    /// Opens the liquidation of an unpaid position that is due or
+    /// undercollateralized, and holds the keeper's USDC in escrow until
+    /// `settle_liquidation` or `refund_liquidation`.
+    ///
+    /// Two triggers make an `Active` position with debt liquidatable, and the
+    /// `liquidation_opened` event records which one applied:
+    /// - `Maturity`: the `bitcoin-spv` tip has reached the position's
+    ///   `maturity_height`, whatever its health. Reported when both hold.
+    /// - `Price`: before that, its health ratio is below
+    ///   `liquidation_threshold_bp` (120%).
+    ///
+    /// Otherwise it is refused with `PositionHealthy`, with
+    /// `NothingToLiquidate` when the position owes nothing, or with
+    /// `PositionNotActive` when it is closed, being liquidated, liquidated or
+    /// written off. Both triggers need a fresh oracle price
+    /// (`OraclePriceStale`, `OraclePriceUnavailable`), and both work while the
+    /// pool is paused.
+    ///
+    /// Phase 1: only the registered `config.keeper` may call this, whatever
+    /// its recent activity. Any other caller, the admin and the depositor
+    /// included, is refused with `NotKeeper` before anything else is checked.
+    /// No one can liquidate in the keeper's place: a loan it leaves unpaid
+    /// runs to `write_off`.
+    ///
+    /// The receipt names the rung of the position's ladder the liquidation
+    /// uses: the smallest whose keeper output is worth the debt plus
+    /// `liquidation_bonus_bp` at the oracle price, or the top one if none is
+    /// (see `liquidation::select_rung`). `quote_liquidation` returns the same
+    /// terms beforehand. A position with no stored ladder is refused with
+    /// `LadderMissing`.
+    ///
+    /// The contract pulls exactly `max_usdc_in`, the amount the keeper signed
+    /// for, and sends back `max_usdc_in - keeper_pays` in the same call:
+    /// `keeper_pays` changes with the debt every ledger, so a signature over
+    /// the exact amount would not match by the time the call lands. The
+    /// keeper must hold `max_usdc_in`. Refused with `SlippageExceeded`, and
+    /// nothing moved, when `keeper_pays` is above it.
+    ///
+    /// On success:
+    /// - `keeper_pays` is in escrow, where it can be neither lent nor
+    ///   withdrawn. The keeper's bonus is the Bitcoin the rung pays it above
+    ///   that; no USDC bonus is paid.
+    /// - The debt moves from `total_borrowed` to `total_pending_liquidation`
+    ///   and stops earning interest.
+    /// - The position is `Liquidating`: `borrow`, `repay` and `write_off`
+    ///   refuse it.
+    /// - From `deadline_height`, `SETTLEMENT_WINDOW_BLOCKS` (144) above the
+    ///   tip, anyone can undo it with `refund_liquidation` if the rung is not
+    ///   co-signed. A liquidation of a refunded position replaces its escrow.
+    ///
+    /// A liquidation is accepted only while the position's timelock height H
+    /// is at least `LIQUIDATION_CUTOFF_BLOCKS` (288) above the `bitcoin-spv`
+    /// tip, read from a tip header no older than `max_tip_age_secs`; past
+    /// that it fails with `LiquidationWindowClosed`, and with
+    /// `StaleBitcoinTip` when the tip is missing or too old.
+    ///
+    /// Phase 2 will replace the keeper check with a ZK proof of
+    /// undercollateralization - see `docs/research/liquidation-mechanism.md`.
     pub fn liquidate(
         env: Env,
         keeper: Address,
         outpoint: Outpoint,
         max_usdc_in: i128,
     ) -> Result<LiquidationReceipt, WritzLendError> {
-        let _ = (env, keeper, outpoint, max_usdc_in);
-        unimplemented!()
+        keeper.require_auth();
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        if keeper != config.keeper {
+            return Err(WritzLendError::NotKeeper);
+        }
+
+        let Liquidation { mut proto, mut pos, terms, price, tip_height } =
+            liquidation_terms(&env, &config, &outpoint)?;
+        if terms.keeper_pays > max_usdc_in {
+            return Err(WritzLendError::SlippageExceeded);
+        }
+
+        let token = token::Client::new(&env, &config.usdc_token);
+        let pool = env.current_contract_address();
+        token.transfer(&keeper, &pool, &max_usdc_in);
+        let unused = max_usdc_in - terms.keeper_pays;
+        if unused > 0 {
+            token.transfer(&pool, &keeper, &unused);
+        }
+
+        // Not clamped to `total_borrowed`, which rounding can leave a few
+        // stroops below the debt: what leaves here is what a reversal adds back.
+        proto.total_borrowed = proto.total_borrowed.saturating_sub(terms.debt);
+        proto.total_pending_liquidation = proto.total_pending_liquidation.saturating_add(terms.debt);
+        pos.status = PositionStatus::Liquidating;
+
+        let ttl = config.entry_ttl_ledgers;
+        set_position(&env, &outpoint, &pos, ttl);
+        set_protocol(&env, &proto);
+        set_escrow(
+            &env,
+            &outpoint,
+            &Escrow {
+                keeper: keeper.clone(),
+                trigger: terms.trigger.clone(),
+                debt: terms.debt,
+                keeper_pays: terms.keeper_pays,
+                overshoot: terms.overshoot,
+                shortfall: terms.shortfall,
+                price,
+                rung: terms.rung,
+                keeper_sats: terms.keeper_sats,
+                rung_txid: terms.rung_txid.clone(),
+                opened_tip: tip_height,
+                status: EscrowStatus::Open,
+                overshoot_due: 0,
+                deadline_height: terms.deadline_height,
+            },
+            ttl,
+        );
+
+        LiquidationOpenedEvent {
+            txid: outpoint.txid,
+            keeper,
+            vout: outpoint.vout,
+            trigger: terms.trigger.clone(),
+            debt: terms.debt,
+            keeper_pays: terms.keeper_pays,
+            price,
+            rung: terms.rung,
+            keeper_sats: terms.keeper_sats,
+            rung_txid: terms.rung_txid.clone(),
+            tip_height,
+            deadline_height: terms.deadline_height,
+        }
+        .publish(&env);
+
+        Ok(LiquidationReceipt {
+            trigger: terms.trigger,
+            debt: terms.debt,
+            rung: terms.rung,
+            keeper_sats: terms.keeper_sats,
+            keeper_pays: terms.keeper_pays,
+            overshoot: terms.overshoot,
+            shortfall: terms.shortfall,
+            rung_txid: terms.rung_txid,
+            deadline_height: terms.deadline_height,
+        })
     }
 
-    /// What `liquidate` would do for this position now, without writing.
-    pub fn quote_liquidation(env: Env, outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError> {
-        let _ = (env, outpoint);
-        unimplemented!()
+    /// Stores the protocol's signature for the rung an open liquidation
+    /// selected, which makes that rung a transaction anyone can broadcast
+    /// (`get_liquidation_tx`).
+    ///
+    /// Anyone may submit it, and it works while the pool is paused. The
+    /// submitter signs the call but has no role: the authority is the
+    /// signature itself, checked against `protocol_pubkey` over the rung the
+    /// contract rebuilds from the position and its ladder. A liquidation takes
+    /// one co-signature, for one transaction, and never replaces it.
+    ///
+    /// Refused, checked in this order, with:
+    /// - `PositionNotFound`, or `LadderMissing` for a position with no ladder;
+    /// - `CosignTargetNotOpen` when the position has no open liquidation;
+    /// - `RungNotSelected` when `rung` is not the selected one;
+    /// - `AlreadyCosigned`, whatever `sig` is;
+    /// - `LadderSignatureHighS`, or `CosignatureInvalid` when `sig` is not the
+    ///   protocol key's over that rung with SIGHASH_ALL. Two malformed values
+    ///   abort the call instead, with nothing written (see
+    ///   `spv_types::sig::recovers_to`).
+    ///
+    /// # Parameters
+    /// - `sig` - `r || s || recovery_id`, as in `deposit`'s `ladder`.
+    pub fn publish_rung_cosignature(
+        env: Env,
+        submitter: Address,
+        outpoint: Outpoint,
+        rung: u32,
+        sig: BytesN<65>,
+    ) -> Result<(), WritzLendError> {
+        submitter.require_auth();
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
+        let ladder = get_ladder(&env, &outpoint).ok_or(WritzLendError::LadderMissing)?;
+        let escrow = get_escrow(&env, &outpoint, ttl)
+            .filter(|escrow| pos.status == PositionStatus::Liquidating && escrow.status == EscrowStatus::Open)
+            .ok_or(WritzLendError::CosignTargetNotOpen)?;
+        if rung != escrow.rung {
+            return Err(WritzLendError::RungNotSelected);
+        }
+        if get_rung_cosignature(&env, &outpoint, ttl).is_some() {
+            return Err(WritzLendError::AlreadyCosigned);
+        }
+        let cosignature = RungCosignature { rung, sig };
+        ladder::check_cosignature(&env, &config.protocol_pubkey, &pos, &ladder, &cosignature)?;
+        let window = ladder_window(pos.timelock_height, escrow.opened_tip, ttl);
+        set_rung_cosignature(&env, &outpoint, &cosignature, window);
+
+        RungCosignedEvent {
+            txid: outpoint.txid,
+            vout: outpoint.vout,
+            rung,
+            rung_txid: escrow.rung_txid,
+            sig: cosignature.sig,
+        }
+        .publish(&env);
+
+        Ok(())
     }
 
-    /// Releases the escrow to the lenders on an SPV proof that the selected
-    /// rung confirmed on Bitcoin. Anyone may call it.
+    /// Settles an open liquidation on an SPV proof that its selected rung
+    /// confirmed on Bitcoin. Permissionless: anyone may submit the proof, it
+    /// needs no signature, and it works while the pool is paused.
+    ///
+    /// The proof is checked by `bitcoin-spv` exactly as `deposit`'s is, with
+    /// the same `min_confirmations`. The age of the tip is not checked: an old
+    /// tip gives fewer confirmations, never false ones. There is no height
+    /// limit either: a rung that confirmed settles its liquidation however
+    /// late the proof comes.
+    ///
+    /// On success:
+    /// - The keeper's USDC, up to the debt, becomes liquidity of the lenders.
+    /// - `overshoot`, what the keeper paid above the debt, is sent to the
+    ///   position's depositor. If that account cannot receive USDC (no
+    ///   trustline, at its limit, not authorized), the settlement still goes
+    ///   ahead and the amount waits in `Escrow::overshoot_due` for
+    ///   `claim_overshoot`.
+    /// - `shortfall`, the debt not even the top rung covered, is absorbed by
+    ///   `loss::absorb_loss`: the reserve first, then every lender. It is
+    ///   known since `liquidate` but taken only here: a lender who withdraws
+    ///   in between does not bear it, and one who supplies in between does.
+    /// - The escrow is `Settled` and the position `Liquidated`, with
+    ///   `usdc_debt` zero.
+    ///
+    /// Refused with:
+    /// - `EscrowNotFound` when the position was never liquidated, and
+    ///   `EscrowNotOpen` when its escrow is settled or refunded;
+    /// - `SettlementTxMismatch` when the proven transaction is not the
+    ///   selected rung;
+    /// - the error of `bitcoin-spv` when the proof does not hold. It carries
+    ///   that contract's code, not a `WritzLendError`.
+    ///
+    /// # Parameters
+    /// - `block_hash`, `merkle_proof`, `tx_index` - As in `deposit`, for the
+    ///   block that holds the rung.
+    /// - `raw_tx` - Non-witness serialization of the rung, as `get_rung_tx`
+    ///   returns it.
     pub fn settle_liquidation(
         env: Env,
         outpoint: Outpoint,
@@ -673,58 +934,201 @@ impl WritzLendContract {
         tx_index: u32,
         raw_tx: Bytes,
     ) -> Result<(), WritzLendError> {
-        let _ = (env, outpoint, block_hash, merkle_proof, tx_index, raw_tx);
-        unimplemented!()
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let mut escrow = get_escrow(&env, &outpoint, ttl).ok_or(WritzLendError::EscrowNotFound)?;
+        if escrow.status != EscrowStatus::Open {
+            return Err(WritzLendError::EscrowNotOpen);
+        }
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
+
+        let proven = verify_inclusion(&env, &config, block_hash, merkle_proof, tx_index, raw_tx);
+        if proven.txid != escrow.rung_txid {
+            return Err(WritzLendError::SettlementTxMismatch);
+        }
+
+        let mut proto = get_protocol(&env);
+        accrue_global(&env, &mut proto);
+        proto.total_pending_liquidation = proto.total_pending_liquidation.saturating_sub(escrow.debt);
+        loss::absorb_loss(&mut proto, escrow.shortfall);
+        pos.usdc_debt = 0;
+        pos.status = PositionStatus::Liquidated;
+        escrow.status = EscrowStatus::Settled;
+
+        set_protocol(&env, &proto);
+        set_position(&env, &outpoint, &pos, ttl);
+        set_escrow(&env, &outpoint, &escrow, ttl);
+
+        // The depositor's account must not decide whether the lenders are
+        // paid. What a failed payment leaves owed is recorded only after it.
+        let overshoot_paid = try_pay(&env, &config, &pos.depositor, escrow.overshoot);
+        if !overshoot_paid {
+            escrow.overshoot_due = escrow.overshoot;
+            set_escrow(&env, &outpoint, &escrow, ttl);
+        }
+
+        LiquidationSettledEvent {
+            txid: outpoint.txid,
+            vout: outpoint.vout,
+            rung_txid: proven.txid,
+            block_hash: proven.block_hash,
+            block_height: proven.block_height,
+            confirmations: proven.confirmations,
+            to_lenders: escrow.keeper_pays.min(escrow.debt),
+            overshoot: escrow.overshoot,
+            shortfall: escrow.shortfall,
+            overshoot_paid,
+        }
+        .publish(&env);
+
+        Ok(())
     }
 
-    /// Returns the escrow to the keeper after its deadline, only while the
-    /// selected rung has no co-signature. Anyone may call it.
+    /// Pays a position's depositor the overshoot its settlement could not
+    /// deliver, and returns the amount. Permissionless: anyone may call it, it
+    /// needs no signature, it works while the pool is paused, and it never
+    /// pays anyone but the depositor.
+    ///
+    /// Refused with `EscrowNotFound` when the position was never liquidated,
+    /// and with `NothingToClaim` when nothing is owed: the escrow is still
+    /// open, was refunded, had no overshoot, or was already paid. While the
+    /// depositor's account still cannot receive USDC the call fails with the
+    /// token's error, and the amount stays owed.
+    pub fn claim_overshoot(env: Env, outpoint: Outpoint) -> Result<i128, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let mut escrow = get_escrow(&env, &outpoint, ttl).ok_or(WritzLendError::EscrowNotFound)?;
+        let amount = escrow.overshoot_due;
+        if amount <= 0 {
+            return Err(WritzLendError::NothingToClaim);
+        }
+        let depositor =
+            get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?.depositor;
+
+        escrow.overshoot_due = 0;
+        set_escrow(&env, &outpoint, &escrow, ttl);
+        token::Client::new(&env, &config.usdc_token).transfer(
+            &env.current_contract_address(),
+            &depositor,
+            &amount,
+        );
+
+        OvershootClaimedEvent { txid: outpoint.txid, depositor, vout: outpoint.vout, amount }.publish(&env);
+
+        Ok(amount)
+    }
+
+    /// Undoes an open liquidation whose selected rung was not co-signed in
+    /// time: the keeper gets its USDC back and the position its debt.
+    /// Permissionless: anyone may call it, it needs no signature, and it works
+    /// while the pool is paused.
+    ///
+    /// Accepted from `Escrow::deadline_height` on, `SETTLEMENT_WINDOW_BLOCKS`
+    /// (144) above the tip the liquidation opened at, measured on a
+    /// `bitcoin-spv` tip whose header is no older than `max_tip_age_secs`,
+    /// and only while the rung is not co-signed. A co-signed rung can confirm
+    /// on Bitcoin at any time, so its escrow never goes back to the keeper.
+    ///
+    /// A co-signature is public from the moment its transaction is submitted,
+    /// even if it lands after the refund: the co-signer must stop signing well
+    /// before `deadline_height`, measured on the higher of Bitcoin's own tip
+    /// and the light client's, and submit with short time bounds.
+    ///
+    /// On success:
+    /// - `keeper_pays`, whole, is sent to the escrow's keeper. If that account
+    ///   cannot receive USDC (no trustline, at its limit, not authorized), the
+    ///   refund still goes ahead and the amount waits for
+    ///   `claim_keeper_refund`.
+    /// - The debt the liquidation opened with goes back from
+    ///   `total_pending_liquidation` to `total_borrowed`. It earned nothing in
+    ///   escrow, and earns interest again from this ledger.
+    /// - The escrow is `Refunded` and the position `Active`: it can be
+    ///   repaid, liquidated again, or written off once in default. `overshoot`
+    ///   and `shortfall` have no effect.
+    ///
+    /// Refused, in this order, with:
+    /// - `EscrowNotFound` when the position was never liquidated, and
+    ///   `EscrowNotOpen` when its escrow is settled or refunded;
+    /// - `StaleBitcoinTip` when the tip is missing or too old, which can only
+    ///   delay a refund, and `SettlementDeadlineNotReached` below the deadline;
+    /// - `RungCosigned` when the rung is co-signed.
     pub fn refund_liquidation(env: Env, outpoint: Outpoint) -> Result<(), WritzLendError> {
-        let _ = (env, outpoint);
-        unimplemented!()
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let mut escrow = get_escrow(&env, &outpoint, ttl).ok_or(WritzLendError::EscrowNotFound)?;
+        if escrow.status != EscrowStatus::Open {
+            return Err(WritzLendError::EscrowNotOpen);
+        }
+        let tip_height = fresh_tip(&env, &config)?.height;
+        if tip_height < escrow.deadline_height {
+            return Err(WritzLendError::SettlementDeadlineNotReached);
+        }
+        if storage::has_rung_cosignature(&env, &outpoint) {
+            return Err(WritzLendError::RungCosigned);
+        }
+        let mut pos = get_position(&env, &outpoint, ttl).ok_or(WritzLendError::PositionNotFound)?;
+
+        let mut proto = get_protocol(&env);
+        accrue_global(&env, &mut proto);
+        proto.total_pending_liquidation = proto.total_pending_liquidation.saturating_sub(escrow.debt);
+        proto.total_borrowed = proto.total_borrowed.saturating_add(escrow.debt);
+        pos.usdc_debt = escrow.debt;
+        pos.debt_index = proto.borrow_index;
+        pos.last_update_ledger = env.ledger().sequence();
+        pos.status = PositionStatus::Active;
+        escrow.status = EscrowStatus::Refunded;
+
+        set_protocol(&env, &proto);
+        set_position(&env, &outpoint, &pos, ttl);
+        set_escrow(&env, &outpoint, &escrow, ttl);
+
+        // The keeper's account must not decide whether the loan reopens. What
+        // is owed is kept by keeper: the next liquidation replaces the escrow.
+        let refund_paid = try_pay(&env, &config, &escrow.keeper, escrow.keeper_pays);
+        if !refund_paid {
+            let due = storage::get_keeper_refund_due(&env, &escrow.keeper, ttl);
+            storage::set_keeper_refund_due(&env, &escrow.keeper, due.saturating_add(escrow.keeper_pays), ttl);
+        }
+
+        LiquidationRefundedEvent {
+            txid: outpoint.txid,
+            keeper: escrow.keeper,
+            vout: outpoint.vout,
+            amount: escrow.keeper_pays,
+            tip_height,
+            refund_paid,
+        }
+        .publish(&env);
+
+        Ok(())
     }
 
-    /// The liquidation escrow of a position, kept after it settles or refunds.
-    pub fn get_escrow(env: Env, outpoint: Outpoint) -> Option<Escrow> {
-        let _ = (env, outpoint);
-        unimplemented!()
-    }
+    /// Pays a keeper every refund `refund_liquidation` could not deliver, in
+    /// one amount, and returns it. Permissionless: anyone may call it, it
+    /// needs no signature, it works while the pool is paused, and it never
+    /// pays anyone but `keeper`.
+    ///
+    /// Refused with `NothingToClaim` when that keeper is owed nothing. While
+    /// its account still cannot receive USDC the call fails with the token's
+    /// error, and the amount stays owed.
+    pub fn claim_keeper_refund(env: Env, keeper: Address) -> Result<i128, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        let ttl = config.entry_ttl_ledgers;
+        let amount = storage::get_keeper_refund_due(&env, &keeper, ttl);
+        if amount <= 0 {
+            return Err(WritzLendError::NothingToClaim);
+        }
 
-    /// The pre-signed liquidation transactions stored for a position.
-    pub fn get_ladder(env: Env, outpoint: Outpoint) -> Option<LadderView> {
-        let _ = (env, outpoint);
-        unimplemented!()
-    }
+        storage::set_keeper_refund_due(&env, &keeper, 0, ttl);
+        token::Client::new(&env, &config.usdc_token).transfer(
+            &env.current_contract_address(),
+            &keeper,
+            &amount,
+        );
 
-    /// Unsigned serialization of one rung of a position's ladder.
-    pub fn get_rung_tx(env: Env, outpoint: Outpoint, rung: u32) -> Option<Bytes> {
-        let _ = (env, outpoint, rung);
-        unimplemented!()
-    }
+        KeeperRefundClaimedEvent { keeper, amount }.publish(&env);
 
-    /// Stores the protocol co-signature of the selected rung. Any submitter:
-    /// the signature is the authority.
-    pub fn publish_rung_cosignature(
-        env: Env,
-        submitter: Address,
-        outpoint: Outpoint,
-        rung: u32,
-        sig: BytesN<65>,
-    ) -> Result<(), WritzLendError> {
-        let _ = (env, submitter, outpoint, rung, sig);
-        unimplemented!()
-    }
-
-    /// The complete co-signed transaction of the selected rung, once co-signed.
-    pub fn get_liquidation_tx(env: Env, outpoint: Outpoint) -> Option<Bytes> {
-        let _ = (env, outpoint);
-        unimplemented!()
-    }
-
-    /// Whether the selected rung of a position has a co-signature.
-    pub fn is_rung_cosigned(env: Env, outpoint: Outpoint) -> bool {
-        let _ = (env, outpoint);
-        unimplemented!()
+        Ok(amount)
     }
 
     // ── Write-off ─────────────────────────────────────────────────────────────
@@ -755,7 +1159,7 @@ impl WritzLendContract {
     ///
     /// Refused with:
     /// - `PositionNotFound`, or `PositionNotActive` for a position that is
-    ///   closed, liquidated or already written off;
+    ///   closed, being liquidated, liquidated or already written off;
     /// - `NotDefaulted` when the position owes nothing, or while the tip is
     ///   below H - 287;
     /// - `StaleBitcoinTip` when `bitcoin-spv` has no tip or a chain switch
@@ -945,10 +1349,11 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`
-    /// and `liquidate` to rely on it: its header time for both, and for
-    /// `borrow` also the ledger time it last changed. Admin only; 1 to 48
-    /// hours.
+    /// Sets how old the `bitcoin-spv` tip may be, in seconds, for `borrow`,
+    /// `liquidate` and `refund_liquidation` to rely on it: its header time for
+    /// all, and for `borrow` also the ledger time it last changed. Admin only; 1 to 48
+    /// hours. The refund deadline counts from that tip, so a limit near a day
+    /// or above can leave a liquidation no time to be co-signed.
     pub fn set_max_tip_age(env: Env, caller: Address, secs: u64) -> Result<(), WritzLendError> {
         caller.require_auth();
         let mut config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1038,10 +1443,16 @@ impl WritzLendContract {
         Ok(())
     }
 
-    /// Updates the bitcoin-spv contract address used for deposit verification.
-    /// Admin only. Changing this mid-flight affects only deposits submitted
-    /// after the change - an in-flight deposit's SPV proof was already
-    /// verified against the previous contract by the time this would run.
+    /// Updates the bitcoin-spv contract every later call reads: the proofs of
+    /// `deposit` and `settle_liquidation`, and the Bitcoin tip. Admin only.
+    /// Deposits already credited are not verified again.
+    ///
+    /// An open escrow settles against the contract set when the proof is
+    /// submitted, not when it was opened, and a rung mined at or below the
+    /// new contract's checkpoint can never be proven there. Change it only
+    /// while `total_pending_liquidation` is zero; pointing back to the
+    /// previous contract makes the escrow provable again. The deadline of
+    /// `refund_liquidation` is measured on the contract set, too.
     pub fn set_spv_contract(
         env: Env,
         caller: Address,
@@ -1061,7 +1472,9 @@ impl WritzLendContract {
     /// Pauses or unpauses new deposits/borrows/USDC supply. Admin only.
     ///
     /// A pause never affects existing positions: `repay`, `withdraw_supply`,
-    /// `liquidate`, and `publish_release_psbt` all ignore `Config::paused` by
+    /// `liquidate`, `publish_rung_cosignature`, `settle_liquidation`,
+    /// `refund_liquidation`, `claim_overshoot`, `claim_keeper_refund` and
+    /// `publish_release_psbt` all ignore `Config::paused` by
     /// design, so users can always exit. This is an emergency brake on new
     /// exposure, not a freeze - see `docs/architecture/contract-migration-runbook.md`.
     pub fn set_paused(
@@ -1106,8 +1519,10 @@ impl WritzLendContract {
     /// Pauses new deposits, borrows and USDC supply. Guardian only.
     ///
     /// Sets the same `Config::paused` flag as `set_paused`, so the pause has
-    /// exactly its semantics: `repay`, `withdraw_supply`, `liquidate` and
-    /// `publish_release_psbt` keep working and every user can still exit.
+    /// exactly its semantics: `repay`, `withdraw_supply`, `liquidate`,
+    /// `publish_rung_cosignature`, `settle_liquidation`, `refund_liquidation`,
+    /// `claim_overshoot`, `claim_keeper_refund` and `publish_release_psbt`
+    /// keep working and every user can still exit.
     /// The guardian cannot unpause; only the admin can, with `set_paused`.
     /// A stolen guardian key can therefore cause a pause and nothing more.
     ///
@@ -1147,8 +1562,8 @@ impl WritzLendContract {
     /// Relayer only.
     ///
     /// Only a `Closed` position takes a release, whether it was closed by
-    /// repaying its debt or by the zero-debt close: an `Active`, `Liquidated`
-    /// or `Defaulted` position is refused with `PositionNotClosed`. A position
+    /// repaying its debt or by the zero-debt close: an `Active`, `Liquidating`,
+    /// `Liquidated` or `Defaulted` position is refused with `PositionNotClosed`. A position
     /// holds one release. Publishing the same bytes again succeeds without a
     /// write, so a relayer retry is harmless, and different bytes are refused
     /// with `ReleaseAlreadyPublished`, so a stored release is never replaced.
@@ -1193,9 +1608,30 @@ impl WritzLendContract {
     /// ledger, as the next write would compute it: `usdc_debt` includes it,
     /// and `debt_index` and `last_update_ledger` are the projected borrow
     /// index and the current ledger. Nothing is written. `Closed`,
-    /// `Liquidated` and `Defaulted` positions are returned as stored.
+    /// `Liquidating`, `Liquidated` and `Defaulted` positions are returned as
+    /// stored.
     pub fn get_position(env: Env, outpoint: Outpoint) -> Option<Position> {
         get_position(&env, &outpoint, storage::entry_ttl(&env)).map(|pos| projected_position(&env, pos))
+    }
+
+    /// Returns the pre-signed liquidation transactions of a position, whatever
+    /// its status, or `None` if there is no such position.
+    ///
+    /// Holds what each rung is built from except the vault script, which is
+    /// `spv_types::script::redeem_script` of the protocol key and the
+    /// position's `user_pubkey` and `timelock_height`.
+    pub fn get_ladder(env: Env, outpoint: Outpoint) -> Option<LadderView> {
+        let config = get_config(&env)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers)?;
+        ladder::view(&env, &config.protocol_pubkey, pos, get_ladder(&env, &outpoint)?)
+    }
+
+    /// Returns the unsigned serialization of rung `rung` (0 to 9) of a
+    /// position's ladder, or `None` if there is no such position or rung.
+    pub fn get_rung_tx(env: Env, outpoint: Outpoint, rung: u32) -> Option<Bytes> {
+        let config = get_config(&env)?;
+        let pos = get_position(&env, &outpoint, config.entry_ttl_ledgers)?;
+        ladder::rung_tx(&env, &config.protocol_pubkey, &pos, &get_ladder(&env, &outpoint)?, rung)
     }
 
     /// Returns the health ratio (in basis points) for a position, on its
@@ -1219,6 +1655,44 @@ impl WritzLendContract {
         Ok(health_ratio_bp(collateral, pos.usdc_debt))
     }
 
+    /// The terms `liquidate` would accept for a position now, on its debt with
+    /// interest accrued to the current ledger, or the error it would return.
+    /// Anyone may call it. It has no caller and no bound to check, so it never
+    /// returns `NotKeeper` or `SlippageExceeded`.
+    pub fn quote_liquidation(env: Env, outpoint: Outpoint) -> Result<LiquidationQuote, WritzLendError> {
+        let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
+        Ok(liquidation_terms(&env, &config, &outpoint)?.terms)
+    }
+
+    /// The latest liquidation of a position on the terms it was opened with,
+    /// open, settled or refunded, or `None` if it was never liquidated.
+    pub fn get_escrow(env: Env, outpoint: Outpoint) -> Option<Escrow> {
+        get_escrow(&env, &outpoint, storage::entry_ttl(&env))
+    }
+
+    /// The rung a liquidation selected as a complete Bitcoin transaction, with
+    /// both signatures and ready to broadcast, or `None` until the protocol's
+    /// is stored (`publish_rung_cosignature`). Still returned after it settles.
+    pub fn get_liquidation_tx(env: Env, outpoint: Outpoint) -> Option<Bytes> {
+        let config = get_config(&env)?;
+        let ttl = config.entry_ttl_ledgers;
+        let cosignature = get_rung_cosignature(&env, &outpoint, ttl)?;
+        let pos = get_position(&env, &outpoint, ttl)?;
+        ladder::signed_rung_tx(&env, &config.protocol_pubkey, &pos, &get_ladder(&env, &outpoint)?, &cosignature)
+    }
+
+    /// Whether the protocol's signature for the selected rung is stored.
+    pub fn is_rung_cosigned(env: Env, outpoint: Outpoint) -> bool {
+        get_rung_cosignature(&env, &outpoint, storage::entry_ttl(&env)).is_some()
+    }
+
+    /// USDC stroops of refunds a keeper can still collect with
+    /// `claim_keeper_refund`. Zero unless a payment by `refund_liquidation`
+    /// failed.
+    pub fn get_keeper_refund_due(env: Env, keeper: Address) -> i128 {
+        storage::get_keeper_refund_due(&env, &keeper, storage::entry_ttl(&env))
+    }
+
     /// The registered keeper's Stellar address and Bitcoin output script.
     pub fn get_keeper(env: Env) -> Result<KeeperInfo, WritzLendError> {
         let config = get_config(&env).ok_or(WritzLendError::NotInitialized)?;
@@ -1234,8 +1708,8 @@ impl WritzLendContract {
             .borrow_timelock_margin_blocks)
     }
 
-    /// Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow` and
-    /// `liquidate` to rely on it (see `set_max_tip_age`).
+    /// Oldest the `bitcoin-spv` tip may be, in seconds, for `borrow`,
+    /// `liquidate` and `refund_liquidation` to rely on it (see `set_max_tip_age`).
     pub fn get_max_tip_age(env: Env) -> Result<u64, WritzLendError> {
         Ok(get_config(&env)
             .ok_or(WritzLendError::NotInitialized)?
@@ -1300,15 +1774,16 @@ impl WritzLendContract {
             total_supply_assets: assets,
             total_borrowed: proto.total_borrowed,
             reserve_usdc: proto.reserve_usdc,
-            available: assets.saturating_sub(proto.total_borrowed).max(0),
+            available: available(&proto),
             pending_liquidation: proto.total_pending_liquidation,
         }
     }
 
     // ── TTL refresh (permissionless) ──────────────────────────────────────────
 
-    /// Extend the TTL of a position entry to the full `entry_ttl_ledgers`
-    /// window (180 days on mainnet).
+    /// Extend the TTL of a position entry, and of its ladder, escrow and rung
+    /// co-signature, to the full `entry_ttl_ledgers` window (180 days on
+    /// mainnet).
     ///
     /// A position past its window is archived, not deleted: the duplicate
     /// guard still holds and the entry is restored, unchanged, before any
@@ -1352,10 +1827,11 @@ impl WritzLendContract {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// The `bitcoin-spv` tip, if its header is recent enough to measure a
-/// timelock against. Fails closed: no tip, a tip whose header is not stored,
-/// or a header time more than `max_tip_age_secs` behind the ledger time is
+/// timelock or a deadline against. Fails closed: no tip, a tip whose header
+/// is not stored, or a header time more than `max_tip_age_secs` behind the ledger time is
 /// `StaleBitcoinTip`. The ledger time of the tip's last change is returned
-/// for the caller to check: `borrow` does, `liquidate` does not.
+/// for the caller to check: `borrow` does, `liquidate` and
+/// `refund_liquidation` do not.
 fn fresh_tip(env: &Env, config: &Config) -> Result<TipStatus, WritzLendError> {
     let tip: Option<TipStatus> = env.invoke_contract(
         &config.spv_contract,
@@ -1391,6 +1867,93 @@ fn known_tip_height(env: &Env, config: &Config) -> Result<u32, WritzLendError> {
         return Err(WritzLendError::StaleBitcoinTip);
     }
     Ok(tip.height)
+}
+
+/// USDC a lender could withdraw or a borrower draw now.
+///
+/// Debt pending in a liquidation counts as lent, so the keeper's USDC in
+/// escrow is never liquidity. What the contract holds always covers it:
+/// `balance >= lender assets + reserve_usdc + keeper_pays of open escrows
+/// + overshoot_due + refunds due to keepers - total_borrowed
+/// - total_pending_liquidation - unabsorbed_loss`. The excess is rounding.
+fn available(proto: &ProtocolState) -> i128 {
+    total_supply_assets(proto, proto.supply_index)
+        .saturating_sub(proto.total_borrowed)
+        .saturating_sub(proto.total_pending_liquidation)
+        .max(0)
+}
+
+/// Sends USDC from the pool and returns whether it arrived, so an account
+/// that cannot receive it never fails the call. Zero counts as paid.
+fn try_pay(env: &Env, config: &Config, to: &Address, amount: i128) -> bool {
+    amount == 0
+        || matches!(
+            token::Client::new(env, &config.usdc_token).try_transfer(
+                &env.current_contract_address(),
+                to,
+                &amount,
+            ),
+            Ok(Ok(()))
+        )
+}
+
+/// Proves with `bitcoin-spv` that a Bitcoin transaction is confirmed. An error
+/// there ends the call with that contract's code.
+fn verify_inclusion(
+    env: &Env,
+    config: &Config,
+    block_hash: BytesN<32>,
+    merkle_proof: Vec<BytesN<32>>,
+    tx_index: u32,
+    raw_tx: Bytes,
+) -> SpvVerificationResult {
+    env.invoke_contract(
+        &config.spv_contract,
+        &Symbol::new(env, "verify_transaction"),
+        (block_hash, merkle_proof, tx_index, raw_tx, config.min_confirmations).into_val(env),
+    )
+}
+
+/// A liquidation that can be opened now, with the protocol state and the
+/// position accrued to the current ledger.
+struct Liquidation {
+    proto: ProtocolState,
+    pos: Position,
+    terms: LiquidationQuote,
+    price: i128,
+    tip_height: u32,
+}
+
+/// The terms a position can be liquidated on now, or the reason it cannot.
+/// Stores nothing: `liquidate` does, `quote_liquidation` does not.
+fn liquidation_terms(
+    env: &Env,
+    config: &Config,
+    outpoint: &Outpoint,
+) -> Result<Liquidation, WritzLendError> {
+    let mut proto = get_protocol(env);
+    let mut pos =
+        get_position(env, outpoint, config.entry_ttl_ledgers).ok_or(WritzLendError::PositionNotFound)?;
+    let tip_height = fresh_tip(env, config)?.height;
+    accrue_position_interest(env, &mut pos, &mut proto);
+    let price = get_btc_price_stroops(env, &config.oracle)?;
+    let trigger = liquidation_trigger(config, &pos, tip_height, price)?;
+
+    let ladder = get_ladder(env, outpoint).ok_or(WritzLendError::LadderMissing)?;
+    let keeper_sats = ladder::keeper_sats(&pos, &ladder)?;
+    let selection = liquidation::select_rung(&keeper_sats, pos.usdc_debt, config.liquidation_bonus_bp, price)?;
+    let terms = LiquidationQuote {
+        trigger,
+        debt: pos.usdc_debt,
+        rung: selection.rung,
+        keeper_sats: selection.keeper_sats,
+        keeper_pays: selection.keeper_pays_usdc,
+        overshoot: selection.overshoot_usdc,
+        shortfall: selection.shortfall_usdc,
+        rung_txid: ladder::txid(env, &config.protocol_pubkey, &pos, &ladder, selection.rung)?,
+        deadline_height: tip_height.saturating_add(SETTLEMENT_WINDOW_BLOCKS),
+    };
+    Ok(Liquidation { proto, pos, terms, price, tip_height })
 }
 
 /// Why `pos` can be liquidated now, or the reason it cannot. The caller has

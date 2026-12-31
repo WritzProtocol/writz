@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { RelayerError, createWritzClient } from "../src/index.js";
 
 const live = process.env.WRITZ_LIVE === "1";
-const TXID = "2936c0587b07cf926e5d546ff5179ffb3ee9b7fed51d578fd048d98c59914b91";
+const TXID = "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28";
 
 describe.skipIf(!live)("testnet (live)", () => {
   const w = createWritzClient();
@@ -19,7 +19,7 @@ describe.skipIf(!live)("testnet (live)", () => {
   test("proves a signet transaction end to end", async () => {
     const { result } = await w.verifyBitcoinTx(TXID);
     expect(result.txidDisplay).toBe(TXID);
-    expect(result.blockHeight).toBe(331477);
+    expect(result.blockHeight).toBe(337360);
     expect(result.confirmations).toBeGreaterThanOrEqual(6);
   }, 60_000);
 

@@ -291,8 +291,15 @@ describe("helpers", () => {
 
   it("a liquidation on chain overrides a local release hint", () => {
     const prior = { status: "released" } as Position;
-    expect(mergeChainPosition(chain(txid(1), { status: "liquidated" }), prior, { owner: OWNER, vout: 1, index: 0, createdAt: 0 }).status).toBe(
-      "liquidated",
-    );
+    for (const status of ["liquidated", "liquidating"] as const) {
+      expect(mergeChainPosition(chain(txid(1), { status }), prior, { owner: OWNER, vout: 1, index: 0, createdAt: 0 }).status).toBe(
+        "liquidated",
+      );
+    }
+  });
+
+  it("a refunded liquidation makes a locally liquidated loan active again", () => {
+    const prior = { status: "liquidated" } as Position;
+    expect(mergeChainPosition(chain(txid(1), { status: "active" }), prior, { owner: OWNER, vout: 1, index: 0, createdAt: 0 }).status).toBe("active");
   });
 });
