@@ -35,7 +35,7 @@ Ideas that fit in a weekend: a Soroban contract that releases something (an NFT,
 | [`@writz/sdk`](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) | npm | TypeScript in the browser, Node or Bun: testnet preset, relayer client with typed errors and `Retry-After`, `bitcoin-spv` and `writz-lend` clients | Published: [`npm install @writz/sdk`](https://www.npmjs.com/package/@writz/sdk) |
 | [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | Published: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
 
-Current versions: `@writz/sdk` 0.2.0 and `writz-spv-client` 0.2.0. The preset of `@writz/sdk` 0.2.0 still has the contract IDs superseded on 2026-12-30, so until the next release pass the current ones, as in [From TypeScript](#4-from-typescript). The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
+Current versions: `@writz/sdk` 0.3.0 and `writz-spv-client` 0.2.0. Use `@writz/sdk` 0.3.0 or later: the preset of 0.2.0 has contract IDs superseded on 2026-12-30. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
 
 ---
 
@@ -130,15 +130,9 @@ cd examples/verify-bitcoin-tx && bun install && bun run start
 With `@writz/sdk` (`npm install @writz/sdk`) the whole flow is three lines, and relayer errors arrive typed, with the `Retry-After` wait already honoured:
 
 ```ts
-import { createWritzClient, testnet } from "@writz/sdk";
+import { createWritzClient } from "@writz/sdk";
 
-// 0.2.0 carries the previous contract IDs; the next release makes this override unnecessary
-const network = {
-  ...testnet,
-  spvCheckpointHeight: 337352,
-  contracts: { ...testnet.contracts, bitcoinSpv: "CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX" },
-};
-const writz = createWritzClient({ network });
+const writz = createWritzClient(); // Stellar testnet, Bitcoin signet
 const { result } = await writz.verifyBitcoinTx("3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28");
 // { txid, txidDisplay, blockHash, blockHeight: 337360, confirmations }
 ```
