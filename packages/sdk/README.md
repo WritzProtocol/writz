@@ -78,7 +78,16 @@ Pool and borrower reads:
 | `getPosition({ txid, vout })` | A loan by its collateral outpoint (the BTC deposit txid in internal byte order and the output index), or `null`. An active loan's debt includes the interest accrued to the current ledger |
 | `getHealthRatioBp({ txid, vout })` | Collateral to debt, interest included, in basis points (liquidation below 12000, or at any ratio from the loan's maturity) |
 
-`getPosition` and `getHealthRatioBp` name a position by its collateral outpoint, as `writz-lend` does on testnet since 2026-12-30. `@writz/sdk` 0.2.0 on npm predates that deployment: its preset has the superseded contract IDs and it reads positions by txid alone. Until the next release, build the SDK from this repository to read the current contracts.
+`getPosition` and `getHealthRatioBp` name a position by its collateral outpoint, as `writz-lend` does on testnet since 2026-12-30.
+
+### Upgrading from 0.2
+
+0.3.0 follows the testnet contracts deployed on 2026-12-30; 0.2.0 still points at the ones they replaced.
+
+- `getPosition(txid)` and `getHealthRatioBp(txid)` now take `{ txid, vout }`.
+- `Position` gains `collateralVout` and `maturityHeight`, and `PositionStatus` gains `Liquidating` and `Defaulted`.
+- `ProtocolState` loses `lastKeeperHeartbeat`, which the contract no longer has, and gains `unabsorbedLoss`, `recoveryIndex` and `totalPendingLiquidation`.
+- `getTipStatus()` is new: how fresh the light client's tip is.
 
 A failed call throws `ContractError` with the contract's code and name, from `WRITZ_LEND_ERRORS` and `SPV_ERRORS`.
 
