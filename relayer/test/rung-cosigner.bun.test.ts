@@ -389,6 +389,27 @@ describe("never signs both a release and a rung for one position", () => {
     expect(release).toBeDefined();
   });
 
+  test("a rung whose simulation failed still blocks the release: the RPC server saw its signature", async () => {
+    chain.failingCall = "publish_rung_cosignature";
+    await expect(cosign()).rejects.toThrow("publish_rung_cosignature failed");
+    expect(chain.sent).toHaveLength(0);
+    chain.failingCall = undefined;
+    position = { ...freshPosition(), status: { tag: "Closed", values: undefined } };
+    await expect(repay()).rejects.toThrow(ConflictingProtocolSpend);
+    expect(signatures).toBe(1);
+  });
+
+  test("a rung signature that never reached the RPC server does not block the release", async () => {
+    chain.unreadableAccount = RELAYER.publicKey();
+    await expect(cosign()).rejects.toThrow(`Account not found: ${RELAYER.publicKey()}`);
+    expect(signatures).toBe(1);
+    expect(chain.calls).not.toContain("publish_rung_cosignature");
+    chain.unreadableAccount = undefined;
+    position = { ...freshPosition(), status: { tag: "Closed", values: undefined } };
+    await repay();
+    expect(release).toBeDefined();
+  });
+
   test("a release claimed while a rung waits to be submitted stops the rung", async () => {
     let unlock!: () => void;
     const held = withAccountLock(RELAYER.publicKey(), () => new Promise<void>((resolve) => (unlock = resolve)));

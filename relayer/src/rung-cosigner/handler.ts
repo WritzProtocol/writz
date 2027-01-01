@@ -164,12 +164,13 @@ export async function handleRungCosign(target: RungToCosign, deps: RungCosignDep
   await withAccountLock(submitter, async () => {
     // Waiting for the lock takes time, and the signature is still private here.
     await assertTimeToCosign(deps, position, escrow, label);
-    // Building the call simulates it, which already sends the signature out.
-    deps.guard.markPublic(spend);
     const assembled = await writeClient.publish_rung_cosignature(
       { submitter, outpoint, rung, sig: cosignature },
-      { timeoutInSeconds: PUBLISH_TIMEOUT_SECONDS },
+      { timeoutInSeconds: PUBLISH_TIMEOUT_SECONDS, simulate: false },
     );
+    // The simulation already sends the signature to the RPC server.
+    deps.guard.markPublic(spend);
+    await assembled.simulate();
     bidInclusionFeeOnly(assembled);
     await assembled.signAndSend({ signTransaction });
   });

@@ -14,7 +14,7 @@ Positions and balances live in `writz-lend`. Losing the relayer's data loses no 
 | Repay watcher cursor | `data/watcher.db` | Its place in the event stream |
 | Pending releases | `data/watcher.db` | Full repayments whose co-signed release is not on chain yet |
 | Co-signer cursor and pending liquidations | `data/watcher.db` | Open liquidations whose selected transaction is not co-signed on chain yet |
-| Protocol spends | `data/watcher.db` | The one transaction the protocol key signed for each collateral output, so it never signs a second one |
+| Protocol spends | `data/watcher.db` | The transaction the protocol key claimed for each collateral output, so it never publishes signatures for both a release and a liquidation |
 
 The cursor belongs to one contract. Without one for `WRITZ_LEND_ID`, the repay watcher starts from `WRITZ_LEND_DEPLOY_LEDGER`, never from the chain tip. A lost database therefore delays a borrower's release. It does not drop it, as long as that ledger is inside RPC retention, or an exported archive covers what RPC no longer holds ([Past RPC retention](#past-rpc-retention)).
 
@@ -173,7 +173,7 @@ sqlite3 data/watcher.db "SELECT txid, vout, rung, attempts, last_error FROM pend
 ```
 
 - **Too close to the refund deadline.** From six blocks before the escrow's `deadline_height` nothing is signed, because a signature is public once submitted and could spend the collateral of a refunded loan. Let the liquidation be refunded. The row goes away with the `liquidation_refunded` event.
-- **The protocol already signed another transaction for the output.** The first signature was sent to an RPC server, so it may be public and the relayer never signs a second transaction, even if the first was never accepted. Do not delete the row in `protocol_spends`. This also blocks the release of a loan that was refunded and then repaid; the borrower keeps the timelock exit. A signature that never left the relayer blocks nothing, and a release can be retried with another `RELEASE_FEE_SAT`.
+- **The protocol already signed another transaction for the output.** The first signature was sent to an RPC server, so it may be public and the relayer does not sign a conflicting transaction, even if the first was never accepted. Do not delete the row in `protocol_spends`. This also blocks the release of a loan that was refunded and then repaid; the borrower keeps the timelock exit. A liquidation signature that never left the relayer blocks nothing, and a release can be retried with another `RELEASE_FEE_SAT`.
 - **Anything else,** such as an unreachable Esplora: fix the cause and let it retry with `UPDATE pending_rungs SET attempts = 0, next_attempt = 0;`.
 
 If the database is lost, so is `protocol_spends`, the relayer's record of what it signed. `writz-lend` still refuses a release while a liquidation is open, but the relayer no longer knows about a co-signature it sent for a liquidation that was later refunded. Restore that table from a backup if you have one.

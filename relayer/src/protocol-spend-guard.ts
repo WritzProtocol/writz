@@ -58,6 +58,8 @@ export function openSpendGuard(dbPath: string): ProtocolSpendGuard {
   if (dbPath !== ":memory:") fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA journal_mode=WAL");
+  // A claim has to survive a power cut once its signature is out.
+  db.exec("PRAGMA synchronous=FULL");
   // Keyed by the output alone: it is one coin whichever contract names it.
   db.exec(`
     CREATE TABLE IF NOT EXISTS protocol_spends (

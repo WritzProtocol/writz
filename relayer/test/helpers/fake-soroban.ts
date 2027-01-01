@@ -8,6 +8,7 @@ import {
   type FeeBumpTransaction,
   type Operation,
   SorobanDataBuilder,
+  StrKey,
   type Transaction,
   TransactionBuilder,
   nativeToScVal,
@@ -57,6 +58,10 @@ export class FakeSoroban {
   sendStatus: "PENDING" | "ERROR" = "PENDING";
   /** Outcome of a transaction that was accepted. */
   applied: "SUCCESS" | "FAILED" = "SUCCESS";
+  /** An account whose lookup fails. Looking up its source is the first step of building a write. */
+  unreadableAccount: string | undefined;
+  /** A contract method whose simulation arrives here and then fails. */
+  failingCall: string | undefined;
   private readonly server: ReturnType<typeof Bun.serve>;
 
   constructor(private readonly options: FakeSorobanOptions) {
@@ -84,6 +89,8 @@ export class FakeSoroban {
     this.sent = [];
     this.sendStatus = "PENDING";
     this.applied = "SUCCESS";
+    this.unreadableAccount = undefined;
+    this.failingCall = undefined;
   }
 
   stop(): void {
@@ -113,6 +120,7 @@ export class FakeSoroban {
     const { contract, method, args } = invocation(parseTx(envelope));
     if (contract !== contractId) throw new Error(`unexpected contract ${contract}`);
     this.calls.push(method);
+    if (method === this.failingCall) throw new Error(`${method} failed`);
     const data = new SorobanDataBuilder().setResourceFee(RESOURCE_FEE);
     let retval: xdr.ScVal;
     if (views[method]) {
@@ -145,8 +153,10 @@ export class FakeSoroban {
 
   private account(key: string) {
     this.calls.push("account");
+    const accountId = xdr.LedgerKey.fromXDR(key, "base64").account().accountId();
+    if (StrKey.encodeEd25519PublicKey(accountId.ed25519()) === this.unreadableAccount) throw new Error("RPC is down");
     const entry = new xdr.AccountEntry({
-      accountId: xdr.LedgerKey.fromXDR(key, "base64").account().accountId(),
+      accountId,
       balance: xdr.Int64.fromString("10000000000"),
       seqNum: xdr.Int64.fromString("41"),
       numSubEntries: 0,
