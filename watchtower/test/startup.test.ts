@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { silentLogger } from "../src/log.ts";
+import { jsonLogger, silentLogger } from "../src/log.ts";
 import { GuardianSigner } from "../src/guardian/signer.ts";
 import { startup, StartupError } from "../src/startup.ts";
 import { WriteOffSigner } from "../src/writeoff/signer.ts";
-import { baseConfig, fakeFetch, FakeHorizon, FakeStellar, LEND_ID, MAINNET_GENESIS, RELAYER, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
+import { baseConfig, certFor, fakeFetch, FakeHorizon, FakeProbe, FakeStellar, LEND_ID, MAINNET_GENESIS, RELAYER, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
 
 type Net = "signet" | "mainnet" | "custom" | "down";
 
@@ -34,8 +34,17 @@ function stellar() {
   return s;
 }
 
-const run = (nets: Parameters<typeof networkFetch>[0], overrides: Parameters<typeof baseConfig>[0] = {}, st = stellar(), lendProbe = async () => {}, horizon = new FakeHorizon()) =>
-  startup(baseConfig(overrides), { stellar: st, lendProbe, horizon, log: silentLogger, fetch: networkFetch(nets).fetch });
+/** The hosts of `baseConfig`, each a service of its own. */
+const independentHosts = () => ({
+  "a.example": { addresses: ["192.0.2.1"], certificate: certFor("a.example") },
+  "b.example": { addresses: ["192.0.2.2"], certificate: certFor("b.example") },
+  "10.0.0.5": { addresses: ["10.0.0.5"] },
+  "mempool.space": { addresses: ["192.0.2.8"], certificate: certFor("mempool.space") },
+  "blockstream.info": { addresses: ["192.0.2.9"], certificate: certFor("blockstream.info") },
+});
+
+const run = (nets: Parameters<typeof networkFetch>[0], overrides: Parameters<typeof baseConfig>[0] = {}, st = stellar(), lendProbe = async () => {}, horizon = new FakeHorizon(), probe = new FakeProbe(independentHosts()), log = silentLogger) =>
+  startup(baseConfig(overrides), { stellar: st, lendProbe, horizon, probe, log, fetch: networkFetch(nets).fetch });
 
 describe("startup", () => {
   test("starts when every source is on the configured network", async () => {
@@ -46,10 +55,29 @@ describe("startup", () => {
   test("fails when a source overlaps a relayer source, before any network call", async () => {
     const f = networkFetch({ a: "signet", b: "signet", node: "signet" });
     const config = baseConfig({ relayerSources: ["https://a.example/signet/api"] });
-    await expect(startup(config, { stellar: stellar(), lendProbe: async () => {}, horizon: new FakeHorizon(), log: silentLogger, fetch: f.fetch })).rejects.toThrow(
+    const probe = new FakeProbe(independentHosts());
+    await expect(startup(config, { stellar: stellar(), lendProbe: async () => {}, horizon: new FakeHorizon(), probe, log: silentLogger, fetch: f.fetch })).rejects.toThrow(
       /source "a" shares host a\.example with a relayer source/,
     );
     expect(f.calls).toHaveLength(0);
+    expect(probe.calls).toHaveLength(0);
+  });
+
+  test("fails when a source is a relayer source under another name, naming both hosts", async () => {
+    const hosts = independentHosts();
+    hosts["b.example"].addresses = hosts["mempool.space"].addresses;
+    const go = () => run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, new FakeHorizon(), new FakeProbe(hosts));
+    await expect(go()).rejects.toThrow(StartupError);
+    await expect(go()).rejects.toThrow(/source "b" \(b\.example\) is the same service as the relayer source mempool\.space/);
+  });
+
+  test("starts when the relayer hosts cannot be probed, and logs it", async () => {
+    const { "a.example": a, "b.example": b, "10.0.0.5": node } = independentHosts();
+    const lines: string[] = [];
+    const reads = await run({ a: "signet", b: "signet", node: "signet" }, {}, stellar(), async () => {}, new FakeHorizon(), new FakeProbe({ "a.example": a, "b.example": b, "10.0.0.5": node }), jsonLogger((l) => void lines.push(l)));
+    expect(reads.verifiedCount()).toBe(3);
+    for (const host of ["mempool.space", "blockstream.info"]) expect(lines.some((l) => l.includes('"level":"warn"') && l.includes(`"host":"${host}"`))).toBe(true);
+    expect(lines.join()).not.toContain("secret");
   });
 
   test("fails with fewer than three sources", async () => {

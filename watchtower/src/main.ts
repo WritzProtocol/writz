@@ -1,6 +1,7 @@
 import { LogSink } from "./alerts/log-sink.ts";
 import type { AlertSink } from "./alerts/types.ts";
 import { WebhookSink } from "./alerts/webhook.ts";
+import { networkProbe } from "./aliases.ts";
 import { buildChecks } from "./checks/index.ts";
 import { loadConfig } from "./config.ts";
 import { sorobanGuardian } from "./guardian/chain.ts";
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
     stellar,
     lendProbe: lendProbe(config.writzLendId, config.stellarRpcUrl, config.stellarNetworkPassphrase),
     horizon,
+    probe: networkProbe(),
     log,
   });
 

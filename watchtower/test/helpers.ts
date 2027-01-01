@@ -1,4 +1,5 @@
 import { Contract, nativeToScVal, type rpc, scValToNative, type xdr } from "@stellar/stellar-sdk";
+import type { HostCertificate, HostProbe } from "../src/aliases.ts";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { BitcoinSource, BlockHeader, Outspend, Tx } from "../src/bitcoin/source.ts";
 import type { CheckContext } from "../src/checks/types.ts";
@@ -78,6 +79,38 @@ export class FakeSource implements BitcoinSource {
   }
   outspend(txid: string, vout: number) {
     return this.answer(this.outspends.get(`${txid}:${vout}`));
+  }
+}
+
+/** A certificate for the given names, as `getPeerCertificate` reports it. */
+export function certFor(...names: string[]): HostCertificate {
+  return { subject: { CN: names[0]! }, subjectaltname: names.map((n) => `DNS:${n}`).join(", ") } as HostCertificate;
+}
+
+/** What a host resolves to and serves. An Error is thrown, "hang" never answers, and an unset value fails. */
+export interface FakeHost {
+  addresses?: string[] | Error | "hang";
+  certificate?: HostCertificate | Error | "hang";
+}
+
+/** A host probe answering from a table and recording every call. A host not listed fails. */
+export class FakeProbe implements HostProbe {
+  calls: string[] = [];
+  constructor(readonly hosts: Record<string, FakeHost>) {}
+
+  private async answer<T>(value: T | Error | "hang" | undefined): Promise<T> {
+    if (value === "hang") return new Promise<T>(() => {});
+    if (value === undefined) throw new Error("no answer configured");
+    if (value instanceof Error) throw value;
+    return value as T;
+  }
+  addresses(host: string) {
+    this.calls.push(`addresses ${host}`);
+    return this.answer(this.hosts[host]?.addresses);
+  }
+  certificate(host: string, port: number) {
+    this.calls.push(`certificate ${host}:${port}`);
+    return this.answer(this.hosts[host]?.certificate);
   }
 }
 
