@@ -28,6 +28,16 @@ Every publish carries npm provenance, which links the tarball to the workflow ru
 
 A new package needs one token publish first, because both registries attach a trusted publisher only to a package that already exists. Use a short-lived token for that publish, then configure trusted publishing and revoke the token.
 
+## Package READMEs
+
+A package's README is its page on the registry, and the registry keeps the copy each version was published with. Every published package follows the same rules:
+
+- It opens with the lockup, a one-line description, badges and links, and says at once that the package is testnet only and not audited.
+- It covers install, a runnable example, the API, the errors, security reporting and the license.
+- It has at least one diagram of what the package talks to. Diagrams are SVG files in `docs/diagrams`, light and dark, each with a `<title>` and a `<desc>`, so they look the same on every registry.
+- Images and links are absolute URLs. Images load from `main`, and older versions keep pointing at them: never rename or delete a diagram a published README uses, and add a new file when the old one would become wrong for a published version.
+- A README change reaches the registry only with a new version, so bump the patch version with it.
+
 ## Verify before tagging
 
 Both workflows can be run by hand with **dry run** checked (Actions > the workflow > Run workflow, on `main`). A dry run builds, tests and packages exactly as a release does, runs `npm publish --dry-run` or `cargo publish --dry-run`, and writes the result to the run summary. It publishes nothing and creates no release.

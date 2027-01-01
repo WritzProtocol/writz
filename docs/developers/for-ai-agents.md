@@ -39,11 +39,11 @@ The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Any othe
 ## Packages
 
 ```text
-NPM_PACKAGE     @writz/sdk         0.3.0   source packages/sdk                         npm install @writz/sdk
-CRATE           writz-spv-client   0.2.0   source contracts/contracts/writz-spv-client cargo add writz-spv-client
+NPM_PACKAGE     @writz/sdk         0.3     source packages/sdk                         npm install @writz/sdk
+CRATE           writz-spv-client   0.2     source contracts/contracts/writz-spv-client cargo add writz-spv-client
 ```
 
-`npm install @writz/sdk` and `cargo add writz-spv-client` both work. The `testnet` preset of `@writz/sdk` 0.3.0 has the contract IDs above; 0.2.0 has superseded ones, do not use it. The surface:
+`npm install @writz/sdk` and `cargo add writz-spv-client` both work. The `testnet` preset of `@writz/sdk` 0.3 has the contract IDs above; 0.2.0 has superseded ones, do not use it. The surface:
 
 - `@writz/sdk`: `createWritzClient()` (testnet preset), `writz.verifyBitcoinTx(txid)`, `writz.relayer.getSpvProof(txid)` (throws `RelayerError` with `code`, `status`, `retryAfterSeconds`; retries 409 `light_client_behind`, 429 and 503 after `Retry-After`), `writz.spv.verifyTransaction(sorobanArgs)` (throws `ContractError` with `code`, `errorName`), `writz.lend.getProtocolState()`, `writz.lend.getSupplyRateBp()`, `writz.lend.getSupplyBalance(address)`, `writz.lend.buildSupplyUsdc(address, stroops)` and `writz.lend.buildWithdrawSupply(address, stroops)` (unsigned XDR, the SDK never signs).
 - `writz-spv-client`: `BitcoinSpvClient`, `SpvVerificationResult`, `SPVError`, `find_output_value(&raw_tx, &script_pubkey) -> Option<u64>`, `txid(&env, &raw_tx)`.
