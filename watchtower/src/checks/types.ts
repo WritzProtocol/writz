@@ -22,7 +22,7 @@ export type FindingSource = CheckId | typeof SELF_ID | typeof GUARDIAN_ID;
 
 export interface Finding {
   /**
-   * What the finding is about, unique within its check (a txid, a height, a
+   * What the finding is about, unique within its check (an outpoint, a height, a
    * source label). An open finding with the same check and key is the same
    * condition, so it is alerted once and again only on change or after the
    * re-alert interval.

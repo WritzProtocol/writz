@@ -30,6 +30,13 @@ export interface EventBatch {
   fromLedger: number;
 }
 
+/** A u32 field of an event's data. */
+export function eventU32(e: LendEvent, field: string): number {
+  const n = typeof e.value === "object" && e.value !== null ? (e.value as Record<string, unknown>)[field] : undefined;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new TypeError(`${String(e.topics[0])} event ${e.id} has no ${field}`);
+  return n;
+}
+
 const PAGE_LIMIT = 200;
 /** Pages read per poll; a longer backlog continues on the next poll. */
 const MAX_PAGES = 25;

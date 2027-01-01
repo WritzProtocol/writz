@@ -3,6 +3,7 @@ import { loadAnomalyCheck } from "../src/config.ts";
 import type { EventCheckContext } from "../src/checks/types.ts";
 import { type AnomalyInput, borrowAnomalyCheck, evaluateAnomalies, median } from "../src/checks/w10-borrow-anomaly.ts";
 import { DepositVerifier } from "../src/checks/w9-deposits.ts";
+import type { Outpoint } from "../src/outpoint.ts";
 import type { LendEvent } from "../src/stellar/lend-events.ts";
 import { type ActivityRecord, StateStore } from "../src/state.ts";
 import { internalHash } from "../src/stellar/spv.ts";
@@ -17,8 +18,8 @@ const OTHER = "GCHNESNS4FNOBDO3C7EZOORKGW7CBVRWAQJGDBNNONVJFMJENBNPGHO4";
 
 const tx = (n: number) => n.toString(16).padStart(64, "0");
 let seq = 0;
-const borrow = (atMs: number, usdc: bigint, txid = tx(1)): ActivityRecord => ({ eventId: `b${seq++}`, kind: "borrow", txid, amount: usdc * USDC, atMs });
-const deposit = (atMs: number, txid: string): ActivityRecord => ({ eventId: `d${seq++}`, kind: "deposit", txid, amount: 0n, atMs });
+const borrow = (atMs: number, usdc: bigint, txid = tx(1)): ActivityRecord => ({ eventId: `b${seq++}`, kind: "borrow", txid, vout: 0, amount: usdc * USDC, atMs });
+const deposit = (atMs: number, txid: string, vout = 0): ActivityRecord => ({ eventId: `d${seq++}`, kind: "deposit", txid, vout, amount: 0n, atMs });
 
 /** One borrow of `usdc` in the middle of each of the 168 hours before the last one. */
 const steadyBorrows = (usdc: bigint) => Array.from({ length: 168 }, (_, k) => borrow(NOW - (k + 1) * HOUR - HOUR / 2, usdc));
@@ -51,7 +52,7 @@ describe("W10 rules", () => {
   test("a legitimate spike under the thresholds raises nothing", () => {
     const activity = [...steadyBorrows(100n), borrow(NOW - 60_000, 900n), ...steadyDeposits(), ...[1, 2, 3, 4].map((i) => deposit(NOW - i * 60_000, tx(i)))];
     // Four new positions (under the floor of 5), two of them by one depositor (under 3).
-    expect(rules(activity, { depositorOf: (t) => (t === tx(1) || t === tx(2) ? OTHER : t) })).toEqual([]);
+    expect(rules(activity, { depositorOf: ({ txid }) => (txid === tx(1) || txid === tx(2) ? OTHER : txid) })).toEqual([]);
   });
 
   test("borrow volume pages at its multiple of the median, never below the floor", () => {
@@ -79,7 +80,7 @@ describe("W10 rules", () => {
 
   test("new positions page at their multiple of the median, never below the floor", () => {
     const lastHour = (n: number) => Array.from({ length: n }, (_, i) => deposit(NOW - 60_000 - i, tx(i)));
-    const many = { depositorOf: (t: string) => t };
+    const many = { depositorOf: (p: Outpoint) => p.txid };
     expect(rules([...lastHour(4)], many)).toEqual([]);
     expect(rules([...lastHour(5)], many)).toEqual([["new-positions", "page"]]);
     expect(rules([...steadyDeposits(), ...lastHour(9)], many)).toEqual([]);
@@ -89,23 +90,30 @@ describe("W10 rules", () => {
   test("one depositor opening several positions within 24 hours pages, keyed by depositor", () => {
     const three = [1, 2, 3].map((i) => deposit(NOW - i * 5 * HOUR, tx(i)));
     const found = evaluateAnomalies(input(three), DEFAULTS);
-    expect(found).toMatchObject([{ rule: "depositor", key: `depositor:${RELAYER}`, severity: "page", txids: [tx(1), tx(2), tx(3)], depositor: RELAYER }]);
+    expect(found).toMatchObject([{ rule: "depositor", key: `depositor:${RELAYER}`, severity: "page", positions: [1, 2, 3].map((i) => ({ txid: tx(i), vout: 0 })), depositor: RELAYER }]);
     expect(rules(three.slice(0, 2))).toEqual([]);
     expect(rules([...three.slice(0, 2), deposit(NOW - 25 * HOUR, tx(9))])).toEqual([]);
     // A deposit whose depositor is not known yet is not counted.
-    expect(rules(three, { depositorOf: (t) => (t === tx(3) ? null : RELAYER) })).toEqual([]);
+    expect(rules(three, { depositorOf: (p) => (p.txid === tx(3) ? null : RELAYER) })).toEqual([]);
+  });
+
+  test("outputs of one transaction count as one position each, listed apart and for their own depositor", () => {
+    const outputs = [0, 1, 2, 10].map((vout) => deposit(NOW - HOUR / 2, tx(1), vout));
+    const found = evaluateAnomalies(input(outputs, { depositorOf: (p) => (p.vout === 10 ? OTHER : RELAYER) }), DEFAULTS);
+    expect(found).toMatchObject([{ key: `depositor:${RELAYER}`, positions: [0, 1, 2].map((vout) => ({ txid: tx(1), vout })) }]);
+    expect(found[0]!.summary).toContain("opened 3 positions within 24 hours");
   });
 });
 
-function lendEvent(kind: "borrow" | "deposit", txid: string, atMs: number, usdc = 0n): LendEvent {
+function lendEvent(kind: "borrow" | "deposit", txid: string, atMs: number, usdc = 0n, vout = 0): LendEvent {
   return {
-    id: `${kind}-${txid.slice(-4)}-${atMs}`,
+    id: `${kind}-${txid.slice(-4)}-${vout}-${atMs}`,
     contractId: LEND_ID,
     ledger: 6_000_000,
     ledgerClosedAt: new Date(atMs).toISOString(),
     txHash: "ff".repeat(32),
     topics: [kind, Buffer.from(internalHash(txid))],
-    value: kind === "borrow" ? { borrower: RELAYER, usdc_amount: usdc * USDC } : { btc_satoshis: 1n, timelock_height: 1 },
+    value: kind === "borrow" ? { borrower: RELAYER, usdc_amount: usdc * USDC, vout } : { btc_satoshis: 1n, timelock_height: 1, vout },
     inSuccessfulContractCall: true,
   };
 }
@@ -121,10 +129,10 @@ async function runCheck(store: StateStore, events: LendEvent[], nowMs = NOW) {
   return { findings, inconclusive };
 }
 
-function knownDeposit(store: StateStore, txid: string, verdict: "clean" | "failed" | "pending", depositor: string | null = RELAYER) {
-  store.recordDeposit({ txid, vout: 0, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR });
-  const failure = verdict === "failed" ? JSON.stringify({ key: `deposit:${txid}`, summary: "", values: { txid, failure: "wrong-amount" }, sources: [] }) : null;
-  store.updateDeposit({ txid, vout: 0, eventId: `dep-${txid}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR, depositor, verdict, failure, lastCheckedMs: null });
+function knownDeposit(store: StateStore, txid: string, verdict: "clean" | "failed" | "pending", depositor: string | null = RELAYER, vout = 0) {
+  store.recordDeposit({ txid, vout, eventId: `dep-${txid}-${vout}`, ledger: 6_000_000, closedAtMs: NOW - 10 * HOUR });
+  const failure = verdict === "failed" ? JSON.stringify({ key: `deposit:${txid}:${vout}`, summary: "", values: { txid, vout, failure: "wrong-amount" }, sources: [] }) : null;
+  store.updateDeposit({ ...store.deposit({ txid, vout })!, depositor, verdict, failure });
 }
 
 describe("W10 check", () => {
@@ -144,16 +152,28 @@ describe("W10 check", () => {
     expect(findings[0]!.values).toEqual({
       rule: "borrow-volume",
       positions: [
-        { txid: tx(1), w9: "clean" },
-        { txid: tx(2), w9: "failed: wrong-amount" },
-        { txid: tx(3), w9: "not-seen" },
-        { txid: tx(4), w9: "pending" },
+        { txid: tx(1), vout: 0, w9: "clean" },
+        { txid: tx(2), vout: 0, w9: "failed: wrong-amount" },
+        { txid: tx(3), vout: 0, w9: "not-seen" },
+        { txid: tx(4), vout: 0, w9: "pending" },
       ],
     });
     expect(findings[1]!.summary).toContain("6000 USDC borrowed in the last hour, 12% of max_total_borrowed 50000 USDC; pool total borrowed 7000 USDC");
     // A minute later the window has moved, the values have not.
     const later = await runCheck(store, [], NOW + 60_000);
     expect(later.findings[0]!.values).toEqual(findings[0]!.values);
+  });
+
+  test("two positions of one transaction are listed apart, each with its own W9 result", async () => {
+    const store = new StateStore(":memory:");
+    knownDeposit(store, tx(1), "clean", RELAYER, 0);
+    knownDeposit(store, tx(1), "failed", OTHER, 1);
+    const { findings } = await runCheck(store, [0, 1].map((vout) => lendEvent("borrow", tx(1), NOW - 60_000, 3_000n, vout)));
+    expect(findings[0]!.values.positions).toEqual([
+      { txid: tx(1), vout: 0, w9: "clean" },
+      { txid: tx(1), vout: 1, w9: "failed: wrong-amount" },
+    ]);
+    expect(findings[0]!.summary).toContain(`W9: ${tx(1)}:0 clean, ${tx(1)}:1 failed: wrong-amount`);
   });
 
   test("keeps its history across polls, from the first ledger read", async () => {
@@ -176,7 +196,7 @@ describe("W10 check", () => {
       ["cap-share", "page"],
     ]);
     expect(late.findings[1]!.summary).toContain(`6000 USDC borrowed in the last hour, 12% of max_total_borrowed 50000 USDC (in the hour to ${new Date(NOW + 3 * 60_000).toISOString()})`);
-    expect(late.findings[0]!.values.positions).toEqual([1, 2, 3].map((i) => ({ txid: tx(i), w9: "not-seen" })));
+    expect(late.findings[0]!.values.positions).toEqual([1, 2, 3].map((i) => ({ txid: tx(i), vout: 0, w9: "not-seen" })));
     // Read again, the same events are not judged twice; the burst is over now.
     expect((await runCheck(store, burst, NOW + 2 * HOUR + 4 * 60_000)).findings).toEqual([]);
   });
