@@ -12,6 +12,30 @@ The watchtower exists to catch failures of the relayer and of the verification c
 - It never parses Bitcoin bytes. Every Bitcoin value comes from a source's own decoding: Esplora JSON, or Bitcoin Core's verbose RPC.
 - It reads Stellar through plain RPC reads (simulated calls, ledger entries, ledgers) and through the generated `writz-lend` bindings (`packages/writz-lend`). In pause mode the same bindings build and send `guardian_pause`, and with a write-off key `write_off`; nothing else is ever signed.
 - It refuses to start if one of its Bitcoin sources shares a host with a source the relayers read (`WATCHTOWER_RELAYER_SOURCES`), or with another of its own sources.
+- It refuses a source that is a relayer source, or another of its own, under another name (see [Choosing sources](#choosing-sources)).
+
+### Choosing sources
+
+Before a source may vote, its host is compared with every relayer host and every other source. Two hosts are the same service when the certificate one of them serves is valid for the other, or when they share an IP address. Cloudflare's published ranges are left out of the address rule, because it serves unrelated customers from one address: there, only the certificates count. At startup such a source stops the service, naming both hosts. A source that answers only later is compared then: if it is an alias it never votes, and a `critical` finding is raised.
+
+A host that does not resolve or serves no valid certificate is not proof of independence. It does not stop the service: it is logged, and the comparison is retried on every poll until it is complete. A source found to be an alias then loses its vote. Once complete, a comparison is not repeated until the next start.
+
+**What this cannot see.** One operator running two services under unrelated names, on separate hosts with separate certificates, passes. So do two names behind Cloudflare with a certificate each. The guard catches a mistake, it does not prove independence, so check each source by hand before adding it:
+
+- **Operator.** Who runs it, from its own site. Two names of one company or person are one source.
+- **Certificate.** `openssl s_client -connect <host>:443 -servername <host> </dev/null | openssl x509 -noout -subject -ext subjectAltName` lists the organization, when there is one, and every name the certificate serves.
+- **Backend.** On a mempool instance, `https://<host>/api/v1/backend-info` names the node that answered and often, in `coreVersion`, its operator.
+- **Address.** `dig +short <host>`, and who holds that address.
+
+It can also refuse two unrelated services: on a shared address of another delivery network or hosting platform, or under one platform's wildcard certificate. Use another source in that case.
+
+Hosts checked on 2027-01-01, next to relayers reading `mempool.space` and `blockstream.info`:
+
+| Host | Independent, by the checks above | Why |
+|---|---|---|
+| `mempool.ninja` | No | `mempool.space` under another name: the same certificate (Wiz & Associates K.K.), shared addresses, and a `mempool.space` node in `backend-info` |
+| `mempool.emzy.de` | Yes | Its own certificate, address and Bitcoin Core node (`@emzy`) |
+| `bitcoin-signet-rpc.publicnode.com` | Yes | PublicNode's own certificate, behind Cloudflare. Bitcoin Core RPC (`bitcoin-core`) |
 
 ## How it decides
 
@@ -127,7 +151,7 @@ A SQLite file keeps the `writz-lend` event cursor, the open findings, any event 
 
 ## Own Bitcoin node
 
-One of the three sources is a Bitcoin Core node the team runs for the watchtower alone, so that no third party controls every source. It is never read by a relayer: the startup guard refuses a source that shares a host with a relayer source (`WATCHTOWER_RELAYER_SOURCES`).
+One of the three sources is a Bitcoin Core node the team runs for the watchtower alone, so that no third party controls every source. It is never read by a relayer: the startup guard refuses a source that shares a host, an address or a certificate with a relayer source (`WATCHTOWER_RELAYER_SOURCES`).
 
 - **Version.** Bitcoin Core 32.1, the current release when this was written. Update to each new release after reading its notes; the watchtower uses only `getblockchaininfo`, `getblockcount`, `getblockhash`, `getblockheader`, `getrawtransaction`, `getindexinfo`, `gettxout` and `getmempoolentry`.
 - **Signet (testnet): unpruned, with a transaction index.** The signet chain is small, and a full node with `txindex` answers every read the checks make, so it votes in every check, deposits (W9) included.
