@@ -107,7 +107,7 @@ The full list, including the codes of `submit_headers` and the admin functions, 
 | `get_checkpoint()` | `Option<Checkpoint>`: the trust root |
 | `is_outpoint_consumed(namespace, txid, vout)` | `bool`: whether output (`txid`, `vout`) is recorded in that namespace of the replay registry: `Writz` for the deposits the Writz lending pools credit, `Caller(address)` for a contract's own records |
 
-`consume_writz_outpoint` is for the Writz lending pools: it needs a key proof naming the calling contract. Your contract can keep its replay guard in its own namespace with `consume_outpoint(consumer, txid, vout)`, which `consumer` authorizes and which fails with `OutpointAlreadyConsumed` (37) the second time, or keep its own record of the outputs it accepts.
+`consume_writz_outpoint` is for the Writz lending pools: it needs a key proof naming the calling contract. Your contract can keep its replay guard in its own namespace with `consume_outpoint(consumer, txid, vout)`, which `consumer` authorizes and which fails with `OutpointAlreadyConsumed` (37) the second time, or keep its own record of the outputs it accepts. It does not check that `vout` exists in the transaction, so an index taken from the caller would let the same payment in again: use one your contract fixes or has checked.
 
 ---
 

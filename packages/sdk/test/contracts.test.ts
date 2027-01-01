@@ -4,10 +4,12 @@ import { readFileSync } from "node:fs";
 import {
   BitcoinSpvClient,
   ContractError,
+  WritzError,
   SPV_ERRORS,
   WRITZ_LEND_ERRORS,
   WritzLendClient,
   contractErrorCode,
+  createWritzClient,
   hexToBytes,
   reverseHex,
   testnet,
@@ -77,6 +79,34 @@ describe("verify_transaction arguments", () => {
     expect(() => verifyTransactionArgs({ ...ARGS, block_hash: "abc" })).toThrow(TypeError);
     expect(() => verifyTransactionArgs({ ...ARGS, merkle_proof: ["zz"] })).toThrow(TypeError);
     expect(() => verifyTransactionArgs({ ...ARGS, min_confirmations: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("verifyBitcoinTx", () => {
+  // The relayer answers every request with the same proof, and the contract accepts it.
+  const proven = H("3f");
+  const client = () =>
+    createWritzClient({
+      server: fakeServer({
+        retval: scStruct({
+          txid: scBytes(proven),
+          block_hash: scBytes(H("9e")),
+          block_height: nativeToScVal(337360, { type: "u32" }),
+          confirmations: nativeToScVal(7, { type: "u32" }),
+        }),
+      }).server,
+      relayer: { fetch: async () => new Response(JSON.stringify({ sorobanArgs: ARGS })) },
+    });
+
+  test("returns the proof of the transaction asked for, in either letter case", async () => {
+    expect((await client().verifyBitcoinTx(proven)).result.blockHeight).toBe(337360);
+    expect((await client().verifyBitcoinTx(proven.toUpperCase())).result.blockHeight).toBe(337360);
+  });
+
+  test("refuses a valid proof of another transaction", async () => {
+    const err = await client().verifyBitcoinTx(H("ab")).catch((e) => e);
+    expect(err).toBeInstanceOf(WritzError);
+    expect(err.message).toContain(proven);
   });
 });
 
