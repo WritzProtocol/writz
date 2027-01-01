@@ -2,16 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { nativeToScVal } from "@stellar/stellar-sdk";
 import type { Alert, AlertSink } from "../src/alerts/types.ts";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { CheckId, Finding, PolledCheck, Severity } from "../src/checks/types.ts";
+import { DepositVerifier, depositCheck } from "../src/checks/w9-deposits.ts";
 import type { GuardianChain } from "../src/guardian/chain.ts";
 import { explorerLink, Guardian, triggersPause } from "../src/guardian/guardian.ts";
 import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
 import { LendEventFeed } from "../src/stellar/lend-events.ts";
-import { FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+import { internalHash } from "../src/stellar/spv.ts";
+import { FakeSource, FakeStellar, LEND_ID, RELAYER, SPV_ID } from "./helpers.ts";
 
 const TX = "ab".repeat(32);
 const TX2 = "cd".repeat(32);
@@ -219,6 +222,79 @@ describe("guardian incidents", () => {
     const notices = guardianAlerts(sink);
     expect(notices).toHaveLength(1);
     expect(notices[0]!.values.incidents).toEqual(["W1 checkpoint", "W9 deposit:1", "W9 deposit:2"]);
+  });
+});
+
+describe("guardian and W9 on positions of one transaction", () => {
+  const TXID = "c0".repeat(32);
+  const internal = Buffer.from(internalHash(TXID));
+
+  test("each failed deposit is its own incident: none is missed, and none pauses twice after a restart", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "guardian-"));
+    const stellar = new FakeStellar();
+    const credit = (vout: number, ledger: number) => {
+      stellar.events.push({ id: `ev${vout}`, ledger, topic: [nativeToScVal("deposit", { type: "symbol" }), nativeToScVal(internal)], value: nativeToScVal({ vout }, { type: { vout: ["symbol", "u32"] } }) });
+      stellar.reads.set(`${LEND_ID}.get_position(${internal.toString("hex")}:${vout})`, {
+        btc_satoshis: 20_000n,
+        usdc_debt: 55_000_000n,
+        p2wsh_script_pubkey: Buffer.from("0020" + "6b".repeat(32), "hex"),
+        timelock_height: 386_000,
+        depositor: RELAYER,
+        status: ["Active"],
+        collateral_vout: vout,
+        maturity_height: 381_680,
+      });
+    };
+    /** One process over the same state file, whose sources agree the transaction does not exist. */
+    const boot = async () => {
+      const sources = ["a", "b", "c"].map((l) => new FakeSource(l));
+      sources.forEach((s) => s.txs.set(TXID, null));
+      const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger);
+      await bitcoin.verifyNetworks();
+      const store = new StateStore(path.join(dir, "state.sqlite"));
+      const sink = new RecordingSink([]);
+      const chain = new FakeChain([]);
+      const runner = new Runner(
+        { network: "signet", contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID }, blindAfterRuns: 3, realertAfterMs: 3_600_000 },
+        {
+          checks: [depositCheck(new DepositVerifier(store), store, { verifyPerPoll: 50 })],
+          bitcoin,
+          stellar,
+          feed: new LendEventFeed(stellar, LEND_ID, undefined),
+          store,
+          sink,
+          log: silentLogger,
+          guardian: new Guardian(chain, store, silentLogger, GUARDIAN, explorerLink(PASSPHRASE)),
+          now: () => Date.parse("2026-12-01T00:00:00Z"),
+        },
+      );
+      return { runner, store, sink, chain };
+    };
+    try {
+      credit(0, 120);
+      credit(1, 130);
+      const first = await boot();
+      await first.runner.tick();
+      expect(first.sink.sent.filter((a) => a.source === "W9").map((a) => a.key)).toEqual([`deposit:${TXID}:0`, `deposit:${TXID}:1`]);
+      expect(first.chain.pauses).toBe(1);
+      expect(guardianAlerts(first.sink).map((a) => a.values.incidents)).toEqual([[`W9 deposit:${TXID}:0`, `W9 deposit:${TXID}:1`]]);
+      first.store.close();
+
+      const second = await boot();
+      await second.runner.tick();
+      expect(second.chain.pauses).toBe(0);
+      expect(second.sink.sent).toEqual([]);
+
+      // A third output of the same transaction fails later: a new incident.
+      credit(2, 210);
+      stellar.latestLedger = 220;
+      await second.runner.tick();
+      expect(second.chain.pauses).toBe(1);
+      expect(guardianAlerts(second.sink).map((a) => a.values.incidents)).toEqual([[`W9 deposit:${TXID}:2`]]);
+      second.store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

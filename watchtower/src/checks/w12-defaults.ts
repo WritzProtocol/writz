@@ -1,5 +1,6 @@
 import type { DefaultCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
+import { type Outpoint, outpointId } from "../outpoint.ts";
 import type { StateStore } from "../state.ts";
 import { type LendPosition, readPosition, usdc } from "../stellar/lend.ts";
 import { readBestTip } from "../stellar/spv.ts";
@@ -38,9 +39,7 @@ export interface DefaultCheckDeps {
   txLink: (hash: string) => string | null;
 }
 
-interface Due {
-  txid: string;
-  vout: number;
+interface Due extends Outpoint {
   position: LendPosition;
   writeOffAt: number;
 }
@@ -134,22 +133,23 @@ export function defaultCheck(config: DefaultCheckConfig, store: StateStore, deps
         if (position === null) continue;
         const active = position.status === "Active";
         const liquidating = position.status === "Liquidating";
-        store.setLoan({ txid, timelockHeight: position.timelockHeight, finalStatus: active || liquidating ? null : position.status, liquidating });
+        store.setLoan({ txid, vout, timelockHeight: position.timelockHeight, finalStatus: active || liquidating ? null : position.status, liquidating });
         if (!active || position.usdcDebt === 0n) continue;
         const writeOffAt = writeOffHeight(position.timelockHeight);
         const left = writeOffAt - lightTip;
         if (left <= 0) {
           due.push({ txid, vout, position, writeOffAt });
         } else if (left <= config.unpaidBlocks) {
+          const id = outpointId({ txid, vout });
           const notLiquidated = left <= config.noLiquidationBlocks;
           findings.push({
-            key: `default:${txid}`,
+            key: `default:${id}`,
             severity: notLiquidated ? "critical" : "page",
             summary:
-              `Position ${txid} is ${notLiquidated ? "not liquidated" : "unpaid"}, ${left} blocks before write-off: ` +
+              `Position ${id} is ${notLiquidated ? "not liquidated" : "unpaid"}, ${left} blocks before write-off: ` +
               `debt ${usdc(position.usdcDebt)}, write-off from light-client height ${writeOffAt} (timelock ${position.timelockHeight}), light client at ${lightTip}`,
             // The tip and the debt move every block, so they stay in the summary.
-            values: { txid, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt, state: notLiquidated ? "not-liquidated" : "unpaid" },
+            values: { txid, vout, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt, state: notLiquidated ? "not-liquidated" : "unpaid" },
             sources: [],
           });
         }
@@ -183,10 +183,12 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
   let capped = false;
   // Oldest default first: the closest to the borrower's own exit.
   for (const { txid, vout, position, writeOffAt } of [...due].sort((a, b) => a.writeOffAt - b.writeOffAt)) {
-    const values = { txid, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt };
-    const what = `Position ${txid} is in default with debt ${usdc(position.usdcDebt)} (write-off from height ${writeOffAt}, timelock ${position.timelockHeight})`;
+    const outpoint = { txid, vout };
+    const id = outpointId(outpoint);
+    const values = { ...outpoint, timelockHeight: position.timelockHeight, writeOffHeight: writeOffAt };
+    const what = `Position ${id} is in default with debt ${usdc(position.usdcDebt)} (write-off from height ${writeOffAt}, timelock ${position.timelockHeight})`;
     const report = (state: string, detail: string): void =>
-      void findings.push({ key: `default:${txid}`, severity: "critical", summary: `${what}: ${detail}`, values: { ...values, state }, sources: state === "light-client-ahead" ? sources : [] });
+      void findings.push({ key: `default:${id}`, severity: "critical", summary: `${what}: ${detail}`, values: { ...values, state }, sources: state === "light-client-ahead" ? sources : [] });
 
     if (sourcesTip === null) {
       report("unconfirmed", `in default on the light client, unconfirmed by the Bitcoin sources (no quorum on their tip); no write-off is sent`);
@@ -196,7 +198,7 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
       report("light-client-ahead", `light client tip ahead of the Bitcoin sources for a write-off: bitcoin-spv is at ${lightTip}, the sources at ${sourcesTip}; no write-off is sent`);
       continue;
     }
-    const recorded = store.writeOff(txid);
+    const recorded = store.writeOff(outpoint);
     if (recorded !== null) {
       report("already-written-off", `writz-lend still reports it active, but its write-off was confirmed in transaction ${recorded.transaction}; it is never sent again`);
       continue;
@@ -209,7 +211,7 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
       report("stopped", "the write-off job has stopped sending after failed sends in a row");
       continue;
     }
-    const backoff = store.writeOffBackoff(txid);
+    const backoff = store.writeOffBackoff(outpoint);
     if (backoff !== null && now < backoff.nextAttemptMs) {
       report("failed", `write_off failed ${backoff.failures} times and is retried after ${new Date(backoff.nextAttemptMs).toISOString()}`);
       continue;
@@ -228,16 +230,16 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
       const outcome = await deps.writeOff.writeOff(txid, vout);
       if (outcome.kind === "sent") {
         store.addWriteOffFee(now, outcome.feeStroops);
-        store.recordWriteOff({ txid, transaction: outcome.transaction, sentAt: now });
-        store.setWriteOffBackoff(txid, null);
+        store.recordWriteOff({ ...outpoint, transaction: outcome.transaction, sentAt: now });
+        store.setWriteOffBackoff(outpoint, null);
         store.setMarker(BREAKER_MARKER, 0);
         const link = deps.txLink(outcome.transaction);
-        ctx.log.warn("write_off confirmed", { txid, transaction: outcome.transaction });
+        ctx.log.warn("write_off confirmed", { ...outpoint, transaction: outcome.transaction });
         findings.push({
-          key: `written-off:${txid}`,
+          key: `written-off:${id}`,
           severity: "page",
           notice: true,
-          summary: `Position ${txid} written off: write_off confirmed in transaction ${link ?? outcome.transaction}, debt ${usdc(position.usdcDebt)} taken off the books, absorbed by the reserve and then the lenders`,
+          summary: `Position ${id} written off: write_off confirmed in transaction ${link ?? outcome.transaction}, debt ${usdc(position.usdcDebt)} taken off the books, absorbed by the reserve and then the lenders`,
           values: { ...values, transaction: outcome.transaction, link, account: deps.writeOff.account },
           sources,
         });
@@ -250,16 +252,16 @@ async function settle(ctx: CheckContext, config: DefaultCheckConfig, store: Stat
       const fee = err instanceof WriteOffSendError ? err.feeStroops : null;
       if (fee === null) {
         // Failed before the key signed anything: nothing was charged.
-        ctx.log.error("write_off failed before signing; retrying on the next run", { txid, error });
+        ctx.log.error("write_off failed before signing; retrying on the next run", { ...outpoint, error });
         report("failed", `write_off failed and is retried on the next run: ${error}`);
         continue;
       }
       store.addWriteOffFee(now, fee);
       const failures = (backoff?.failures ?? 0) + 1;
       const nextAttemptMs = now + Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (failures - 1));
-      store.setWriteOffBackoff(txid, { failures, nextAttemptMs });
+      store.setWriteOffBackoff(outpoint, { failures, nextAttemptMs });
       store.setMarker(BREAKER_MARKER, (store.marker(BREAKER_MARKER) ?? 0) + 1);
-      ctx.log.error("write_off failed after signing; backing off", { txid, error, failures, nextAttemptMs });
+      ctx.log.error("write_off failed after signing; backing off", { ...outpoint, error, failures, nextAttemptMs });
       report("failed", `write_off failed ${failures} times and is retried after ${new Date(nextAttemptMs).toISOString()}: ${error}`);
     }
   }

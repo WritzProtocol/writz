@@ -1,12 +1,12 @@
 import type { ChainCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
+import { type Outpoint, outpointId } from "../outpoint.ts";
 import type { StateStore } from "../state.ts";
 import { readPosition, usdc } from "../stellar/lend.ts";
 import { readBestTip, readCanonicalHash } from "../stellar/spv.ts";
 import type { CheckContext, Finding, PolledCheck, Severity } from "./types.ts";
 
-interface AffectedPosition {
-  txid: string;
+interface AffectedPosition extends Outpoint {
   height: number;
   blockHash: string;
   /** From `get_position`, or `null` when it could not be read. */
@@ -89,16 +89,16 @@ export function reorgCheck(config: Pick<ChainCheckConfig, "reorgHeights" | "reor
       for (const d of deposits) {
         try {
           const p = await readPosition(ctx.stellar, ctx.contracts.writzLend, d.txid, d.vout);
-          positions.push({ txid: d.txid, height: d.height, blockHash: d.blockHash, status: p?.status ?? "missing", debt: p === null ? null : usdc(p.usdcDebt) });
+          positions.push({ ...d, status: p?.status ?? "missing", debt: p === null ? null : usdc(p.usdcDebt) });
         } catch (err) {
-          ctx.log.warn("W6: could not read an affected position", { txid: d.txid, error: errorMessage(err) });
-          positions.push({ txid: d.txid, height: d.height, blockHash: d.blockHash, status: null, debt: null });
+          ctx.log.warn("W6: could not read an affected position", { txid: d.txid, vout: d.vout, error: errorMessage(err) });
+          positions.push({ ...d, status: null, debt: null });
         }
       }
-      store.markDepositsPending(deposits.map((d) => d.txid));
+      store.markDepositsPending(deposits);
 
       const depthText = `${atLeast ? "at least " : ""}${depth}`;
-      const positionText = positions.length === 0 ? "no credited deposit was in the replaced blocks" : `the deposit block of ${positions.length} position(s) left the canonical chain: ${positions.map((p) => p.txid).join(", ")}`;
+      const positionText = positions.length === 0 ? "no credited deposit was in the replaced blocks" : `the deposit block of ${positions.length} position(s) left the canonical chain: ${positions.map(outpointId).join(", ")}`;
       ctx.log.info("W6 measured", { contractTipHeight: tip.height, previousTip, lowestChanged, depth, positions: positions.length });
       return done([
         {

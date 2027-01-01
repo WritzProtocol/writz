@@ -219,7 +219,7 @@ The P2WSH builder, address derivation and PSBT signing toolkit live in [`bitcoin
 | `bitcoin-spv` | SHA256d, proof-of-work and checkpoint-anchored difficulty checks, Merkle inclusion, block header chain, outpoint replay registry | None |
 | `writz-lend` | Deposit registration, USDC lending pool (supply, withdraw, borrow, repay), interest rate model, keeper liquidation, release PSBT publication | `bitcoin-spv`, USDC, Reflector oracle |
 
-`writz-lend` records each deposit output in the Writz namespace of the `bitcoin-spv` outpoint registry, which every Writz pool on the light client shares with no registration step, so the same Bitcoin output cannot back two positions; a pool still holds one position per transaction. The [Security model](https://docs.writz.xyz/security/security-model) explains how this also closes the Merkle duplicate-leaf ambiguity (CVE-2012-2459 class) at the deposit layer.
+`writz-lend` records each deposit output in the Writz namespace of the `bitcoin-spv` outpoint registry, which every Writz pool on the light client shares with no registration step, so the same Bitcoin output cannot back two positions. The [Security model](https://docs.writz.xyz/security/security-model) explains how this also closes the Merkle duplicate-leaf ambiguity (CVE-2012-2459 class) at the deposit layer.
 
 ### Key parameters
 

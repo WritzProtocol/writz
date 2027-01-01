@@ -59,7 +59,6 @@ The light client's checkpoint differs from Bitcoin (W1), or a header on its best
 `writz-lend` holds a position for a deposit that Bitcoin does not show as recorded: the transaction is missing or unconfirmed, its block is not the light client's canonical block at that height, the output at the position's index does not have exactly the position's script and amount, or it had too few confirmations when it was credited.
 
 - **Confirm.** Check the deposit's txid, block and outputs on two sources the watchtower did not use, against `get_position` at the deposit's outpoint (the `txid` topic and `vout` field of its `deposit` event).
-- **Second position on one transaction (`page`).** A `deposit` event opened a position at another output of a transaction the watchtower already follows. It follows one position per transaction, so the new one is not verified, not watched for a spend and not written off by the watchtower: do those checks by hand for that outpoint until it is closed.
 - **Immediate action.**
   1. Pause, if the watchtower has not.
   2. List every position credited since the last deposit W9 found clean: the `deposit` events from that ledger on, each read with `get_position` for its current state and debt (the enumeration method of the [Contract migration runbook](/architecture/contract-migration-runbook)). The total debt of the list is the exposure.
@@ -146,6 +145,14 @@ The heartbeat monitor pages when no ping arrived for 10 minutes: no poll has com
 - **Confirm.** Read `/health`. If it does not answer, the host is down.
 - **Immediate action.** Restart the watchtower. Its state survives a restart, so it neither replays alerts nor skips events, and pending pauses are kept. A source that keeps failing is replaced in `WATCHTOWER_SOURCES` with one that passes the startup guards.
 - **When to pause.** Borrows against a stale tip are still refused on chain. If the watchtower cannot be restored while deposits are being credited, the admin decides whether to pause until it is back.
+
+### State file refused at startup
+
+The watchtower exits at startup when its state file belongs to another `writz-lend`, or was written with another version of its tables. The message names which. It changes nothing in the file.
+
+- **Immediate action.** Start it with a new state file (`WATCHTOWER_STATE_PATH`) and `WATCHTOWER_START_LEDGER` set to the ledger this `writz-lend` was deployed in. Keep the old file for the record. Without the start ledger, the watchtower begins at the oldest ledger the Stellar RPC still holds and does not say what it missed.
+- **Deposits older than the RPC window.** The ledgers are reported as a `lend-events-gap` finding and their deposits are not followed: list them from their `deposit` events in an independent history source, and check each by hand, as in [Credited deposit mismatch](#credited-deposit-mismatch-w9), until it is closed.
+- **What starts over.** Open findings are alerted again. In pause mode a `critical` one that still holds is a new incident, so the watchtower sends one more pause. The write-off job's fee window and backoffs start empty. A position already written off is not sent again, since `writz-lend` no longer reports it active.
 
 ## Resuming
 
