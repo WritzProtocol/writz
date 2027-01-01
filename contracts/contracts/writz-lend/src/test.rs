@@ -21,6 +21,7 @@ mod escrow;
 mod ladder;
 mod lifetime;
 mod liquidation;
+mod ml_dsa_accounts;
 mod refund;
 
 // ── Mock SPV contract ─────────────────────────────────────────────────────────
