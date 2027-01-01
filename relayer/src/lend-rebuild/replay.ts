@@ -1,7 +1,7 @@
 /** What the archived events say the contract's state must be. */
 import type { LendEventRow } from "../lend-events/store.js";
 
-export type ExpectedStatus = "Active" | "Closed" | "Liquidated" | "Defaulted";
+export type ExpectedStatus = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
 
 /** A position's collateral outpoint, txid in internal byte order, hex. */
 export interface PositionOutpoint {
@@ -23,6 +23,15 @@ export interface ReplayedState {
   totalScaled: bigint;
   /** Positions repaid in full, which are owed a release. */
   repaidInFull: PositionOutpoint[];
+  /** The rung whose co-signature was published, by `outpointKey`. */
+  cosignedRungs: Map<string, number>;
+  /** Positions whose liquidation escrow is neither settled nor refunded, by `outpointKey`. */
+  openEscrows: Set<string>;
+  /**
+   * Positions both repaid in full and co-signed for liquidation: the same
+   * Bitcoin output promised twice. Must stay empty.
+   */
+  conflicts: PositionOutpoint[];
 }
 
 function outpointOf(row: LendEventRow): PositionOutpoint {
@@ -31,6 +40,12 @@ function outpointOf(row: LendEventRow): PositionOutpoint {
     throw new Error(`${row.name} event ${row.id} has no vout`);
   }
   return { txid: row.subject, vout };
+}
+
+function cosignedRung(row: LendEventRow): number {
+  const { rung } = JSON.parse(row.data) as { rung?: unknown };
+  if (typeof rung !== "number") throw new Error(`${row.name} event ${row.id} has no rung`);
+  return rung;
 }
 
 function scaledAmount(row: LendEventRow): bigint {
@@ -48,6 +63,8 @@ export function replay(rows: LendEventRow[]): ReplayedState {
   };
   const scaledBySupplier = new Map<string, bigint>();
   const repaidInFull: PositionOutpoint[] = [];
+  const cosignedRungs = new Map<string, number>();
+  const openEscrows = new Set<string>();
 
   for (const row of rows) {
     switch (row.name) {
@@ -59,6 +76,18 @@ export function replay(rows: LendEventRow[]): ReplayedState {
         break;
       case "liquidate":
         setStatus(row, "Liquidated");
+        break;
+      case "liquidation_opened":
+        openEscrows.add(outpointKey(setStatus(row, "Liquidating")));
+        break;
+      case "rung_cosigned":
+        cosignedRungs.set(outpointKey(outpointOf(row)), cosignedRung(row));
+        break;
+      case "liquidation_settled":
+        openEscrows.delete(outpointKey(setStatus(row, "Liquidated")));
+        break;
+      case "liquidation_refunded":
+        openEscrows.delete(outpointKey(setStatus(row, "Active")));
         break;
       case "written_off":
         setStatus(row, "Defaulted");
@@ -74,5 +103,6 @@ export function replay(rows: LendEventRow[]): ReplayedState {
 
   let totalScaled = 0n;
   for (const scaled of scaledBySupplier.values()) totalScaled += scaled;
-  return { positions, scaledBySupplier, totalScaled, repaidInFull };
+  const conflicts = repaidInFull.filter((position) => cosignedRungs.has(outpointKey(position)));
+  return { positions, scaledBySupplier, totalScaled, repaidInFull, cosignedRungs, openEscrows, conflicts };
 }

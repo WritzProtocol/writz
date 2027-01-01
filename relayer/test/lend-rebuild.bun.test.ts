@@ -10,7 +10,7 @@ import { openLendEventStore, type LendEventRow } from "../src/lend-events/store"
 import { RebuildMismatch, rebuildLendState, type RebuildServer } from "../src/lend-rebuild/rebuild";
 import { outpointKey, replay } from "../src/lend-rebuild/replay";
 import { totalScaledSupplyOf } from "../src/lend-rebuild/protocol-state";
-import type { LendChainReader } from "../src/lend-rebuild/verify";
+import { verifyAgainstChain, type LendChainReader } from "../src/lend-rebuild/verify";
 import { openReleaseStore } from "../src/repay-watcher/release-store";
 
 const CONTRACT = "CCONTRACT";
@@ -43,6 +43,8 @@ const honestChain = (over: Partial<LendChainReader> = {}): LendChainReader => ({
   scaledSupply: async () => 700n,
   totalScaledSupply: async () => 700n,
   hasRelease: async () => true,
+  escrowStatus: async () => null,
+  rungCosigned: async () => false,
   ...over,
 });
 
@@ -109,6 +111,80 @@ describe("replay", () => {
 
   test("a supply event with no scaled amount throws", () => {
     expect(() => replay([row("supply", LENDER)])).toThrow("scaled_amount");
+  });
+});
+
+describe("a liquidation settled by proof", () => {
+  const P = `${T1}:0`;
+  const at0 = { vout: 0 };
+  const opened = () => [
+    row("supply", LENDER, { scaled_amount: "700" }),
+    row("deposit", T1, at0), row("borrow", T1, at0),
+    row("liquidation_opened", T1, { ...at0, rung: 2 }),
+  ];
+  const cosigned = () => [...opened(), row("rung_cosigned", T1, { ...at0, rung: 2 })];
+  const settled = () => [...cosigned(), row("liquidation_settled", T1, at0)];
+  const refunded = () => [...opened(), row("liquidation_refunded", T1, at0)];
+  const check = (rows: LendEventRow[], chain: Partial<LendChainReader>) => verifyAgainstChain(replay(rows), honestChain(chain));
+
+  test("in liquidation: Liquidating with an open escrow", () => {
+    const state = replay(cosigned());
+    expect(state.positions.get(P)?.status).toBe("Liquidating");
+    expect([...state.openEscrows]).toEqual([P]);
+    expect(state.cosignedRungs.get(P)).toBe(2);
+    expect(state.conflicts).toEqual([]);
+  });
+
+  test("settled: Liquidated, the escrow closed and lender balances untouched", () => {
+    const state = replay(settled());
+    expect(state.positions.get(P)?.status).toBe("Liquidated");
+    expect(state.openEscrows.size).toBe(0);
+    expect(state.scaledBySupplier).toEqual(replay(opened()).scaledBySupplier);
+    expect(state.totalScaled).toBe(700n);
+  });
+
+  test("refunded: Active again, and it can be liquidated once more", () => {
+    const state = replay(refunded());
+    expect(state.positions.get(P)?.status).toBe("Active");
+    expect(state.openEscrows.size).toBe(0);
+    expect(replay([...refunded(), row("liquidation_opened", T1, { ...at0, rung: 3 })]).positions.get(P)?.status).toBe("Liquidating");
+  });
+
+  test("the chain agreeing on every step is no mismatch", async () => {
+    const chain = (status: string, escrow: string, signed: boolean) => ({
+      positionStatus: async () => status, escrowStatus: async () => escrow, rungCosigned: async () => signed,
+    });
+    expect((await check(opened(), chain("Liquidating", "Open", false))).mismatch).toBeNull();
+    expect((await check(cosigned(), chain("Liquidating", "Open", true))).mismatch).toBeNull();
+    expect((await check(settled(), chain("Liquidated", "Settled", true))).mismatch).toBeNull();
+    expect((await check(refunded(), chain("Active", "Refunded", false))).mismatch).toBeNull();
+  });
+
+  test("a mismatched escrow or co-signature is reported", async () => {
+    const base = { positionStatus: async () => "Liquidating" };
+    expect((await check(opened(), { ...base, escrowStatus: async () => "Settled" })).mismatch).toContain("replay says Open, chain says Settled");
+    expect((await check(opened(), base)).mismatch).toContain("no escrow");
+    const open = { ...base, escrowStatus: async () => "Open" };
+    expect((await check(cosigned(), { ...open, rungCosigned: async () => false })).mismatch).toContain("replay says co-signed");
+    expect((await check(opened(), { ...open, rungCosigned: async () => true })).mismatch).toContain("chain says co-signed");
+  });
+
+  test("a position both repaid in full and co-signed is a conflict", async () => {
+    const rows = [...refunded(), row("rung_cosigned", T1, { ...at0, rung: 2 }), row("repay_full", T1, at0)];
+    expect(replay(rows).conflicts).toEqual([at(T1, 0)]);
+    const agrees = { positionStatus: async () => "Closed", rungCosigned: async () => true };
+    expect((await check(rows, agrees)).mismatch).toContain("both repaid in full and co-signed");
+  });
+
+  test("a co-signed output does not conflict with a repaid one of the same transaction", () => {
+    const rows = [...settled(), row("deposit", T1, { vout: 1 }), row("repay_full", T1, { vout: 1 })];
+    const state = replay(rows);
+    expect(state.conflicts).toEqual([]);
+    expect([...state.positions.values()].map((p) => p.status)).toEqual(["Liquidated", "Closed"]);
+  });
+
+  test("a co-signature with no rung throws", () => {
+    expect(() => replay([...opened(), row("rung_cosigned", T1, at0)])).toThrow("has no rung");
   });
 });
 

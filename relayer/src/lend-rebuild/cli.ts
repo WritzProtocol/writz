@@ -45,6 +45,10 @@ function chainReader(client: WritzLendClient): LendChainReader {
     totalScaledSupply: async () => totalScaledSupplyOf((await client.get_protocol_state()).simulationData.result.retval),
     hasRelease: async (position) =>
       Boolean((await client.get_release_psbt({ outpoint: outpoint(position) })).result),
+    escrowStatus: async (position) =>
+      (await client.get_escrow({ outpoint: outpoint(position) })).result?.status.tag ?? null,
+    rungCosigned: async (position) =>
+      (await client.is_rung_cosigned({ outpoint: outpoint(position) })).result,
   };
 }
 

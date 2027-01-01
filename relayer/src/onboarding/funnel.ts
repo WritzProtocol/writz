@@ -38,7 +38,7 @@ export type Channel = "social" | "wallet";
 /** What the funnel needs to know about a `writz-lend` position. */
 export interface PositionFacts {
   depositor: string;
-  status: "active" | "closed" | "liquidated";
+  status: "active" | "closed" | "liquidating" | "liquidated";
   debtStroops: bigint;
 }
 
