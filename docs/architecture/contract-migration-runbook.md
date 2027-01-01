@@ -55,6 +55,7 @@ Matches the multisig policy in the [Security Model](/security/security-model) (b
 
 ## Communication checklist (either track)
 
+- An issue in the repository of every project known to use the replaced contract, the day of the switch: old and new ID, what stops working for that project, what it has to change, and where the live IDs are kept. Find them by searching for the contract IDs, the packages and the relayer's address, and by reading which contracts called ours on chain. If the interface changes, tell active projects before the switch too. In Track 2, only after the old contract is paused.
 - Old contract address(es), clearly labeled "wind-down - do not deposit," linked from the app.
 - New contract address(es), with a note on what changed and why.
 - Explicit statement of what still works on the old contract (repay, release, withdraw) and for how long you're committing to keep it operational.

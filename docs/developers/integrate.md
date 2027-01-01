@@ -59,6 +59,19 @@ The `bitcoin-spv` checkpoint is signet block **337,352**. Only blocks after it c
 
 The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
 
+### When a contract is replaced
+
+Testnet contracts are replaced from time to time, and the old ID stops accepting new activity the same day:
+
+- **`bitcoin-spv`:** the relayer sends headers only to the live one. The old one stays at its last block, so it cannot prove any later payment.
+- **`writz-lend`:** the old pool is paused. Repayments and withdrawals still work; deposits, loans and new supply do not. The relayer no longer co-signs Bitcoin releases for positions in the old pool: the depositor uses the timelock exit.
+
+To keep your project working:
+
+1. On testnet, keep the IDs in one place that you can change without a new deployment of your contract, for example a setter that only your admin can call.
+2. Take them from the newest `@writz/sdk` or from [`testnet.json`](https://raw.githubusercontent.com/WritzProtocol/writz/main/contracts/deployments/testnet.json), and check in CI that yours still match.
+3. Tell us your repository, in an [issue](https://github.com/WritzProtocol/writz/issues) or on [Discord](https://discord.gg/zDa4xRN9Xe). We aim to open an issue there when a testnet contract you use is replaced.
+
 ---
 
 ## 1. Check the light client (1 minute)
