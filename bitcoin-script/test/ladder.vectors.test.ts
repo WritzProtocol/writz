@@ -161,8 +161,9 @@ test('vectors signature', () => {
   });
 });
 
-test('vectors witness', () => {
-  each('witness', ({ input, expected }) => {
+test('vectors witness', async () => {
+  const cosigned: { id: string; rung: ladder.LadderRung; label: string; protocolSig: Buffer }[] = [];
+  each('witness', ({ id, input, expected }) => {
     const rung = rungOf(find('ladder_tx', input.ladder_tx));
     const [userSig, protocolSig] = [input.user_seed_label, input.protocol_seed_label].map((label) => {
       const { signature, recoveryId } = ecc.signRecoverable(rung.sighash, seedKey(label).signer.privateKey!);
@@ -172,7 +173,15 @@ test('vectors witness', () => {
     expect(tx.ins[0]!.witness.map((item) => item.toString('hex'))).toEqual(expected.witness_items);
     expect(tx.toHex()).toBe(expected.signed_tx);
     expect(tx.virtualSize()).toBe(expected.vsize);
+    cosigned.push({ id, rung, label: input.protocol_seed_label, protocolSig });
   });
+
+  // What the relayer publishes is the protocol signature of these witnesses.
+  expect(cosigned.length).toBeGreaterThan(0);
+  for (const { id, rung, label, protocolSig } of cosigned) {
+    const sig65 = await ladder.cosignRung(rung, seedKey(label).signer);
+    expect({ id, sig65: sig65.toString('hex') }).toEqual({ id, sig65: protocolSig.toString('hex') });
+  }
 });
 
 test('vectors negative', () => {

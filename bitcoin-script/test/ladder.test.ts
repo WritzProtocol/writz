@@ -8,6 +8,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import * as ecc from '@bitcoinerlab/secp256k1';
 import {
   buildLadder,
+  cosignRung,
   finalizeRung,
   ladderAmounts,
   ladderSubmission,
@@ -294,5 +295,43 @@ describe('ladder signatures', () => {
     const other = buildLadder({ ...params, timelockHeight: params.timelockHeight + 1 })[3]!;
     const signatures = [sign65(user, rung.sighash), sign65(protocol, rung.sighash)] as const;
     expect(() => finalizeRung({ ...rung, psbt: other.psbt }, ...signatures)).toThrow(/does not match the rung/);
+  });
+});
+
+describe('cosignRung', () => {
+  const [rung] = buildLadder(params);
+  const signerOf = (sign: (hash: Buffer) => Buffer, publicKey = protocol.publicKey) => ({
+    publicKey,
+    sign: async (hash: Buffer) => sign(hash),
+  });
+
+  it('returns the protocol signature that completes a rung', async () => {
+    for (const r of signedLadder()) {
+      const sig = await cosignRung(r, protocol.signer);
+      expect(sig).toHaveLength(65);
+      const [userSig] = ladderSubmission(signedLadder(), user.publicKey).slice(r.index);
+      expect(finalizeRung(r, userSig!, sig).getId()).toBe(r.txid);
+    }
+  });
+
+  it('refuses a signer that is not the protocol key of the vault', async () => {
+    await expect(cosignRung(rung!, stranger.signer)).rejects.toThrow(LadderSignatureError);
+  });
+
+  it('refuses a signature by another key than the signer claims', async () => {
+    await expect(cosignRung(rung!, signerOf((h) => Buffer.from(stranger.signer.sign(h))))).rejects.toThrow(LadderSignatureError);
+  });
+
+  it('refuses a high-S signature instead of normalizing it', async () => {
+    const highS = signerOf((hash) => {
+      const sig = Buffer.from(protocol.signer.sign(hash));
+      const s = CURVE_N - BigInt(`0x${sig.toString('hex', 32, 64)}`);
+      return Buffer.concat([sig.subarray(0, 32), Buffer.from(s.toString(16).padStart(64, '0'), 'hex')]);
+    });
+    await expect(cosignRung(rung!, highS)).rejects.toThrow(LadderHighSError);
+  });
+
+  it('refuses a signature that is not 64 bytes', async () => {
+    await expect(cosignRung(rung!, signerOf(() => Buffer.alloc(63, 1)))).rejects.toThrow(LadderSignatureError);
   });
 });

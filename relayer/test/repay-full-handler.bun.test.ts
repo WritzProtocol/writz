@@ -10,24 +10,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { deriveDepositAddress, finalizePathA, keyPairFromPrivkey, pubkeyToP2WPKHAddress } from "@writz/bitcoin-script";
 import * as btc from "bitcoinjs-lib";
-import {
-  Address,
-  type FeeBumpTransaction,
-  Keypair,
-  type Operation,
-  SorobanDataBuilder,
-  StrKey,
-  type Transaction,
-  TransactionBuilder,
-  nativeToScVal,
-  scValToNative,
-  xdr,
-} from "@stellar/stellar-sdk";
-import { Client, type Position } from "writz-lend";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import type { Position } from "writz-lend";
 import { withAccountLock } from "../src/account-lock";
 import type { EsploraClient } from "../src/bitcoin/esplora";
 import { config } from "../src/config";
+import { ConflictingProtocolSpend, openSpendGuard, type ProtocolSpendGuard } from "../src/protocol-spend-guard";
 import { PUBLISH_TIMEOUT_SECONDS, handleRepayFull, isReleasePublished } from "../src/repay-watcher/handler";
+import { FakeSoroban, INCLUSION_FEE, RESOURCE_FEE, invocation } from "./helpers/fake-soroban";
 
 const LEND = StrKey.encodeContract(Buffer.alloc(32, 7));
 const NETWORK = btc.networks.testnet;
@@ -37,8 +27,6 @@ const USER = keyPairFromPrivkey(Buffer.alloc(32, 2), NETWORK);
 const TIMELOCK = 400_000;
 const AMOUNT = 250_000;
 const FEE_SAT = 1_500;
-const RESOURCE_FEE = 5_000_000;
-const INCLUSION_FEE = 100;
 
 const vault = deriveDepositAddress(
   { protocolPubkey: PROTOCOL.publicKey, userPubkey: USER.publicKey, timelockHeight: TIMELOCK },
@@ -71,178 +59,31 @@ const closedPosition = (): Position => ({
   user_pubkey: USER.publicKey,
 });
 
-// What the fake chain holds, and what the relayer did to it.
+// What the fake chain holds.
 let position: Position | undefined;
 let release: Buffer | undefined;
-let sendStatus: "PENDING" | "ERROR";
-let applied: "SUCCESS" | "FAILED";
-let calls: string[];
-let sent: Transaction[];
+const known = (outpoint: { txid: Uint8Array; vout: number }) =>
+  OUTPOINT.txid.equals(Buffer.from(outpoint.txid)) && outpoint.vout === VOUT;
 
-const spec = () =>
-  new Client({ contractId: LEND, networkPassphrase: config.networkPassphrase, rpcUrl: "https://rpc.invalid" }).spec;
-const encodeResult = (method: string, value: unknown) =>
-  spec().nativeToScVal(value, spec().getFunc(method).outputs()[0]!);
-
-const parseTx = (envelope: string): Transaction => {
-  const tx: Transaction | FeeBumpTransaction = TransactionBuilder.fromXDR(envelope, config.networkPassphrase);
-  if ("innerTransaction" in tx) throw new Error("unexpected fee bump");
-  return tx;
-};
-function invocation(tx: Transaction) {
-  const call = (tx.operations[0] as Operation.InvokeHostFunction).func.invokeContract();
-  return {
-    contract: Address.fromScAddress(call.contractAddress()).toString(),
-    method: call.functionName().toString(),
-    args: call.args().map((arg) => scValToNative(arg)),
-  };
-}
-
-function simulate(envelope: string) {
-  const { contract, method, args } = invocation(parseTx(envelope));
-  if (contract !== LEND) throw new Error(`unexpected contract ${contract}`);
-  calls.push(method);
-  const outpoint = method === "publish_release_psbt" ? args[1] : args[0];
-  const known = OUTPOINT.txid.equals(Buffer.from(outpoint.txid)) && outpoint.vout === VOUT;
-  const data = new SorobanDataBuilder().setResourceFee(RESOURCE_FEE);
-  let retval: xdr.ScVal;
-  if (method === "get_position") retval = encodeResult(method, known ? position : undefined);
-  else if (method === "get_release_psbt") retval = encodeResult(method, known ? release : undefined);
-  else if (method === "publish_release_psbt") {
-    // A write has a read-write footprint; without one the SDK refuses to sign.
-    data.setReadWrite([
-      xdr.LedgerKey.contractData(
-        new xdr.LedgerKeyContractData({
-          contract: new Address(LEND).toScAddress(),
-          key: nativeToScVal("ReleasePsbt", { type: "symbol" }),
-          durability: xdr.ContractDataDurability.persistent(),
-        }),
-      ),
-    ]);
-    retval = xdr.ScVal.scvVoid();
-  } else throw new Error(`unexpected call ${method}`);
-  return {
-    latestLedger: 100,
-    minResourceFee: String(RESOURCE_FEE),
-    transactionData: data.build().toXDR("base64"),
-    events: [],
-    results: [{ auth: [], xdr: retval.toXDR("base64") }],
-  };
-}
-
-function accountEntry(key: string) {
-  calls.push("account");
-  const accountId = xdr.LedgerKey.fromXDR(key, "base64").account().accountId();
-  const entry = new xdr.AccountEntry({
-    accountId,
-    balance: xdr.Int64.fromString("10000000000"),
-    seqNum: xdr.Int64.fromString("41"),
-    numSubEntries: 0,
-    inflationDest: null,
-    flags: 0,
-    homeDomain: "",
-    thresholds: Buffer.from([1, 0, 0, 0]),
-    signers: [],
-    ext: new xdr.AccountEntryExt(0),
-  });
-  return {
-    latestLedger: 100,
-    entries: [{ key, xdr: xdr.LedgerEntryData.account(entry).toXDR("base64"), lastModifiedLedgerSeq: 1 }],
-  };
-}
-
-function send(envelope: string) {
-  const tx = parseTx(envelope);
-  sent.push(tx);
-  return { status: sendStatus, hash: tx.hash().toString("hex"), latestLedger: 100, latestLedgerCloseTime: "1" };
-}
-
-/** The outcome of the last transaction sent. The release is only stored if it succeeded. */
-function confirmed() {
-  calls.push("getTransaction");
-  if (applied === "SUCCESS") release = Buffer.from(invocation(sent.at(-1)!).args[2]);
-  const result = new xdr.TransactionResult({
-    feeCharged: xdr.Int64.fromString("100"),
-    result: applied === "SUCCESS" ? xdr.TransactionResultResult.txSuccess([]) : xdr.TransactionResultResult.txFailed([]),
-    ext: new xdr.TransactionResultExt(0),
-  });
-  const meta = new xdr.TransactionMeta(
-    3,
-    new xdr.TransactionMetaV3({
-      ext: new xdr.ExtensionPoint(0),
-      txChangesBefore: [],
-      operations: [],
-      txChangesAfter: [],
-      sorobanMeta: new xdr.SorobanTransactionMeta({
-        ext: new xdr.SorobanTransactionMetaExt(0),
-        events: [],
-        returnValue: xdr.ScVal.scvVoid(),
-        diagnosticEvents: [],
-      }),
-    }),
-  );
-  return {
-    status: applied,
-    latestLedger: 101,
-    ledger: 101,
-    createdAt: 1,
-    applicationOrder: 1,
-    feeBump: false,
-    envelopeXdr: sent.at(-1)!.toXDR(),
-    resultXdr: result.toXDR("base64"),
-    resultMetaXdr: meta.toXDR("base64"),
-  };
-}
-
-interface RpcRequest {
-  id: unknown;
-  method: string;
-  params: { keys?: string[]; transaction?: string };
-}
-
-function rpc({ method, params }: RpcRequest): unknown {
-  switch (method) {
-    case "getLedgerEntries":
-      return accountEntry(params.keys![0]!);
-    case "simulateTransaction":
-      return simulate(params.transaction!);
-    case "sendTransaction":
-      return send(params.transaction!);
-    case "getTransaction":
-      return confirmed();
-    default:
-      throw new Error(`unexpected RPC method ${method}`);
-  }
-}
-
-let server: ReturnType<typeof Bun.serve>;
+let chain: FakeSoroban;
+let guard: ProtocolSpendGuard;
 const original = { ...config };
 beforeAll(() => {
-  server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      const body = (await request.json()) as RpcRequest;
-      const { id } = body;
-      try {
-        return Response.json({ jsonrpc: "2.0", id, result: rpc(body) });
-      } catch (error) {
-        return Response.json({ jsonrpc: "2.0", id, error: { code: -32_000, message: String(error) } });
-      }
+  chain = new FakeSoroban({
+    contractId: LEND,
+    views: {
+      get_position: ([outpoint]) => (known(outpoint) ? position : undefined),
+      get_release_psbt: ([outpoint]) => (known(outpoint) ? release : undefined),
     },
+    writes: { publish_release_psbt: ([, , psbt]) => (release = Buffer.from(psbt)) },
   });
   // `config` is read from the environment once and shared by every test file
   // in the process, so these fields are set here and restored afterwards.
-  Object.assign(config, {
-    bitcoinNetwork: "signet",
-    writzLendId: LEND,
-    stellarRpcUrl: `http://127.0.0.1:${server.port}`,
-    releaseFeeSat: FEE_SAT,
-  });
+  Object.assign(config, { bitcoinNetwork: "signet", writzLendId: LEND, stellarRpcUrl: chain.url, releaseFeeSat: FEE_SAT });
 });
 afterAll(() => {
   Object.assign(config, original);
-  server.stop(true);
+  chain.stop();
 });
 
 let signatures: number;
@@ -251,10 +92,8 @@ let fetched: string[];
 beforeEach(() => {
   position = closedPosition();
   release = undefined;
-  sendStatus = "PENDING";
-  applied = "SUCCESS";
-  calls = [];
-  sent = [];
+  chain.reset();
+  guard = openSpendGuard(":memory:");
   signatures = 0;
   rawTx = depositTx.toHex();
   fetched = [];
@@ -273,14 +112,15 @@ const run = (signer = countingSigner(), outpoint = OUTPOINT) =>
     esplora: { getRawTx: async (txid: string) => (fetched.push(txid), rawTx) } as unknown as EsploraClient,
     signer,
     relayerKeypair: RELAYER,
+    guard,
   });
 
-const publishedPsbt = () => btc.Psbt.fromBuffer(Buffer.from(invocation(sent[0]!).args[2]), { network: NETWORK });
+const publishedPsbt = () => btc.Psbt.fromBuffer(Buffer.from(invocation(chain.sent[0]!).args[2]), { network: NETWORK });
 
 async function expectRefused(pattern: RegExp, attempt = run()) {
   await expect(attempt).rejects.toThrow(pattern);
   expect(signatures).toBe(0);
-  expect(sent).toHaveLength(0);
+  expect(chain.sent).toHaveLength(0);
 }
 
 describe("handleRepayFull publishes the release of a closed position", () => {
@@ -317,8 +157,8 @@ describe("handleRepayFull publishes the release of a closed position", () => {
   test("the relayer account signs one publish_release_psbt for that outpoint", async () => {
     const before = Math.floor(Date.now() / 1_000);
     await run();
-    expect(sent).toHaveLength(1);
-    const tx = sent[0]!;
+    expect(chain.sent).toHaveLength(1);
+    const tx = chain.sent[0]!;
     const { contract, method, args } = invocation(tx);
     expect([contract, method, args[0]]).toEqual([LEND, "publish_release_psbt", RELAYER.publicKey()]);
     expect(Buffer.from(args[1].txid).equals(OUTPOINT.txid)).toBe(true);
@@ -335,13 +175,33 @@ describe("handleRepayFull publishes the release of a closed position", () => {
     expect(expiry).toBeLessThanOrEqual(Math.floor(Date.now() / 1_000) + PUBLISH_TIMEOUT_SECONDS);
   });
 
+  test("the release is claimed before it is signed, so a rung can no longer be", async () => {
+    await run();
+    const spend = { contractId: LEND, txid: OUTPOINT.txid.toString("hex"), vout: VOUT };
+    expect(() => guard.claimSpend({ ...spend, kind: "rung", spendTxid: "ab".repeat(32) })).toThrow(ConflictingProtocolSpend);
+  });
+
+  test("a release that failed to publish can be retried after RELEASE_FEE_SAT changed", async () => {
+    const fee = config.releaseFeeSat;
+    chain.sendStatus = "ERROR";
+    await expect(run()).rejects.toThrow("failed");
+    chain.sendStatus = "PENDING";
+    try {
+      Object.assign(config, { releaseFeeSat: fee + 500 });
+      await run();
+    } finally {
+      Object.assign(config, { releaseFeeSat: fee });
+    }
+    expect(await isReleasePublished(OUTPOINT)).toBe(true);
+  });
+
   test("a second run finds the published release and signs nothing more", async () => {
     expect(await isReleasePublished(OUTPOINT)).toBe(false);
     await run();
     expect(await isReleasePublished(OUTPOINT)).toBe(true);
     await run();
     expect(signatures).toBe(1);
-    expect(sent).toHaveLength(1);
+    expect(chain.sent).toHaveLength(1);
   });
 
   test("the publish waits for the relayer account's lock before it is built", async () => {
@@ -353,16 +213,16 @@ describe("handleRepayFull publishes the release of a closed position", () => {
       while (signatures === 0 && Date.now() < deadline) await Bun.sleep(1);
       await Bun.sleep(50);
       expect(signatures).toBe(1);
-      expect(calls).not.toContain("publish_release_psbt");
+      expect(chain.calls).not.toContain("publish_release_psbt");
     } finally {
       unlock(); // Always, or every later test would queue behind this lock.
       await Promise.all([held, publishing]);
     }
-    expect(sent).toHaveLength(1);
+    expect(chain.sent).toHaveLength(1);
   });
 
   test("a publish the network refuses is an error, so the sweep keeps the release pending", async () => {
-    sendStatus = "ERROR";
+    chain.sendStatus = "ERROR";
     await expect(run()).rejects.toThrow("Sending the transaction to the network failed");
     expect(await isReleasePublished(OUTPOINT)).toBe(false);
   });
@@ -376,7 +236,7 @@ describe("handleRepayFull publishes the release of a closed position", () => {
       const deadline = Date.now() + 2_000;
       while (signatures === 0 && Date.now() < deadline) await Bun.sleep(1);
       await Bun.sleep(50); // The publish is queued by now, so this task runs right after it.
-      next = withAccountLock(RELAYER.publicKey(), () => [...calls]);
+      next = withAccountLock(RELAYER.publicKey(), () => [...chain.calls]);
     } finally {
       unlock();
       await Promise.all([held, publishing]);
@@ -385,9 +245,9 @@ describe("handleRepayFull publishes the release of a closed position", () => {
   });
 
   test("a publish that fails on chain leaves no release, which is what the sweep checks", async () => {
-    applied = "FAILED";
+    chain.applied = "FAILED";
     await run(); // The SDK does not throw for a transaction that was included and failed.
-    expect(sent).toHaveLength(1);
+    expect(chain.sent).toHaveLength(1);
     expect(await isReleasePublished(OUTPOINT)).toBe(false);
   });
 });
@@ -407,6 +267,13 @@ describe("handleRepayFull refuses without signing or publishing", () => {
   test("a position that records another output", async () => {
     position = { ...closedPosition(), collateral_vout: 0 };
     await expectRefused(/records output 0/);
+  });
+
+  test("a deposit the protocol already signed a liquidation rung for", async () => {
+    const rung = { contractId: LEND, txid: OUTPOINT.txid.toString("hex"), vout: VOUT, kind: "rung" as const, spendTxid: "ab".repeat(32) };
+    guard.claimSpend(rung);
+    guard.markPublic(rung);
+    await expectRefused(/already signed rung/);
   });
 
   test("a Bitcoin output that does not pay the position's script", async () => {
