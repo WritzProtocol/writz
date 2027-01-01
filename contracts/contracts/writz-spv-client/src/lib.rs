@@ -253,7 +253,9 @@ pub trait BitcoinSpvInterface {
     /// `OutpointAlreadyConsumed` if it is already there. `consumer` must
     /// authorize the call, which your contract does when it calls directly
     /// with its own address. It records the output only: prove the
-    /// transaction with `verify_transaction` first. Writes one entry.
+    /// transaction with `verify_transaction` first. It does not check that
+    /// `vout` exists in the transaction, so never take it from the caller
+    /// unchecked. Writes one entry.
     fn consume_outpoint(env: Env, consumer: Address, txid: BytesN<32>, vout: u32) -> Result<(), SPVError>;
 
     /// Whether output (`txid`, `vout`) is recorded in `namespace`.

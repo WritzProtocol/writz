@@ -221,7 +221,7 @@ spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_spk);
 ```
 
-And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`).
+And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`). It does not check that `vout` exists in the transaction, so an index taken from the caller would let the same payment in again: use one your contract fixes or has checked.
 
 The complete contract, with tests, is [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check): it accepts a Bitcoin payment of at least N sats to a given scriptPubKey, once per txid. It was deployed to testnet and run against the real `bitcoin-spv` with the proof above; its README has the commands.
 
@@ -288,7 +288,7 @@ From the relayer (`GET /spv-proof/:txid`):
 | 502 | `upstream_error` | An unexpected answer from the Bitcoin indexer |
 | 503 | `upstream_unavailable` | The Bitcoin indexer and its fallback are both failing, or their answers for this proof describe different blocks. Wait `retryAfterSeconds` |
 
-Every 409, 429 and 503 carries `retryAfterSeconds` in the body and a `Retry-After` header. Honour it instead of retrying in a loop. Proofs for deeply confirmed transactions are cached, so asking again for the same txid is cheap.
+A 409 `light_client_behind`, a 429 and a 503 carry `retryAfterSeconds` in the body and a `Retry-After` header. Honour it instead of retrying in a loop. Proofs for deeply confirmed transactions are cached, so asking again for the same txid is cheap.
 
 From `bitcoin-spv` (simulation fails with `Error(Contract, #N)`):
 

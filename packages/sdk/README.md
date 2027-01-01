@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://docs.writz.xyz/developers/integrate">Documentation</a> &nbsp;·&nbsp;
-  <a href="https://github.com/WritzProtocol/writz/tree/main/examples/verify-bitcoin-tx">Example</a> &nbsp;·&nbsp;
+  <a href="https://docs.writz.xyz/developers/for-ai-agents">For AI agents</a> &nbsp;·&nbsp;
   <a href="https://crates.io/crates/writz-spv-client">Rust crate</a> &nbsp;·&nbsp;
   <a href="https://discord.gg/zDa4xRN9Xe">Discord</a>
 </p>
@@ -32,6 +32,8 @@
 - **Lending.** Builds the transactions that supply USDC to the `writz-lend` pool and withdraw it, and reads balances, rates, pool state and loans.
 - **Network preset.** Contract IDs, RPC, passphrase and relayer URL for Stellar testnet, generated from the Writz deployment record.
 - **Typed errors.** Relayer codes with `Retry-After` handling, and contract errors by name.
+
+Use it when your app needs to know that a signet transaction is confirmed, or wants to offer lending in the testnet pool. It does not verify Bitcoin mainnet transactions, build Bitcoin transactions, or borrow and repay: borrowing is in the [testnet app](https://testnet.writz.xyz).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/WritzProtocol/writz/main/docs/diagrams/sdk-overview-dark.svg">
@@ -56,11 +58,12 @@
 npm install @writz/sdk     # or: bun add @writz/sdk
 ```
 
-ESM only, with TypeScript types. Node 20 or later, Bun, and modern browsers.
+ESM only, with TypeScript types. Node 22 or later, Bun, and modern browsers.
 
 ## Verify a Bitcoin transaction
 
 ```ts
+// verify.mjs, run with: node verify.mjs
 import { createWritzClient } from "@writz/sdk";
 
 const writz = createWritzClient(); // Stellar testnet, Bitcoin signet
@@ -69,7 +72,7 @@ const writz = createWritzClient(); // Stellar testnet, Bitcoin signet
 const { proof, result } = await writz.verifyBitcoinTx(
   "3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28",
 );
-console.log(result.blockHeight, result.confirmations);
+console.log(result.blockHeight, result.confirmations); // 337360, and how deep it is now
 ```
 
 <picture>
@@ -77,7 +80,7 @@ console.log(result.blockHeight, result.confirmations);
   <img alt="Six steps: the app passes a txid, the SDK gets the proof from the relayer, simulates verify_transaction on bitcoin-spv and returns the block height and confirmations." src="https://raw.githubusercontent.com/WritzProtocol/writz/main/docs/diagrams/sdk-verify.svg" width="900">
 </picture>
 
-`verifyBitcoinTx` asks the relayer for the proof (`GET /spv-proof/:txid`) and simulates `bitcoin-spv.verify_transaction` with it. The same two steps by hand, with error handling:
+`verifyBitcoinTx` asks the relayer for the proof (`GET /spv-proof/:txid`) and simulates `bitcoin-spv.verify_transaction` with it. It throws if the proof is for another transaction. The same steps by hand, with error handling:
 
 ```ts
 import { createWritzClient, ContractError, RelayerError } from "@writz/sdk";
@@ -86,6 +89,7 @@ const writz = createWritzClient();
 try {
   const proof = await writz.relayer.getSpvProof(txid, { confirmations: 6 });
   const result = await writz.spv.verifyTransaction(proof.sorobanArgs);
+  if (result.txidDisplay !== txid) throw new Error("proof of another transaction");
   // result.txid and result.blockHash are internal byte order; result.txidDisplay is the explorer form.
 } catch (err) {
   if (err instanceof RelayerError) err.code;      // "tx_not_found", "light_client_behind", "rate_limited", ...
@@ -97,17 +101,19 @@ try {
 
 ## Lend in Writz Lend
 
-Lenders supply USDC to the `writz-lend` pool. Borrowers lock BTC on Bitcoin and borrow that USDC against it; the interest they pay accrues to lenders at the supply rate.
+Lenders supply USDC to the `writz-lend` pool. Borrowers lock BTC on Bitcoin and borrow that USDC against it; the interest they pay accrues to lenders at the supply rate. Lenders can lose money: if a loan is written off, what the protocol reserve does not cover lowers every lender's balance.
 
 ```ts
-const rateBp = await writz.lend.getSupplyRateBp(); // annual, in basis points (500 is 5%)
+const rateBp = await writz.lend.getSupplyRateBp(); // annual and variable, in basis points (500 is 5%)
 
 const supply = await writz.lend.buildSupplyUsdc(address, 10_000_000n); // 1 USDC, 7 decimals
-const signed = await wallet.signTransaction(supply);                   // Varial, Stellar Wallets Kit, ...
-await writz.submit(signed);
+const { signedTxXdr } = await wallet.signTransaction(supply, {         // Freighter, Stellar Wallets Kit, ...
+  networkPassphrase: writz.network.networkPassphrase,
+});
+await writz.submit(signedTxXdr);
 
 const balance = await writz.lend.getSupplyBalance(address); // supplied USDC plus accrued interest, in stroops
-const withdraw = await writz.lend.buildWithdrawSupply(address, 5_000_000n); // 0.5 USDC back
+const withdraw = await writz.lend.buildWithdrawSupply(address, 5_000_000n); // 0.5 USDC back; sign and submit it the same way
 ```
 
 <picture>
@@ -115,7 +121,9 @@ const withdraw = await writz.lend.buildWithdrawSupply(address, 5_000_000n); // 0
   <img alt="The SDK builds and simulates a supply transaction, the wallet of the user signs it, and the SDK sends it and waits for it to land." src="https://raw.githubusercontent.com/WritzProtocol/writz/main/docs/diagrams/sdk-lend.svg" width="900">
 </picture>
 
-The SDK never signs. Writes come back as simulated and assembled transactions (base64 XDR) for the user's wallet, and `writz.submit` sends the signed one and waits for it to land. The supplier needs a USDC trustline and the balance.
+The SDK never signs. Writes come back as simulated and assembled transactions (base64 XDR) for the user's wallet, and `writz.submit` sends the signed one and waits for it to land. The rate is 0 while nothing is borrowed.
+
+The supplier needs testnet XLM for fees, a trustline to the test USDC (issuer `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`) and a balance, free from [faucet.circle.com](https://faucet.circle.com) on Stellar testnet. Without the trustline `buildSupplyUsdc` fails with code 13, shown as `InsufficientSupply`: that code comes from the token contract.
 
 ## API
 
@@ -155,12 +163,12 @@ The SDK never signs. Writes come back as simulated and assembled transactions (b
 
 ## Errors
 
-Every error thrown on purpose extends `WritzError`.
+Relayer and contract failures extend `WritzError`. Invalid arguments throw `TypeError` or `RangeError`. An account that does not exist, or a transaction that is rejected or fails on chain, throws a plain `Error`.
 
 | Class | When | What it carries |
 |---|---|---|
 | `RelayerError` | The relayer answered with an error or could not be reached | `code`, `status`, `retryAfterSeconds` |
-| `ContractError` | A contract refused the call | The contract's code and name, from `SPV_ERRORS` or `WRITZ_LEND_ERRORS` |
+| `ContractError` | A contract refused the call | `contract`, `method`, `code` and `errorName`, named from `SPV_ERRORS` or `WRITZ_LEND_ERRORS` |
 
 The relayer client retries a 409 `light_client_behind`, a 429 and a 503 after the wait the relayer asks for (`retryAfterSeconds` or `Retry-After`), up to `maxRetries` times (default 2, `0` turns it off), and never waits longer than `maxRetryWaitSeconds` (default 120). Every other error is thrown at once.
 
@@ -188,7 +196,9 @@ const relayer = new RelayerClient({ network: testnet, maxRetries: 0 });
 ## Security
 
 - The SDK never asks for, holds or sends a private key. Your user's wallet signs.
-- The relayer is not trusted for the result of a verification: the contract checks the proof against the headers it stores. The relayer can refuse to answer, and the RPC server you configure is trusted to report the simulation honestly.
+- The contract checks each proof against the headers it stores, and `verifyBitcoinTx` checks that the proof is for the transaction you asked for, so a wrong answer from the relayer is rejected. The relayer can refuse to answer.
+- On signet, blocks are authorised by a signature that `bitcoin-spv` does not check, so only the relayer's account may submit headers. A verification on testnet also relies on that account.
+- The RPC server you configure is trusted to report the simulation honestly.
 - Releases are published from GitHub Actions with [npm provenance](https://docs.npmjs.com/generating-provenance-statements), which links each version to its source commit.
 
 Found a vulnerability? Report it in private through [GitHub security advisories](https://github.com/WritzProtocol/writz/security/advisories/new), never in a public issue.
@@ -196,7 +206,7 @@ Found a vulnerability? Report it in private through [GitHub security advisories]
 ## Links
 
 - [Build on Writz](https://docs.writz.xyz/developers/integrate), the integration guide
-- [`verify-bitcoin-tx`](https://github.com/WritzProtocol/writz/tree/main/examples/verify-bitcoin-tx), a runnable example
+- [`verify-bitcoin-tx`](https://github.com/WritzProtocol/writz/tree/main/examples/verify-bitcoin-tx), the same verification without this package, using only `@stellar/stellar-sdk`
 - [`writz-spv-client`](https://crates.io/crates/writz-spv-client), the same verification from a Soroban contract
 - [Source](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) and [issues](https://github.com/WritzProtocol/writz/issues)
 

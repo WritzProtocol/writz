@@ -29,6 +29,8 @@
 
 `bitcoin-spv` stores Bitcoin block headers on Stellar, checks their proof-of-work and difficulty, and follows the most-work chain. This crate gives your contract a typed client for it, the result and error types, and a parser that reads what a Bitcoin transaction paid. No oracle and no bridge is involved.
 
+Signet blocks are authorised by a signature that `bitcoin-spv` does not check. For that reason only one account, run by Writz, may submit headers on testnet, and a signet proof also relies on that account.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/WritzProtocol/writz/main/docs/diagrams/spv-client-flow-dark.svg">
   <img alt="Your contract asks three questions: bitcoin-spv proves the transaction is included, find_output_value reads what it paid, and consume_outpoint records the output so it is accepted once." src="https://raw.githubusercontent.com/WritzProtocol/writz/main/docs/diagrams/spv-client-flow.svg" width="900">
@@ -37,6 +39,7 @@
 ## Contents
 
 - [Install](#install)
+- [Try it](#try-it)
 - [Usage](#usage)
 - [What is in it](#what-is-in-it)
 - [What is checked](#what-is-checked)
@@ -57,6 +60,27 @@ writz-spv-client = "0.2"
 
 `no_std`, for `soroban-sdk` 30 and Rust 1.91 or later. Build your contract with `stellar contract build` (stellar-cli 30 or later), which `soroban-sdk` 30 requires.
 
+## Try it
+
+See a proof verified before you write any Rust. This is a simulation: no keys, no fees. It needs `stellar-cli`, `curl` and `jq`.
+
+```bash
+SPV=CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX     # bitcoin-spv on testnet
+READER=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF  # the null account: nobody signs
+TXID=3f6ffafb3c4bdd821ae69bbc9a4700875065e846ead5cc3b26418202f6b20f28
+
+curl -s "https://api.testnet.writz.xyz/spv-proof/$TXID" | jq .sorobanArgs > proof.json
+stellar contract invoke --id $SPV --network testnet --source-account $READER --send=no -- \
+  verify_transaction \
+  --block_hash "$(jq -r .block_hash proof.json)" \
+  --merkle_proof "$(jq -c .merkle_proof proof.json)" \
+  --tx_index "$(jq .tx_index proof.json)" \
+  --raw_tx "$(jq -r .raw_tx proof.json)" \
+  --min_confirmations 6
+```
+
+It returns the block height, 337360, and the confirmations. If it does not, check that the contract ID is still the one in [Deployment](#deployment).
+
 ## Usage
 
 ```rust
@@ -70,15 +94,20 @@ let proof = match BitcoinSpvClient::new(&env, &spv)
     _ => return Err(Error::ProofRejected),
 };
 
-// Inclusion is proven; what the transaction paid is your check.
+// Inclusion is proven; what the transaction paid is your check. The script
+// and the minimum come from your contract, never from the caller.
 let sats = find_output_value(&raw_tx, &expected_script_pubkey).ok_or(Error::NotPaid)?;
+if sats < min_sats {
+    return Err(Error::AmountTooLow);
+}
 
-// verify_transaction is a pure check: record each output you accept, once
-// (`vout` is the index of the output you checked).
-BitcoinSpvClient::new(&env, &spv).consume_outpoint(&env.current_contract_address(), &proof.txid, &vout);
+// verify_transaction is a pure check: accept each transaction once. Always
+// record the same index, here 0. bitcoin-spv does not check that the index
+// exists, so one chosen by the caller would let a payment in again.
+BitcoinSpvClient::new(&env, &spv).consume_outpoint(&env.current_contract_address(), &proof.txid, &0);
 ```
 
-A complete contract that accepts a Bitcoin payment this way, with tests: [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check).
+A complete contract with tests: [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check). It makes the same checks without this crate: it declares the client itself and keeps the accepted txids in its own storage.
 
 ## What is in it
 
@@ -113,7 +142,7 @@ The transaction at index 0 is the block's coinbase. `verify_transaction` accepts
 
 ## Replay registry
 
-The light client records each Bitcoin output (`txid`, `vout`) at most once per namespace. `consume_outpoint(consumer, txid, vout)` records it in your contract's own namespace, `Namespace::Caller(your address)`, and fails with `OutpointAlreadyConsumed` if it is already there, so it can serve as your replay guard; your contract authorizes it by calling with its own address. It records the output only, so prove the transaction with `verify_transaction` first. `is_outpoint_consumed(namespace, txid, vout)` reads any namespace, including `Namespace::Writz`, where the Writz lending pools record the deposits they credit. Entries in one namespace never block another.
+The light client records each Bitcoin output (`txid`, `vout`) at most once per namespace. `consume_outpoint(consumer, txid, vout)` records it in your contract's own namespace, `Namespace::Caller(your address)`, and fails with `OutpointAlreadyConsumed` if it is already there, so it can serve as your replay guard; your contract authorizes it by calling with its own address. It records the output only, so prove the transaction with `verify_transaction` first. It does not check that `vout` exists in the transaction: never take it from the caller unchecked. `is_outpoint_consumed(namespace, txid, vout)` reads any namespace, including `Namespace::Writz`, where the Writz lending pools record the deposits they credit. Entries in one namespace never block another.
 
 ## Errors you will meet
 
