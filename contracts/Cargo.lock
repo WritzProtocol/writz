@@ -2041,7 +2041,9 @@ dependencies = [
 name = "writz-lend"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "k256",
+ "ml-dsa",
  "serde_json",
  "soroban-sdk",
  "spv-types",
