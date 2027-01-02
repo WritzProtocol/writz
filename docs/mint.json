@@ -91,6 +91,7 @@
         "developers/relayer-recovery",
         "developers/spv-sdk",
         "developers/contract-reference",
+        "developers/liquidation-test-map",
         "developers/contribution-guide"
       ]
     },

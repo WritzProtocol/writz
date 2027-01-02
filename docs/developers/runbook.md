@@ -54,6 +54,7 @@ The contract Wasm files are gitignored, so a fresh clone has to build them first
 docker run -d --rm --name writz-local-stellar -p 8000:8000 \
   stellar/quickstart:latest --local --enable rpc
 (cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend && stellar contract build --locked --package mock-oracle)
+(cd bitcoin-script && bun install --frozen-lockfile && bun run build)
 (cd scripts/deploy && bun install --frozen-lockfile)
 node scripts/deploy/e2e_local.mjs
 ```
@@ -63,10 +64,11 @@ The script refuses to run against anything but the local standalone network. Its
 | Setting | In `e2e_local.mjs` | Why |
 |---|---|---|
 | USDC | The native asset's contract stands in for USDC | No USDC issuer on a local network |
-| Oracle | The admin address, never read | Only `borrow` and `liquidate` read it, and the script calls neither |
+| Oracle | A mock whose price the script sets (`contracts/test-support/mock-oracle`) | No oracle exists on a local network, and the run needs the price to fall |
 | Bitcoin transaction | **Fabricated** raw transaction in a locally mined header | No Signet wait |
 | `min_confirmations` | `6`, against locally mined headers | The headers are mined at a trivial difficulty |
 | `min_deposit_satoshis` | `100_000`, the mainnet value | The deposit is 1,000,000 sats |
+| Loan maturity | 10 blocks after the deposit for the first loan | The run mines up to it |
 | Lending pool | Supplied by the script | No other lenders on a local network |
 
 ---

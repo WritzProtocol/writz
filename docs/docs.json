@@ -138,6 +138,7 @@
               "developers/runbook",
               "developers/relayer-recovery",
               "developers/contract-reference",
+              "developers/liquidation-test-map",
               "developers/contribution-guide"
             ]
           }
