@@ -620,6 +620,7 @@ async function main() {
 
   step(`Loan B: no co-signature, and a refund ${SETTLEMENT_WINDOW} blocks later`);
   const deadline = receiptB.deadline_height;
+  check(deadline === MATURITY + SETTLEMENT_WINDOW, `its deadline is block ${deadline}, ${SETTLEMENT_WINDOW} above the tip it opened at`);
   await chain.mineTo(deadline - 1);
   await expectError(attacker, lendId, 'refund_liquidation', [loanB.outpoint], ERR.SettlementDeadlineNotReached,
     'a refund one block before the deadline');
@@ -651,7 +652,7 @@ async function main() {
   const drift = gained - receipt.debt;
   check(after.pending_liquidation === 0n && drift >= -5n && drift <= 5n && (await position(loanA)).usdc_debt === 0n,
     'the debt is paid and the pool can lend it again');
-  check((await tokens(borrower.publicKey())) === borrowerBefore + receipt.overshoot && (await tokens(lendId)) === poolBefore - receipt.overshoot,
+  check(receipt.overshoot > 0n && (await tokens(borrower.publicKey())) === borrowerBefore + receipt.overshoot && (await tokens(lendId)) === poolBefore - receipt.overshoot,
     'what the keeper paid above the debt went to the depositor, and the rest stayed in the pool');
   await expectError(attacker, lendId, 'settle_liquidation', settleArgs, ERR.EscrowNotOpen, 'a second settlement');
   await expectError(keeper, lendId, 'liquidate', liquidateArgs(keeper, loanA), ERR.PositionNotActive, 'a second liquidation of the same loan');
