@@ -61,6 +61,7 @@ jobs:
               - '.github/workflows/ci.yml'
             e2e:
               - 'contracts/**'
+              - 'bitcoin-script/**'
               - 'scripts/deploy/**'
               - '.github/workflows/ci.yml'
             sdk:
@@ -569,6 +570,9 @@ jobs:
       - name: Install deploy-script dependencies
         working-directory: scripts/deploy
         run: bun install --frozen-lockfile
+      - name: Build bitcoin-script, which signs the liquidation transactions
+        working-directory: bitcoin-script
+        run: bun install --frozen-lockfile && bun run build
       # Pinned by digest: the run was verified against this image
       # (stellar/quickstart:latest of 2026-12-17, protocol 30).
       - name: Start a local Stellar network

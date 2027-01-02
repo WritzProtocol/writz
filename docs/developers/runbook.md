@@ -16,16 +16,15 @@ The flow splits into two halves with very different reproducibility:
 
 | Half | Covered how | Automated? |
 |---|---|---|
-| Soroban: deploy, supply, deposit, withdraw, and the attacks the contracts must refuse | `scripts/deploy/e2e_local.mjs` on a local Stellar network | Yes, scripted end to end and run in CI |
+| Soroban: deploy, supply, deposit, withdraw, borrow, liquidate, settle or refund, and the attacks the contracts must refuse | `scripts/deploy/e2e_local.mjs` on a local Stellar network | Yes, scripted end to end and run in CI |
 | Bitcoin and the rest of the loan: fund a P2WSH address, confirmations, real SPV proof, borrow, repay, co-signed release | Manual, through the testnet app | No, needs Signet coins and two browser wallets |
 
 Be aware of what the scripted half does **not** prove: `e2e_local.mjs` builds a
 **fabricated** Bitcoin transaction paying the depositor's Writz script and mines
 easy-difficulty headers on top of a local checkpoint. The `bitcoin-spv`
 contract genuinely verifies that header chain and Merkle inclusion, but no real
-Bitcoin transaction is involved. It does not call `borrow`, `repay` or
-`liquidate`, because those read the oracle; `writz-lend`'s unit tests cover them
-against a mock oracle.
+Bitcoin transaction is involved. The price comes from a mock oracle. It does not
+call `repay`, which `writz-lend`'s unit tests cover.
 
 Treat the scripted run as proof that the **Soroban layer** works.
 The Bitcoin custody path needs the manual walkthrough below.
@@ -54,6 +53,7 @@ The contract Wasm files are gitignored, so a fresh clone has to build them first
 docker run -d --rm --name writz-local-stellar -p 8000:8000 \
   stellar/quickstart:latest --local --enable rpc
 (cd contracts && stellar contract build --locked --package bitcoin-spv && stellar contract build --locked --package writz-lend && stellar contract build --locked --package mock-oracle)
+(cd bitcoin-script && bun install --frozen-lockfile && bun run build)
 (cd scripts/deploy && bun install --frozen-lockfile)
 node scripts/deploy/e2e_local.mjs
 ```
@@ -63,10 +63,11 @@ The script refuses to run against anything but the local standalone network. Its
 | Setting | In `e2e_local.mjs` | Why |
 |---|---|---|
 | USDC | The native asset's contract stands in for USDC | No USDC issuer on a local network |
-| Oracle | The admin address, never read | Only `borrow` and `liquidate` read it, and the script calls neither |
+| Oracle | A mock whose price the script sets (`contracts/test-support/mock-oracle`) | No oracle exists on a local network, and the run needs the price to fall |
 | Bitcoin transaction | **Fabricated** raw transaction in a locally mined header | No Signet wait |
 | `min_confirmations` | `6`, against locally mined headers | The headers are mined at a trivial difficulty |
 | `min_deposit_satoshis` | `100_000`, the mainnet value | The deposit is 1,000,000 sats |
+| Loan maturity | 10 blocks after the deposit for the first loan | The run mines up to it |
 | Lending pool | Supplied by the script | No other lenders on a local network |
 
 ---
