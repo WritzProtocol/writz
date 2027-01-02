@@ -30,6 +30,7 @@ import { parseOutput } from "../bitcoin/tx.js";
 import { bidInclusionFeeOnly } from "../soroban-fee.js";
 import { withAccountLock } from "../account-lock.js";
 import { config } from "../config.js";
+import type { ProtocolSpendGuard } from "../protocol-spend-guard.js";
 import { assertPositionClosed, assertReleaseOutput } from "./release-guard.js";
 
 // A widely-used, publicly documented placeholder account with no known
@@ -42,7 +43,7 @@ export function getBitcoinNetwork(): btc.networks.Network {
   return config.bitcoinNetwork === "mainnet" ? btc.networks.bitcoin : btc.networks.testnet;
 }
 
-function readOnlyClient(): WritzLendClient {
+export function readOnlyClient(): WritzLendClient {
   return new WritzLendClient({
     contractId: config.writzLendId,
     networkPassphrase: config.networkPassphrase,
@@ -53,7 +54,7 @@ function readOnlyClient(): WritzLendClient {
 }
 
 /** Reverses a 32-byte hex string's byte order (internal <-> display). */
-function reverseHex(hex: string): string {
+export function reverseHex(hex: string): string {
   const bytes = hex.match(/../g);
   if (!bytes) return hex;
   return bytes.reverse().join("");
@@ -73,6 +74,7 @@ export interface HandlerDeps {
   esplora: EsploraClient;
   signer: ProtocolSigner;
   relayerKeypair: Keypair;
+  guard: ProtocolSpendGuard;
 }
 
 /**
@@ -139,6 +141,15 @@ export async function handleRepayFull(
     recipientAddress,
     feeSat: config.releaseFeeSat,
     network,
+  });
+
+  // Refuses when the signature of a liquidation rung for this output may be public.
+  deps.guard.claimSpend({
+    contractId: config.writzLendId,
+    txid: txidInternal.toString("hex"),
+    vout,
+    kind: "release",
+    spendTxid: btc.Transaction.fromBuffer(psbt.data.getTransaction()).getId(),
   });
 
   // Protocol partial signature only - the user must add their own before

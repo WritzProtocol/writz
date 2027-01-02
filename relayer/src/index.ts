@@ -6,6 +6,7 @@ import { createDepositStatusRouter } from "./routes/deposit-status.js";
 import { createTimelineRouter, mintFromRelayView } from "./routes/timeline.js";
 import { createLendEventsRouter } from "./routes/lend-events.js";
 import { releaseStatus, startRepayWatcher } from "./repay-watcher/poller.js";
+import { rungCosignStatus, startRungCosigner } from "./rung-cosigner/poller.js";
 import { watcherDbPath } from "./repay-watcher/release-store.js";
 import { startHeaderSync } from "./bitcoin/spv-submit.js";
 import { headerSyncStatus } from "./bitcoin/header-sync.js";
@@ -133,6 +134,7 @@ app.get("/health", (_req, res) => {
     ...(LENDING ? {
           headerSync: headerSyncStatus,
           releases: releaseStatus(config.writzLendId),
+          rungCosigns: rungCosignStatus(config.writzLendId),
           lendEvents: lendEventsStatus(config.writzLendId),
         } : {}),
     bitcoinNetwork: config.bitcoinNetwork,
@@ -233,6 +235,9 @@ if (LENDING) {
 // Auto-cosign repay watcher - no-ops with a warning if its
 // required config isn't set, so this never blocks the HTTP API from starting.
 if (LENDING) startRepayWatcher();
+
+// Co-signs the transaction each liquidation selected - no-ops the same way.
+if (LENDING) startRungCosigner();
 
 // Append-only record of writz-lend events, kept past RPC retention.
 if (LENDING) startLendEventArchive();

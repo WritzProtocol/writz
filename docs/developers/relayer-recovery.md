@@ -6,13 +6,15 @@ How to diagnose the relayer's `writz-lend` state, rebuild it from the chain, and
 
 ## What the relayer holds
 
-Positions and balances live in `writz-lend`. Losing the relayer's data loses no funds, and every position stays readable on chain. The relayer keeps three things of its own:
+Positions and balances live in `writz-lend`. Losing the relayer's data loses no funds, and every position stays readable on chain. The relayer keeps these things of its own:
 
 | State | Where | What it is for |
 |---|---|---|
 | Event archive | `data/lend-events.db` | Every `deposit`, `borrow`, `repay`, `repay_full`, `liquidate`, `supply` and `withdraw`, kept past RPC retention |
 | Repay watcher cursor | `data/watcher.db` | Its place in the event stream |
 | Pending releases | `data/watcher.db` | Full repayments whose co-signed release is not on chain yet |
+| Co-signer cursor and pending liquidations | `data/watcher.db` | Open liquidations whose selected transaction is not co-signed on chain yet |
+| Protocol spends | `data/watcher.db` | The transaction the protocol key claimed for each collateral output, so it never publishes signatures for both a release and a liquidation |
 
 The cursor belongs to one contract. Without one for `WRITZ_LEND_ID`, the repay watcher starts from `WRITZ_LEND_DEPLOY_LEDGER`, never from the chain tip. A lost database therefore delays a borrower's release. It does not drop it, as long as that ledger is inside RPC retention, or an exported archive covers what RPC no longer holds ([Past RPC retention](#past-rpc-retention)).
 
@@ -23,6 +25,7 @@ Everything starts at `GET /health`:
 ```json
 {
   "releases": { "pending": 0, "oldestPendingAt": null, "stuck": 0, "lastError": null },
+  "rungCosigns": { "pending": 0, "failed": 0, "lastError": null },
   "lendEvents": { "ok": true, "lastLedger": 5517628, "lastError": null }
 }
 ```
@@ -33,6 +36,9 @@ Everything starts at `GET /health`:
 | `releases.pending` above 0, `oldestPendingAt` old | Publishing keeps failing and is backing off | Read the `[repay-watcher]` log lines |
 | `releases.stuck` above 0 | A release used up its 24 attempts, about 20 hours. It is kept, not dropped | See [Stuck releases](#stuck-releases) |
 | `releases.lastError` set | The watcher cannot read events | If it mentions the ledger range, the cursor left RPC retention: rebuild |
+| `rungCosigns.pending` above 0 | A liquidation waits for the protocol's signature. It has about 138 Bitcoin blocks to get it, then it can only be refunded | If it lasts more than a few minutes, read the `[rung-cosigner]` log lines |
+| `rungCosigns.failed` above 0 | A co-signature used up its 24 attempts | See [Liquidations without a co-signature](#liquidations-without-a-co-signature) |
+| `rungCosigns.lastError` set | The co-signer cannot read events | If it mentions the ledger range, see [Liquidations without a co-signature](#liquidations-without-a-co-signature) |
 | `lendEvents.ok` is false | The archive stopped, on purpose, instead of skipping events | `empty archive and WRITZ_LEND_DEPLOY_LEDGER is not set`: set the variable. A malformed event: read the `[lend-events]` log line |
 
 ## Recover
@@ -158,6 +164,32 @@ sqlite3 data/watcher.db "UPDATE pending_releases SET attempts = 0, next_attempt 
 
 The borrower is not locked out meanwhile: the timelock exit does not depend on the relayer.
 
+## Liquidations without a co-signature
+
+When a liquidation opens, the relayer signs the transaction `writz-lend` selected and publishes the signature. It refuses, and retries with backoff, when any check fails. Read the reason:
+
+```bash
+sqlite3 data/watcher.db "SELECT txid, vout, rung, attempts, last_error FROM pending_rungs;"
+```
+
+- **Too close to the refund deadline.** From six blocks before the escrow's `deadline_height` nothing is signed, because a signature is public once submitted and could spend the collateral of a refunded loan. Let the liquidation be refunded. The row goes away with the `liquidation_refunded` event.
+- **The protocol already signed another transaction for the output.** The first signature was sent to an RPC server, so it may be public and the relayer does not sign a conflicting transaction, even if the first was never accepted. Do not delete the row in `protocol_spends`. This also blocks the release of a loan that was refunded and then repaid; the borrower keeps the timelock exit. A liquidation signature that never left the relayer blocks nothing, and a release can be retried with another `RELEASE_FEE_SAT`.
+- **Anything else,** such as an unreachable Esplora: fix the cause and let it retry with `UPDATE pending_rungs SET attempts = 0, next_attempt = 0;`.
+
+If the database is lost, so is `protocol_spends`, the relayer's record of what it signed. `writz-lend` still refuses a release while a liquidation is open, but the relayer no longer knows about a co-signature it sent for a liquidation that was later refunded. Restore that table from a backup if you have one.
+
+The co-signer has its own cursor and starts from `WRITZ_LEND_DEPLOY_LEDGER` without one. `rebuild-lend-state` does not restore it. If the database is lost and that ledger is outside RPC retention, set the cursor to the current ledger and queue the open liquidations by hand: those whose `get_escrow` is `Open` and `is_rung_cosigned` is false, with the escrow's `rung`. Queue them with the txid in internal byte order. The relayer checks each one against the contract before it signs.
+
+```bash
+bun -e '
+import { openRungStore } from "./src/rung-cosigner/rung-store.js";
+import { watcherDbPath } from "./src/repay-watcher/release-store.js";
+import { cursorForLedger } from "./src/rpc-cursor.js";
+const open = [{ name: "liquidation_opened", txid: "<hex>", vout: <output index>, rung: <rung> }];
+openRungStore(watcherDbPath()).recordBatch(process.env.WRITZ_LEND_ID, open, cursorForLedger(<current ledger>), Date.now());
+'
+```
+
 ## Reference
 
 | Command | What it does |
@@ -173,8 +205,8 @@ The borrower is not locked out meanwhile: the timelock exit does not depend on t
 | `WRITZ_LEND_ID` | none | The contract |
 | `WRITZ_LEND_DEPLOY_LEDGER` | none | Where the archive, the watcher and a rebuild from RPC start |
 | `LEND_EVENTS_POLL_INTERVAL_MS` | `30000` | How often the archive polls |
-| `REPAY_WATCHER_POLL_INTERVAL_MS` | `30000` | How often the watcher polls and sweeps |
+| `REPAY_WATCHER_POLL_INTERVAL_MS` | `30000` | How often the repay watcher and the co-signer poll and sweep |
 | `LEND_EVENTS_SQLITE_PATH` | `data/lend-events.db` | The archive |
-| `WATCHER_SQLITE_PATH` | `data/watcher.db` | The cursor and pending releases |
+| `WATCHER_SQLITE_PATH` | `data/watcher.db` | The cursors, pending releases, pending co-signatures and protocol spends |
 | `STELLAR_RPC_URL` | testnet | RPC endpoint |
 | `STELLAR_NETWORK_PASSPHRASE` | testnet | Network |
