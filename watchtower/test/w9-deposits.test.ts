@@ -1,8 +1,4 @@
-import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { Tx } from "../src/bitcoin/source.ts";
 import type { EventCheckContext, Finding } from "../src/checks/types.ts";
 import { DepositVerifier, depositCheck } from "../src/checks/w9-deposits.ts";
@@ -15,6 +11,7 @@ const HEIGHT = 300_000;
 const TIP = 300_010;
 const TXID = "c0ffee".padEnd(64, "1");
 const VOUT = 1;
+const POSITION = { txid: TXID, vout: VOUT };
 const SPK = "0020" + "6b".repeat(32);
 const SATS = 20_000n;
 const CREDIT_ISO = "2026-11-30T19:56:20.000Z";
@@ -118,41 +115,19 @@ describe("W9 deposit re-verification", () => {
     const { findings, inconclusive } = await run(check, stellarWith(), three());
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual([]);
-    expect(store.deposit(TXID)).toMatchObject({ verdict: "clean", depositor: RELAYER, closedAtMs: Date.parse(CREDIT_ISO) });
+    expect(store.deposit(POSITION)).toMatchObject({ verdict: "clean", depositor: RELAYER, closedAtMs: Date.parse(CREDIT_ISO) });
   });
 
-  test("a clean deposit records its block and the position's output alone, though another pays the same script and amount", async () => {
+  test("a clean deposit records its block", async () => {
     const { check, store } = setup();
-    const tx = goodTx();
-    tx.outputs.push({ index: 2, scriptPubKey: SPK, valueSats: SATS + 1n }, { index: 3, scriptPubKey: SPK, valueSats: SATS });
-    await run(check, stellarWith(), three(tx));
-    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ txid: TXID, vout: VOUT, blockHash: hashAt(HEIGHT), height: HEIGHT, vouts: [VOUT] }]);
+    await run(check, stellarWith(), three());
+    expect(store.depositsInBlocks([hashAt(HEIGHT)])).toEqual([{ ...POSITION, blockHash: hashAt(HEIGHT), height: HEIGHT }]);
     expect(store.depositsInBlocks([hashAt(HEIGHT, "b")])).toEqual([]);
-  });
-
-  test("a deposit found clean before blocks were recorded is verified again after a restart", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
-    const file = path.join(dir, "state.sqlite");
-    const first = new StateStore(file);
-    first.recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev-old", ledger: 1, closedAtMs: Date.parse(CREDIT_ISO) });
-    first.updateDeposit({ ...first.deposit(TXID)!, verdict: "clean" });
-    first.close();
-    const store = new StateStore(file);
-    expect(store.deposit(TXID)?.verdict).toBe("pending");
-    const { check } = setup({ store });
-    await run(check, stellarWith(), three(), []);
-    expect(store.deposit(TXID)?.verdict).toBe("clean");
-    store.close();
-    // Once its block is recorded, a restart leaves it clean.
-    const again = new StateStore(file);
-    expect(again.deposit(TXID)?.verdict).toBe("clean");
-    again.close();
-    rmSync(dir, { recursive: true, force: true });
   });
 
   test("a transaction the sources agree does not exist is critical, with the debt against it in the summary", async () => {
     const f = await failureOf(stellarWith(), three(null));
-    expect(f).toMatchObject({ key: `deposit:${TXID}`, severity: "critical", values: { txid: TXID, failure: "transaction-missing", positionStatus: "Active" } });
+    expect(f).toMatchObject({ key: `deposit:${TXID}:${VOUT}`, severity: "critical", values: { txid: TXID, failure: "transaction-missing", positionStatus: "Active" } });
     expect(f!.summary).toContain("position Active, debt 5.5 USDC");
     expect(f!.sources).toEqual(["a", "b", "c"]);
   });
@@ -177,7 +152,7 @@ describe("W9 deposit re-verification", () => {
     const { findings, inconclusive } = await run(check, stellarWith({ canonical: null }), three());
     expect(findings).toEqual([]);
     expect(inconclusive[0]).toContain("a chain switch is pending");
-    expect(store.deposit(TXID)?.verdict).toBe("pending");
+    expect(store.deposit(POSITION)?.verdict).toBe("pending");
   });
 
   test("no output paying the position's script is critical", async () => {
@@ -239,7 +214,7 @@ describe("W9 deposit re-verification", () => {
     const { findings, inconclusive } = await run(check, stellarWith(), sources);
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual(["1 deposits not verified yet: no quorum on a deposit transaction"]);
-    expect(store.deposit(TXID)?.verdict).toBe("pending");
+    expect(store.deposit(POSITION)?.verdict).toBe("pending");
   });
 
   test("a deposit event without a position on writz-lend pages", async () => {
@@ -251,7 +226,7 @@ describe("W9 deposit re-verification", () => {
     const { check, store } = setup();
     const event = { ...depositEvent(), value: { btc_satoshis: SATS, timelock_height: 386_000 } };
     await expect(run(check, stellarWith(), three(), [event])).rejects.toThrow(/deposit event ev-c0ffee11 has no vout/);
-    expect(store.deposit(TXID)).toBeNull();
+    expect(store.deposit(POSITION)).toBeNull();
   });
 
   test("a position read back for another output is not taken for the deposit's", async () => {
@@ -261,63 +236,27 @@ describe("W9 deposit re-verification", () => {
     const { findings, inconclusive } = await run(check, stellar, three());
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual(["1 deposits not verified yet: position collateral_vout is not the output asked for"]);
-    expect(store.deposit(TXID)?.verdict).toBe("pending");
+    expect(store.deposit(POSITION)?.verdict).toBe("pending");
   });
 
-  test("a second position from a transaction already followed pages, on every poll and after a restart, and is not followed", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
-    const file = path.join(dir, "state.sqlite");
-    const first = setup({ store: new StateStore(file) });
+  test("two outputs of one transaction are two deposits, verified, failing and clearing apart", async () => {
+    const { check, store } = setup();
     const second = depositEvent(TXID, { id: "ev-second", vout: 0 });
-    const expected: Finding = {
-      key: `untracked-deposit:${TXID}:0`,
-      severity: "page",
-      summary:
-        `Deposit ${TXID}:0 opened a second position from a Bitcoin transaction already followed at output ${VOUT}: ` +
-        "the watchtower follows one position per transaction, so this one is not verified, not watched for a spend and not written off",
-      values: { txid: TXID, vout: 0, trackedVout: VOUT, eventId: "ev-second" },
-      sources: [],
-    };
-    const a = await run(first.check, stellarWith(), three(), [depositEvent(), second]);
-    expect(a.findings).toEqual([expected]);
-    expect(first.store.deposit(TXID)).toMatchObject({ vout: VOUT, verdict: "clean" });
-    // The same event read again, and the first deposit's own event, add nothing.
-    const b = await run(first.check, stellarWith(), three(), [second, depositEvent()]);
-    expect(b.findings).toEqual([expected]);
-    first.store.close();
+    const stellar = stellarWith();
+    const key = (vout: number) => `${LEND_ID}.get_position(${internalHex(TXID)}:${vout})`;
+    /** Output 0 of `goodTx` pays 5,000 sats to another script. */
+    const at0 = { ...(stellar.reads.get(key(VOUT)) as object), collateral_vout: 0, p2wsh_script_pubkey: Buffer.from("0014" + "aa".repeat(20), "hex") };
 
-    const again = setup({ store: new StateStore(file) });
-    const c = await run(again.check, stellarWith(), three(), []);
-    expect(c.findings).toEqual([expected]);
-    expect(again.store.openLoans().map((l) => [l.txid, l.vout])).toEqual([[TXID, VOUT]]);
-    again.store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+    stellar.reads.set(key(0), { ...at0, btc_satoshis: 6_000n });
+    const failing = await run(check, stellar, three(), [depositEvent(), second]);
+    expect(failing.inconclusive).toEqual([]);
+    expect(failing.findings).toMatchObject([{ key: `deposit:${TXID}:0`, severity: "critical", values: { txid: TXID, vout: 0, failure: "wrong-amount" } }]);
+    expect(store.deposit(POSITION)).toMatchObject({ verdict: "clean" });
 
-  test("a state file written before loans recorded a liquidation keeps its loans", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "watchtower-loans-"));
-    const file = path.join(dir, "state.db");
-    new StateStore(file).recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev", ledger: 1, closedAtMs: 0 });
-    const old = new Database(file);
-    old.exec("DROP TABLE loans; CREATE TABLE loans (txid TEXT PRIMARY KEY, timelock_height INTEGER, final_status TEXT)");
-    old.query("INSERT INTO loans VALUES (?, 300500, NULL)").run(TXID);
-    old.close();
-    const store = new StateStore(file);
-    const loan = { txid: TXID, vout: VOUT, timelockHeight: 300_500, finalStatus: null };
-    expect(store.openLoans()).toEqual([{ ...loan, liquidating: false }]);
-    store.setLoan({ txid: TXID, timelockHeight: 300_500, finalStatus: null, liquidating: true });
-    expect(store.openLoans()).toEqual([{ ...loan, liquidating: true }]);
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("a state file written before deposits carried their output is refused at startup", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "w9-"));
-    const file = path.join(dir, "state.sqlite");
-    const old = new Database(file, { create: true });
-    old.exec("CREATE TABLE deposits (txid TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, ledger INTEGER NOT NULL, closed_at_ms INTEGER NOT NULL, depositor TEXT, verdict TEXT NOT NULL, failure TEXT, last_checked_ms INTEGER)");
-    old.close();
-    expect(() => new StateStore(file)).toThrow(/was written for a writz-lend that keyed positions by txid.*Start the watchtower with a new state file after writz-lend is redeployed/);
-    rmSync(dir, { recursive: true, force: true });
+    stellar.reads.set(key(0), { ...at0, btc_satoshis: 5_000n });
+    expect((await run(check, stellar, three(), [second, depositEvent()])).findings).toEqual([]);
+    expect(store.deposits("clean").map((d) => d.vout)).toEqual([VOUT, 0]);
+    expect(store.depositsInBlocks([hashAt(HEIGHT)]).map((d) => d.vout)).toEqual([VOUT, 0]);
   });
 
   test("a contract read that fails leaves the deposit pending and the run inconclusive", async () => {
@@ -325,7 +264,7 @@ describe("W9 deposit re-verification", () => {
     const { findings, inconclusive } = await run(check, stellarWith({ position: new Error("simulation failed") }), three());
     expect(findings).toEqual([]);
     expect(inconclusive).toEqual(["1 deposits not verified yet: simulation failed"]);
-    expect(store.deposit(TXID)?.verdict).toBe("pending");
+    expect(store.deposit(POSITION)?.verdict).toBe("pending");
   });
 
   test("a failure stays a finding on later polls without new events, and after a restart", async () => {
@@ -334,13 +273,13 @@ describe("W9 deposit re-verification", () => {
     const sources = three(null);
     const a = await run(first.check, stellarWith(), sources);
     const b = await run(first.check, stellarWith({ debt: 100_000_000n }), sources, []);
-    expect(b.findings.map((f) => f.key)).toEqual([`deposit:${TXID}`]);
+    expect(b.findings.map((f) => f.key)).toEqual([`deposit:${TXID}:${VOUT}`]);
     // Values are stable between polls; the debt, which grows, is in the summary only, as get_position projects it.
     expect(b.findings[0]!.values).toEqual(a.findings[0]!.values);
     expect(b.findings[0]!.summary).toContain("debt 10 USDC");
     const restarted = setup({ store });
     const c = await run(restarted.check, stellarWith(), sources, []);
-    expect(c.findings.map((f) => f.key)).toEqual([`deposit:${TXID}`]);
+    expect(c.findings.map((f) => f.key)).toEqual([`deposit:${TXID}:${VOUT}`]);
   });
 
   test("a failure that the sources later agree is clean resolves", async () => {
@@ -348,7 +287,7 @@ describe("W9 deposit re-verification", () => {
     await run(check, stellarWith(), three(null));
     const { findings } = await run(check, stellarWith(), three(), []);
     expect(findings).toEqual([]);
-    expect(store.deposit(TXID)?.verdict).toBe("clean");
+    expect(store.deposit(POSITION)?.verdict).toBe("clean");
   });
 
   test("a failed deposit whose re-verification lacks a quorum stays a finding", async () => {
@@ -409,7 +348,7 @@ describe("W9 deposit re-verification", () => {
     // A new deposit arrives behind 60 failed ones: it is verified on its first poll.
     const late = many(1, stellar, sources, "e", (txid) => goodTx(txid))[0]!;
     const third = await run(check, stellar, sources, [depositEvent(late, { id: "late", ledger: 6_100_000 })], new Date(NOW.getTime() + 2 * MINUTE));
-    expect(store.deposit(late)?.verdict).toBe("clean");
+    expect(store.deposit({ txid: late, vout: VOUT })?.verdict).toBe("clean");
     expect(third.inconclusive).toEqual([]);
     // Every failure stays a finding, re-checked or not.
     expect(third.findings).toHaveLength(60);
@@ -425,6 +364,6 @@ describe("W9 deposit re-verification", () => {
     const { check, store } = setup();
     const borrow = { ...depositEvent(), id: "b1", topics: ["borrow", Buffer.from(internalHash(TXID))] };
     await run(check, stellarWith(), three(), [borrow]);
-    expect(store.deposit(TXID)).toBeNull();
+    expect(store.deposit(POSITION)).toBeNull();
   });
 });

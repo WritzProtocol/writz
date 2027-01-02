@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { AliasGuard } from "../src/aliases.ts";
 import type { Alert, AlertSink } from "../src/alerts/types.ts";
 import { QuorumReads } from "../src/bitcoin/reads.ts";
 import type { Check, CheckContext, CheckId, EventCheck, EventCheckContext, Finding, Severity } from "../src/checks/types.ts";
@@ -6,7 +7,7 @@ import { silentLogger } from "../src/log.ts";
 import { Runner } from "../src/runner.ts";
 import { StateStore } from "../src/state.ts";
 import { LendEventFeed } from "../src/stellar/lend-events.ts";
-import { endCursor, FakeSource, FakeStellar, LEND_ID, SPV_ID } from "./helpers.ts";
+import { certFor, endCursor, FakeProbe, FakeSource, FakeStellar, LEND_ID, SIGNET_BLOCK_1, SIGNET_GENESIS, SPV_ID } from "./helpers.ts";
 
 class RecordingSink implements AlertSink {
   readonly name = "test";
@@ -46,10 +47,11 @@ const finding = (values: Record<string, unknown> = { expected: 1000n, onBitcoin:
   sources: ["a", "b"],
 });
 
-async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStellar; withSpvEvents?: boolean } = {}) {
+async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStellar; withSpvEvents?: boolean; aliases?: AliasGuard; downAtStart?: boolean } = {}) {
   let now = Date.parse("2026-12-01T00:00:00Z");
   const sources = [new FakeSource("a"), new FakeSource("b"), new FakeSource("c")];
-  const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger);
+  if (opts.downAtStart) sources[2]!.hashes.clear();
+  const bitcoin = new QuorumReads(sources, "signet", 100, silentLogger, opts.aliases);
   await bitcoin.verifyNetworks();
   const stellar = opts.stellar ?? new FakeStellar();
   const store = new StateStore(opts.file ?? ":memory:");
@@ -59,7 +61,7 @@ async function setup(opts: { checks?: Check[]; file?: string; stellar?: FakeStel
     { network: "signet", contracts: { bitcoinSpv: SPV_ID, writzLend: LEND_ID }, blindAfterRuns: 3, realertAfterMs: 3_600_000 },
     { checks: opts.checks ?? [check], bitcoin, stellar, feed: new LendEventFeed(stellar, LEND_ID, undefined, opts.withSpvEvents ? [SPV_ID] : []), store, sink, log: silentLogger, now: () => now },
   );
-  return { runner, sink, check, store, stellar, advance: (ms: number) => (now += ms) };
+  return { runner, sink, check, store, stellar, sources, advance: (ms: number) => (now += ms) };
 }
 
 describe("Runner alerts", () => {
@@ -426,5 +428,27 @@ describe("Runner failure semantics", () => {
     await runner.tick();
     expect(check.seenEvents).toEqual([1, 1]);
     expect(store.lendCursor()?.cursor).toBe(endCursor(200));
+  });
+});
+
+describe("Runner and source aliases", () => {
+  test("a source that recovers as an alias raises one critical finding, and the checks still run", async () => {
+    const host = (name: string, ip: string) => ({ addresses: [ip], certificate: certFor(name) });
+    const probe = new FakeProbe({ "a.example": host("a.example", "192.0.2.1"), "b.example": host("b.example", "192.0.2.2"), "c.example": host("c.example", "192.0.2.9"), "r.example": host("r.example", "192.0.2.9") });
+    const configs = ["a", "b", "c"].map((label) => ({ kind: "esplora" as const, label, url: `https://${label}.example` }));
+    const aliases = new AliasGuard(configs, ["https://r.example"], probe, 50, silentLogger);
+    const { runner, sink, check, sources, advance } = await setup({ aliases, downAtStart: true });
+    await runner.tick();
+    expect(sink.sent).toEqual([]);
+
+    sources[2]!.hashes.set(0, SIGNET_GENESIS).set(1, SIGNET_BLOCK_1);
+    for (let poll = 0; poll < 2; poll++) {
+      advance(60_000);
+      await runner.tick();
+    }
+    expect(sink.sent).toHaveLength(1);
+    expect(sink.sent[0]).toMatchObject({ kind: "open", source: "watchtower", key: "alias:c", severity: "critical", sources: ["c"] });
+    expect(String(sink.sent[0]!.values.reason)).toContain("r.example");
+    expect(check.runs).toBe(3);
   });
 });

@@ -14,6 +14,7 @@ const TIMELOCK = 300_500;
 const W = TIMELOCK - 287;
 const ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 const VOUT = 1;
+const POSITION = { txid: TXID, vout: VOUT };
 const internalHex = (txid: string) => Buffer.from(internalHash(txid)).toString("hex");
 
 type Status = "Active" | "Closed" | "Liquidating" | "Liquidated" | "Defaulted";
@@ -101,7 +102,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { chain, calls, vouts } = fakeChain();
     const before = await run(stellar, sources(W - 1), store, chain);
     expect(calls).toEqual([]);
-    expect(before.findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "not-liquidated" } }]);
+    expect(before.findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "not-liquidated" } }]);
     expect(before.findings[0]!.summary).toContain("not liquidated, 1 blocks before write-off");
 
     tip.height = W;
@@ -111,12 +112,12 @@ describe("W12 unpaid loans and write-off", () => {
     expect(at.inconclusive).toEqual([]);
     expect(at.findings).toHaveLength(1);
     expect(at.findings[0]).toMatchObject({
-      key: `written-off:${TXID}`,
+      key: `written-off:${TXID}:${VOUT}`,
       severity: "page",
       notice: true,
-      values: { txid: TXID, transaction: "ab".repeat(32), link: `https://stellar.expert/explorer/testnet/tx/${"ab".repeat(32)}`, account: ACCOUNT },
+      values: { ...POSITION, transaction: "ab".repeat(32), link: `https://stellar.expert/explorer/testnet/tx/${"ab".repeat(32)}`, account: ACCOUNT },
     });
-    expect(store.writeOff(TXID)).toMatchObject({ transaction: "ab".repeat(32), sentAt: NOW.getTime() });
+    expect(store.writeOff(POSITION)).toMatchObject({ transaction: "ab".repeat(32), sentAt: NOW.getTime() });
   });
 
   test("is idempotent across runs and restarts: a written-off position is never sent again", async () => {
@@ -154,11 +155,11 @@ describe("W12 unpaid loans and write-off", () => {
       const { stellar } = chainState(height);
       const { findings } = await run(stellar, sources(height), storeWith(TXID), fakeChain().chain);
       if (severity === null) expect(findings, String(height)).toEqual([]);
-      else expect(findings, String(height)).toMatchObject([{ key: `default:${TXID}`, severity, values: { txid: TXID, timelockHeight: TIMELOCK, writeOffHeight: W, state } }]);
+      else expect(findings, String(height)).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity, values: { ...POSITION, timelockHeight: TIMELOCK, writeOffHeight: W, state } }]);
     }
     const { stellar } = chainState(W - 1_008);
     const { findings } = await run(stellar, sources(W - 1_008), storeWith(TXID));
-    expect(findings[0]!.summary).toMatch(/^Position (c0)+ is unpaid, 1008 blocks before write-off: debt 5\.5 USDC/);
+    expect(findings[0]!.summary).toMatch(/^Position (c0)+:1 is unpaid, 1008 blocks before write-off: debt 5\.5 USDC/);
   });
 
   test("a loan with no debt, closed or liquidated raises nothing, and a closed one is not read again", async () => {
@@ -200,7 +201,7 @@ describe("W12 unpaid loans and write-off", () => {
     expect(store.openLoans()).toMatchObject([{ txid: TXID, liquidating: true }]);
     status = "Active";
     const refunded = await run(stellar, sources(W - 100), store, chain);
-    expect(refunded.findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "not-liquidated" } }]);
+    expect(refunded.findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "not-liquidated" } }]);
     expect(store.openLoans()).toMatchObject([{ txid: TXID, liquidating: false }]);
     expect(calls).toEqual([]);
     tip.height = W;
@@ -212,7 +213,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { stellar } = chainState(W);
     const { findings, inconclusive } = await run(stellar, sources(W), storeWith(TXID));
     expect(inconclusive).toEqual([]);
-    expect(findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "job-off" } }]);
+    expect(findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "job-off" } }]);
     expect(findings[0]!.summary).toContain("the write-off job is off");
   });
 
@@ -222,7 +223,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { findings, inconclusive } = await run(stellar, sources(W - 1), storeWith(TXID), chain);
     expect(calls).toEqual([]);
     expect(inconclusive).toEqual([]);
-    expect(findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "light-client-ahead" }, sources: ["a", "b", "c"] }]);
+    expect(findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "light-client-ahead" }, sources: ["a", "b", "c"] }]);
     expect(findings[0]!.summary).toContain(`light client tip ahead of the Bitcoin sources for a write-off: bitcoin-spv is at ${W + 3}, the sources at ${W - 1}`);
   });
 
@@ -231,7 +232,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { chain, calls } = fakeChain();
     const { findings, inconclusive } = await run(stellar, sources(new Error("down")), storeWith(TXID), chain);
     expect(calls).toEqual([]);
-    expect(findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "unconfirmed" } }]);
+    expect(findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "unconfirmed" } }]);
     expect(findings[0]!.summary).toContain("in default on the light client, unconfirmed by the Bitcoin sources");
     expect(inconclusive).toEqual(["no quorum on the sources' tip height: 1 positions in default on the light client, no write-off sent"]);
   });
@@ -241,19 +242,19 @@ describe("W12 unpaid loans and write-off", () => {
     const store = storeWith(TXID);
     const { chain, calls } = fakeChain(new Error("rpc down"), { kind: "sent", transaction: "cd".repeat(32), feeStroops: 150_000 });
     const first = await run(stellar, sources(W), store, chain);
-    expect(first.findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "failed" } }]);
+    expect(first.findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "failed" } }]);
     expect(first.findings[0]!.summary).toContain("write_off failed and is retried on the next run: rpc down");
-    expect(store.writeOff(TXID)).toBeNull();
+    expect(store.writeOff(POSITION)).toBeNull();
     const second = await run(stellar, sources(W), store, chain);
     expect(calls).toEqual([TXID, TXID]);
-    expect(second.findings).toMatchObject([{ key: `written-off:${TXID}`, values: { transaction: "cd".repeat(32) } }]);
+    expect(second.findings).toMatchObject([{ key: `written-off:${TXID}:${VOUT}`, values: { transaction: "cd".repeat(32) } }]);
   });
 
   test("another refusal by writz-lend is critical and simulated again on the next run", async () => {
     const { stellar } = chainState(W);
     const { chain } = fakeChain({ kind: "refused", error: "StaleBitcoinTip" });
     const { findings } = await run(stellar, sources(W), storeWith(TXID), chain);
-    expect(findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "refused:StaleBitcoinTip" } }]);
+    expect(findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "refused:StaleBitcoinTip" } }]);
   });
 
   test("sends at most WATCHTOWER_W12_WRITE_OFFS_PER_RUN per run, closest to its write-off height first", async () => {
@@ -262,8 +263,8 @@ describe("W12 unpaid loans and write-off", () => {
     const { findings } = await run(stellar, sources(W + 50), storeWith(TXID, OTHER), chain, { WATCHTOWER_W12_WRITE_OFFS_PER_RUN: "1" });
     expect(calls).toEqual([OTHER]);
     expect(findings.map((f) => [f.key, f.values.state ?? null])).toEqual([
-      [`written-off:${OTHER}`, null],
-      [`default:${TXID}`, "queued"],
+      [`written-off:${OTHER}:${VOUT}`, null],
+      [`default:${TXID}:${VOUT}`, "queued"],
     ]);
   });
 
@@ -314,10 +315,10 @@ describe("W12 unpaid loans and write-off", () => {
     expect(calls).toHaveLength(3);
     expect(out.map((o) => o.findings[0]!.values.state)).toEqual(["failed", "failed", "failed", "failed", "failed"]);
     expect(out[1]!.findings[0]!.summary).toContain(`retried after ${at(1).toISOString()}`);
-    expect(store.writeOffBackoff(TXID)).toEqual({ failures: 3, nextAttemptMs: at(7).getTime() });
-    store.setWriteOffBackoff(TXID, { failures: 20, nextAttemptMs: 0 });
+    expect(store.writeOffBackoff(POSITION)).toEqual({ failures: 3, nextAttemptMs: at(7).getTime() });
+    store.setWriteOffBackoff(POSITION, { failures: 20, nextAttemptMs: 0 });
     await runs(stellar, sources(W), store, chain, [at(10)], { WATCHTOWER_W12_MAX_CONSECUTIVE_FAILURES: "100" });
-    expect(store.writeOffBackoff(TXID)).toEqual({ failures: 21, nextAttemptMs: at(10).getTime() + BACKOFF_MAX_MS });
+    expect(store.writeOffBackoff(POSITION)).toEqual({ failures: 21, nextAttemptMs: at(10).getTime() + BACKOFF_MAX_MS });
   });
 
   test("a failure before signing costs nothing and is not backed off", async () => {
@@ -326,7 +327,7 @@ describe("W12 unpaid loans and write-off", () => {
     const { chain, calls } = fakeChain(new WriteOffSendError("rpc down", null));
     await runs(stellar, sources(W), store, chain, [at(0), at(0.1)]);
     expect(calls).toHaveLength(2);
-    expect(store.writeOffBackoff(TXID)).toBeNull();
+    expect(store.writeOffBackoff(POSITION)).toBeNull();
     expect(store.writeOffFeesSince(0)).toBe(0);
   });
 
@@ -339,7 +340,7 @@ describe("W12 unpaid loans and write-off", () => {
     // Three failures in the first run trip the breaker before the fourth is sent.
     expect(calls).toEqual(txids.slice(0, 3));
     expect(first!.findings.find((f) => f.key === "write-off-stopped")).toMatchObject({ severity: "critical" });
-    expect(first!.findings.find((f) => f.key === `default:${txids[3]}`)?.values.state).toBe("stopped");
+    expect(first!.findings.find((f) => f.key === `default:${txids[3]}:${VOUT}`)?.values.state).toBe("stopped");
     expect(second!.findings.find((f) => f.key === "write-off-stopped")).toBeDefined();
     expect(calls).toHaveLength(3);
     // A restart clears the breaker: sending resumes, and trips it again after three more failures.
@@ -368,7 +369,7 @@ describe("W12 unpaid loans and write-off", () => {
     await run(stellar, sources(W), store, chain, env, at(0));
     const capped = await run(stellar, sources(W), store, chain, env, at(120));
     expect(calls).toHaveLength(1);
-    expect(capped.findings.find((f) => f.key === `default:${TXID}`)?.values.state).toBe("fee-cap");
+    expect(capped.findings.find((f) => f.key === `default:${TXID}:${VOUT}`)?.values.state).toBe("fee-cap");
     expect(capped.findings.find((f) => f.key === "write-off-fee-cap")).toMatchObject({ severity: "critical", values: { dailyFeeCapStroops: 20_000_000 } });
     // A day after the charged send it has left the window.
     await run(stellar, sources(W), store, chain, env, at(24 * 60 + 1));
@@ -378,10 +379,63 @@ describe("W12 unpaid loans and write-off", () => {
   test("a position already written off is never sent again, even if writz-lend still reports it active", async () => {
     const { stellar } = chainState(W);
     const store = storeWith(TXID);
-    store.recordWriteOff({ txid: TXID, transaction: "ee".repeat(32), sentAt: 0 });
+    store.recordWriteOff({ ...POSITION, transaction: "ee".repeat(32), sentAt: 0 });
     const { chain, calls } = fakeChain();
     const { findings } = await run(stellar, sources(W), store, chain);
     expect(calls).toEqual([]);
-    expect(findings).toMatchObject([{ key: `default:${TXID}`, severity: "critical", values: { state: "already-written-off" } }]);
+    expect(findings).toMatchObject([{ key: `default:${TXID}:${VOUT}`, severity: "critical", values: { state: "already-written-off" } }]);
+  });
+
+  describe("two positions of one transaction", () => {
+    const SECOND = { txid: TXID, vout: 2 };
+    const second = (status: Status = "Active") => ({ ...position(status, 20_000_000n), collateral_vout: 2 });
+    /** Both in default, the second recorded after the first. */
+    function both() {
+      const { stellar } = chainState(W);
+      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:2)`, second());
+      const store = storeWith(TXID);
+      store.recordDeposit({ ...SECOND, eventId: "second", ledger: 2, closedAtMs: 0 });
+      return { stellar, store };
+    }
+    const states = (findings: { key: string; values: Record<string, unknown> }[]) => findings.map((f) => [f.key, f.values.state ?? null]);
+
+    test("are both written off, in one run or in two", async () => {
+      const one = both();
+      const first = fakeChain();
+      const { findings } = await run(one.stellar, sources(W), one.store, first.chain);
+      expect(first.vouts).toEqual([VOUT, 2]);
+      expect(states(findings)).toEqual([[`written-off:${TXID}:${VOUT}`, null], [`written-off:${TXID}:2`, null]]);
+      expect(findings[1]!.summary).toContain("debt 2 USDC taken off the books");
+
+      const two = both();
+      const { chain, vouts } = fakeChain();
+      const env = { WATCHTOWER_W12_WRITE_OFFS_PER_RUN: "1" };
+      expect(states((await run(two.stellar, sources(W), two.store, chain, env)).findings)).toEqual([[`written-off:${TXID}:${VOUT}`, null], [`default:${TXID}:2`, "queued"]]);
+      two.stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, position("Defaulted", 0n));
+      expect(states((await run(two.stellar, sources(W), two.store, chain, env)).findings)).toEqual([[`written-off:${TXID}:2`, null]]);
+      expect(vouts).toEqual([VOUT, 2]);
+    });
+
+    test("back off apart, and one written off leaves the other's backoff as it was", async () => {
+      const { stellar, store } = both();
+      // The first fails after signing, the second is confirmed.
+      const { chain, vouts } = fakeChain(chargedFailure(), { kind: "sent", transaction: "ab".repeat(32), feeStroops: 1 });
+      const { findings } = await run(stellar, sources(W), store, chain);
+      expect(vouts).toEqual([VOUT, 2]);
+      expect(states(findings)).toEqual([[`default:${TXID}:${VOUT}`, "failed"], [`written-off:${TXID}:2`, null]]);
+      expect(store.writeOffBackoff(POSITION)).toEqual({ failures: 1, nextAttemptMs: at(1).getTime() });
+      expect(store.writeOffBackoff(SECOND)).toBeNull();
+      expect(store.writeOff(POSITION)).toBeNull();
+      expect(store.writeOff(SECOND)).toMatchObject({ ...SECOND, transaction: "ab".repeat(32) });
+    });
+
+    test("closing one leaves the other followed and written off", async () => {
+      const { stellar, store } = both();
+      stellar.reads.set(`${LEND_ID}.get_position(${internalHex(TXID)}:${VOUT})`, position("Closed", 0n));
+      const { chain, vouts } = fakeChain();
+      await run(stellar, sources(W), store, chain);
+      expect(vouts).toEqual([2]);
+      expect(store.openLoans().map((l) => l.vout)).toEqual([2]);
+    });
   });
 });

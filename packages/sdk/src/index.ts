@@ -4,6 +4,7 @@ import { BitcoinSpvClient } from "./spv.js";
 import { WritzLendClient } from "./lend.js";
 import { submitTransaction, type RpcServer, type SubmitResult } from "./soroban.js";
 import { rpc } from "@stellar/stellar-sdk";
+import { WritzError } from "./errors.js";
 import type { NetworkPreset, SpvProof, VerificationResult } from "./types.js";
 
 export { testnet };
@@ -43,7 +44,8 @@ export interface WritzClient {
   lend: WritzLendClient;
   /**
    * Fetches a proof for a signet txid (display order) from the relayer and
-   * verifies it against `bitcoin-spv` by simulation. Read-only.
+   * verifies it against `bitcoin-spv` by simulation. Read-only. Throws
+   * `WritzError` if the proof is for another transaction.
    */
   verifyBitcoinTx(txid: string, confirmations?: number): Promise<{ proof: SpvProof; result: VerificationResult }>;
   /** Sends a transaction signed by a wallet and waits for it to land. */
@@ -65,6 +67,10 @@ export function createWritzClient(opts: WritzClientOptions = {}): WritzClient {
     async verifyBitcoinTx(txid, confirmations = 6) {
       const proof = await relayer.getSpvProof(txid, { confirmations });
       const result = await spv.verifyTransaction(proof.sorobanArgs);
+      // The contract proves the transaction it is given, not the one asked for.
+      if (result.txidDisplay !== txid.toLowerCase()) {
+        throw new WritzError(`the relayer answered with a proof of ${result.txidDisplay}, not of ${txid}`);
+      }
       return { proof, result };
     },
     submit: (signedXdr) => submitTransaction(server, signedXdr, network.networkPassphrase),

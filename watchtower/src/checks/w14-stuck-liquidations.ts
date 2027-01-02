@@ -1,7 +1,9 @@
 import type { LiquidationCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
+import { type Outpoint, outpointId } from "../outpoint.ts";
 import type { StateStore } from "../state.ts";
 import { type Escrow, isRungCosigned, readEscrow, readLendConfig, readPosition, usdc } from "../stellar/lend.ts";
+import { eventU32 } from "../stellar/lend-events.ts";
 import { displayHash } from "../stellar/spv.ts";
 import type { CheckContext, EventCheck, EventCheckContext, Finding } from "./types.ts";
 import { majorityTipHeight } from "./w2-tip-lag.ts";
@@ -52,8 +54,8 @@ export function stuckLiquidationCheck(config: LiquidationCheckConfig, store: Sta
         if (!e.inSuccessfulContractCall || e.topics[0] !== "liquidation_opened") continue;
         store.recordLiquidation({
           txid: displayHash(e.topics[1], `txid of liquidation event ${e.id}`),
-          vout: eventU32(e.value, "vout", e.id),
-          openedTip: eventU32(e.value, "tip_height", e.id),
+          vout: eventU32(e, "vout"),
+          openedTip: eventU32(e, "tip_height"),
           ledger: e.ledger,
         });
       }
@@ -88,15 +90,7 @@ export function stuckLiquidationCheck(config: LiquidationCheckConfig, store: Sta
   };
 }
 
-function eventU32(value: unknown, field: "vout" | "tip_height", id: string): number {
-  const n = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[field] : undefined;
-  if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new TypeError(`liquidation event ${id} has no ${field}`);
-  return n;
-}
-
-interface Subject {
-  txid: string;
-  vout: number;
+interface Subject extends Outpoint {
   /** Tip height in the event that opened it, or `null` when only W12 saw it. */
   openedTip: number | null;
   tip: number;
@@ -111,7 +105,7 @@ async function judge(ctx: CheckContext, config: LiquidationCheckConfig, store: S
   // An RPC behind the one that served the event answers with no escrow, or with an earlier one that was refunded.
   if (escrow === null || (s.openedTip !== null && escrow.openedTip < s.openedTip)) throw new Error("writz-lend does not show yet the escrow of a liquidation that was opened");
   if (escrow.status !== "Open") {
-    store.closeLiquidation(txid, vout);
+    store.closeLiquidation(s);
     return null;
   }
   const position = await readPosition(ctx.stellar, lend, txid, vout);
@@ -126,10 +120,10 @@ async function judge(ctx: CheckContext, config: LiquidationCheckConfig, store: S
   const timelock =
     left > 0 ? `${left} blocks before its time lock at ${position.timelockHeight}` : `past its time lock at ${position.timelockHeight}, so the borrower can also spend the collateral`;
   return {
-    key: `liquidation:${txid}:${vout}`,
+    key: `liquidation:${outpointId(s)}`,
     severity: critical ? "critical" : "page",
     // The tip moves every block, so the counts stay in the summary.
-    summary: `Liquidation of position ${txid}:${vout} has been open for ${openFor} blocks, ${timelock}: ${progress.detail} (debt ${usdc(escrow.debt)}, ${usdc(escrow.keeperPays)} in escrow)`,
+    summary: `Liquidation of position ${outpointId(s)} has been open for ${openFor} blocks, ${timelock}: ${progress.detail} (debt ${usdc(escrow.debt)}, ${usdc(escrow.keeperPays)} in escrow)`,
     values: { txid, vout, step: progress.step, selectedTxid: escrow.rungTxid, openedTip: escrow.openedTip, timelockHeight: position.timelockHeight },
     sources: progress.sources,
   };

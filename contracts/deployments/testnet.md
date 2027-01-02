@@ -82,6 +82,39 @@ The relayer has run on these contracts since 2026-12-30 17:47 UTC, with `WRITZ_L
 | `max_tip_age_secs` | `21600` (6 hours, default) |
 | `max_total_borrowed` | 50,000 USDC (default) |
 
+## `writz-lend` with liquidation transactions, under test (2027-01-01)
+
+A second `writz-lend`, deployed beside the live one so that the keeper bot (#519), the co-signer (#520) and the ladder signing (#510, #512) can be tried on a real contract before the switch (#522). **The relayer and the testnet app do not use it:** they stay on `CCCWOS3D…`, and so do `testnet.json` and the `@writz/sdk` preset.
+
+Built at `65fbf6c` (contracts as of #600) with `stellar contract build --locked` (stellar-cli 30.1.0) and deployed by `writz-deployer`. Over the live pool it adds:
+
+- A deposit must carry its ten pre-signed liquidation transactions (#581), which are kept live with the position until the timelock (#594).
+- A liquidation selects the smallest transaction that covers the debt (#586) and holds the keeper's USDC in escrow until that transaction is proven on Bitcoin (#587).
+- The protocol co-signature is published on Stellar (#593), and the keeper is refunded when it does not arrive in time (#600).
+
+It reads the live `bitcoin-spv`, whose registry both pools share, so an output registered in one is refused by the other. The relayer does not follow this pool: a loan repaid here gets no co-signed release until the switch, and the depositor keeps the timelock exit.
+
+| Field | Value |
+|---|---|
+| **Contract ID** | `CACZFIGIFEAAJHVAE6COVG7YSNXI4JXE5EZTMJ7PKSWQITLEZGZ3FLEZ` |
+| wasm sha256 | `b0c22cc925f413a096dc4ee4c5d2ee17c528a9ca9b5caf5053398a8f2bee37da` (109,664 bytes) |
+| Deployment ledger | 6560065 |
+| Upload tx | [`71c2d1f64e…`](https://stellar.expert/explorer/testnet/tx/71c2d1f64e295b2aafaf41e27ae570a7cb5dde6eee247e255300ce04063a521d) |
+| Deploy tx | [`0203e6914b…`](https://stellar.expert/explorer/testnet/tx/0203e6914bef4ae397e767d29487d86a49e6da7486774b334de5c40fb62720d0) |
+| Supply | 50 USDC from `writz-deployer` ([`2b094a95dd…`](https://stellar.expert/explorer/testnet/tx/2b094a95dd3edf984d66d4ba1c25513ff1fc838ffdf18e810790a2eb534f5e81)) |
+| `admin` | `writz-deployer` |
+| `keeper` | `GBP2PMUD3XVZH5NIES2UYKHAXGE6MEFQCIMDJRSC4NTYGP67NWXMN3WD`, an account of its own, fixed for the contract's lifetime. Holds 50 USDC ([`2f83b7cc50…`](https://stellar.expert/explorer/testnet/tx/2f83b7cc50e067dd209ac1f0654294e990fc47dfde3733d84343fc31c4108106)) |
+| `keeper_script_pubkey` | `0014fb395a956bc7ab6496671a4c7ffe514389b3c872` (P2WPKH, `tb1qlvu449ttc74kf9n8rfx8llj3gwym8jrjfwu3jt`), fixed too |
+| `guardian` | `GBTJLQW4L3S537Z4BPEMKUZASE7QKNOM5DAOD7I3JMZGK422G63OOMFV` ([`8d36f89872…`](https://stellar.expert/explorer/testnet/tx/8d36f89872cf2001f6dd872e7513e5c92f7e1080fcfd080fb33bbd2a13431a18)) |
+| `relayer` | `GAC5QKKJEG6UA2JSRUX62PSRWRYWRNLETS5UMXTWPTKELSIZJQVKWENZ` |
+| `spv_contract` | `CABEI3A4JZ7BWXYA6GMMNDKNM2IIGI2X4DAQFQQYVPYJH5BIDWGPUKLX` (the live one) |
+| `usdc_token` | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| `oracle` | `CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63` (Reflector, external CEXs & DEXs) |
+| `protocol_pubkey` | `02777fb8830a878523411bdd43b4fe0ce42b6fc943822b38bad3b739db1181c0b4` |
+| `min_confirmations` | `1` (testnet) |
+| `min_deposit_satoshis` | `10,000` (testnet; the contract refuses less than 6,581, the dust floor of the ten transactions) |
+| `entry_ttl_ledgers` | `691200` (40 days) |
+
 ## `bitcoin-spv` and `writz-lend` redeploy (2026-11-19)
 
 Both protocol contracts redeployed together, built at `ec46267` with `cargo build --release --target wasm32v1-none --locked -p bitcoin-spv -p writz-lend` and deployed by `writz-deployer` with `stellar contract deploy` and `stellar contract invoke`, the same steps as `scripts/deploy/deploy_stack.mjs`, with the testnet storage windows from [Storage TTL parameters](#storage-ttl-parameters). They carry:
@@ -272,7 +305,7 @@ From the 2026-10-25 redeploy of both contracts, the storage windows of entries c
 | `bitcoin-spv` | `consumed_ttl_ledgers` (consumed deposit txid) | `120960` (7 days) | `1555200` (90 days) |
 | `writz-lend` | `entry_ttl_ledgers` (position, supply balance, release PSBT) | `691200` (40 days) | `3110400` (180 days) |
 
-Constructor order: `bitcoin-spv` `(admin, pow_limit_bits, header_ttl_ledgers, consumed_ttl_ledgers)`; `writz-lend` `(admin, spv_contract, usdc_token, oracle, keeper, relayer, protocol_pubkey, min_confirmations, min_deposit_satoshis, entry_ttl_ledgers)`. The admin can change the windows later without a redeploy: `set_entry_ttl(admin, entry_ttl_ledgers)` on `writz-lend`, `set_ttls(admin, header_ttl_ledgers, consumed_ttl_ledgers)` on `bitcoin-spv`. `scripts/deploy/deploy_stack.mjs` reads them from `SPV_HEADER_TTL_LEDGERS`, `SPV_CONSUMED_TTL_LEDGERS` and `ENTRY_TTL_LEDGERS`, defaulting to the mainnet values.
+Constructor order: `bitcoin-spv` `(admin, pow_limit_bits, header_ttl_ledgers, consumed_ttl_ledgers)`; `writz-lend` `(admin, spv_contract, usdc_token, oracle, keeper, keeper_script_pubkey, relayer, protocol_pubkey, min_confirmations, min_deposit_satoshis, entry_ttl_ledgers)`. The admin can change the windows later without a redeploy: `set_entry_ttl(admin, entry_ttl_ledgers)` on `writz-lend`, `set_ttls(admin, header_ttl_ledgers, consumed_ttl_ledgers)` on `bitcoin-spv`. `scripts/deploy/deploy_stack.mjs` reads them from `SPV_HEADER_TTL_LEDGERS`, `SPV_CONSUMED_TTL_LEDGERS` and `ENTRY_TTL_LEDGERS`, defaulting to the mainnet values.
 
 An entry past its window is archived, not deleted: it cannot be read or overwritten until it is restored unchanged, which the RPC does automatically for any transaction that touches it. A consumed txid therefore stays consumed, and an archived position comes back with its debt. Uploading either wasm costs more resource fee than a plain transaction can carry (about 7,400 XLM for `bitcoin-spv` and 13,400 XLM for `writz-lend` on 2026-10-25), so `deploy_stack.mjs` wraps such transactions in a fee bump.
 

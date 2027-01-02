@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 436" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="spv-client-flow-title spv-client-flow-desc" id="spv-client-flow-root">
+<title id="spv-client-flow-title">Accepting a Bitcoin payment in a Soroban contract</title>
+<desc id="spv-client-flow-desc">Your contract makes three checks with writz-spv-client: bitcoin-spv proves the transaction is in a confirmed block, the crate parses the transaction to see what it paid, and bitcoin-spv records the output so it is accepted once.</desc>
+<defs><marker id="spv-client-flow-arrow" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto-start-reverse"><polygon points="0 0, 9 3.5, 0 7" fill="#4B515B"/></marker><marker id="spv-client-flow-accent" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto-start-reverse"><polygon points="0 0, 9 3.5, 0 7" fill="#15181E"/></marker></defs>
+<rect width="100%" height="100%" fill="#F6F7F8"/>
+<rect x="16" y="24" width="928" height="204" rx="8" fill="#ECEEF1" fill-opacity="0.55" stroke="#15181E" stroke-opacity="0.16" stroke-width="1"/>
+<text x="32" y="48" fill="#646A73" font-size="12" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start" letter-spacing="0.06em">YOUR CONTRACT, WITH WRITZ-SPV-CLIENT</text>
+<path d="M224,136 H262" fill="none" stroke="#15181E" stroke-width="1.5" marker-end="url(#spv-client-flow-accent)"/>
+<path d="M456,136 H494" fill="none" stroke="#15181E" stroke-width="1.5" marker-end="url(#spv-client-flow-accent)"/>
+<path d="M688,136 H726" fill="none" stroke="#15181E" stroke-width="1.5" marker-end="url(#spv-client-flow-accent)"/>
+<path d="M130,192 V324 Q130,332 138,332 H262" fill="none" stroke="#4B515B" stroke-width="1.3" marker-end="url(#spv-client-flow-arrow)"/>
+<path d="M592,192 V324 Q592,332 584,332 H518" fill="none" stroke="#4B515B" stroke-width="1.3" marker-end="url(#spv-client-flow-arrow)"/>
+<rect x="141.0" y="269" width="139.6" height="18" rx="2" fill="#F6F7F8"/>
+<text x="146" y="282" fill="#4B515B" font-size="12.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">proof and raw tx</text>
+<rect x="603.0" y="269" width="115.3" height="18" rx="2" fill="#F6F7F8"/>
+<text x="608" y="282" fill="#4B515B" font-size="12.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="start">txid and vout</text>
+<rect x="36" y="64" width="188" height="128" rx="6" fill="#F6F7F8"/>
+<rect x="36" y="64" width="188" height="128" rx="6" fill="#FFC300" stroke="#15181E" stroke-width="1.4"/>
+<text x="130.0" y="116.0" fill="#15181E" font-size="17" font-weight="600" font-family="'Work Sans', system-ui, sans-serif" text-anchor="middle">1. Included?</text>
+<text x="130.0" y="136.0" fill="#15181E" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">try_verify_</text>
+<text x="130.0" y="153.0" fill="#15181E" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">transaction</text>
+<rect x="264" y="64" width="192" height="128" rx="6" fill="#F6F7F8"/>
+<rect x="264" y="64" width="192" height="128" rx="6" fill="#F6F7F8" stroke="#15181E" stroke-width="1"/>
+<text x="360.0" y="116.0" fill="#15181E" font-size="17" font-weight="600" font-family="'Work Sans', system-ui, sans-serif" text-anchor="middle">2. Paid you?</text>
+<text x="360.0" y="136.0" fill="#4B515B" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">find_output_value</text>
+<text x="360.0" y="153.0" fill="#4B515B" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">runs locally</text>
+<rect x="496" y="64" width="192" height="128" rx="6" fill="#F6F7F8"/>
+<rect x="496" y="64" width="192" height="128" rx="6" fill="#FFC300" stroke="#15181E" stroke-width="1.4"/>
+<text x="592.0" y="125.0" fill="#15181E" font-size="17" font-weight="600" font-family="'Work Sans', system-ui, sans-serif" text-anchor="middle">3. First time?</text>
+<text x="592.0" y="145.0" fill="#15181E" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">consume_outpoint</text>
+<rect x="728" y="64" width="196" height="128" rx="6" fill="#F6F7F8"/>
+<rect x="728" y="64" width="196" height="128" rx="6" fill="#ECEEF1" stroke="#4B515B" stroke-width="1"/>
+<text x="826.0" y="125.0" fill="#15181E" font-size="17" font-weight="600" font-family="'Work Sans', system-ui, sans-serif" text-anchor="middle">Accept</text>
+<text x="826.0" y="145.0" fill="#4B515B" font-size="13" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">release, mint, credit</text>
+<rect x="264" y="288" width="252" height="88" rx="6" fill="#F6F7F8"/>
+<rect x="264" y="288" width="252" height="88" rx="6" fill="#F6F7F8" stroke="#15181E" stroke-width="1"/>
+<text x="390.0" y="320.0" fill="#15181E" font-size="17" font-weight="600" font-family="'Work Sans', system-ui, sans-serif" text-anchor="middle">bitcoin-spv</text>
+<text x="390.0" y="340.0" fill="#4B515B" font-size="12.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Bitcoin light client</text>
+<text x="390.0" y="357.0" fill="#4B515B" font-size="12.5" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">on Stellar</text>
+<text x="16" y="416" fill="#646A73" font-size="13" font-family="'Work Sans', system-ui, sans-serif" text-anchor="start">Any failed check stops the call. bitcoin-spv proves inclusion and depth; the amount and the recipient are your check.</text>
+</svg>

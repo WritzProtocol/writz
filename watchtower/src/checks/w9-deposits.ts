@@ -1,8 +1,10 @@
 import { SourceUnavailable } from "../bitcoin/source.ts";
 import type { DepositCheckConfig } from "../config.ts";
 import { errorMessage } from "../log.ts";
-import type { DepositRecord, StateStore, UntrackedDeposit } from "../state.ts";
+import { type Outpoint, outpointId } from "../outpoint.ts";
+import type { DepositRecord, StateStore } from "../state.ts";
 import { type LendConfig, readLendConfig, readPosition, usdc } from "../stellar/lend.ts";
+import { eventU32 } from "../stellar/lend-events.ts";
 import { displayHash, readBestTip, readCanonicalHash, type SpvTip } from "../stellar/spv.ts";
 import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } from "./types.ts";
 
@@ -12,7 +14,9 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  * Whatever a verifier bug looks like, its result is the same: a position for
  * a deposit that is not on Bitcoin as recorded. This check looks at that
  * result, using only the sources' own decoding of the transaction, never the
- * contract's or the relayer's parser. For each deposit:
+ * contract's or the relayer's parser. Each output of a transaction that
+ * opened a position is a deposit of its own, verified and kept by its
+ * outpoint. For each deposit:
  *
  * 1. `get_position(outpoint)`: script, amount, status, debt.
  * 2. On the quorum of sources, the transaction exists and is confirmed, and
@@ -28,8 +32,8 @@ import type { CheckContext, EventCheck, EventCheckContext, Finding, Severity } f
  *    close time. With `min_confirmations` 1 there is nothing to check, since
  *    step 2 already places the transaction in a block the contract holds.
  *
- * A clean deposit's block and the output paying the position are recorded
- * for the checks that watch it afterwards (W6).
+ * A clean deposit's block is recorded with its verdict, for the checks that
+ * watch it afterwards (W6, W11).
  *
  * Deposits are recorded durably before any verification, so the event
  * cursor moves on even while verifications wait. Each poll verifies at most
@@ -63,7 +67,7 @@ const DESCRIPTIONS: Record<DepositFailure, string> = {
 };
 
 export type Verification =
-  | { kind: "clean"; block: { hash: string; height: number; vouts: number[] } }
+  | { kind: "clean"; block: { hash: string; height: number } }
   | { kind: "failed"; finding: Finding }
   | { kind: "unknown"; reason: string };
 
@@ -88,13 +92,6 @@ function eventTime(iso: string, id: string): number {
   return ms;
 }
 
-/** The `vout` in a deposit event's data: the output index of the position it opened. */
-function eventVout(value: unknown, id: string): number {
-  const vout = typeof value === "object" && value !== null ? (value as Record<string, unknown>).vout : undefined;
-  if (typeof vout !== "number" || !Number.isInteger(vout) || vout < 0 || vout > 0xffffffff) throw new TypeError(`deposit event ${id} has no vout`);
-  return vout;
-}
-
 export class DepositVerifier {
   constructor(private readonly store: StateStore) {}
 
@@ -104,7 +101,7 @@ export class DepositVerifier {
       if (!e.inSuccessfulContractCall || e.topics[0] !== "deposit") continue;
       this.store.recordDeposit({
         txid: displayHash(e.topics[1], `txid of deposit event ${e.id}`),
-        vout: eventVout(e.value, e.id),
+        vout: eventU32(e, "vout"),
         eventId: e.id,
         ledger: e.ledger,
         closedAtMs: eventTime(e.ledgerClosedAt, e.id),
@@ -121,10 +118,7 @@ export class DepositVerifier {
     } catch (err) {
       v = { kind: "unknown", reason: errorMessage(err) };
     }
-    if (v.kind === "clean") {
-      this.store.setDepositBlock({ txid: d.txid, blockHash: v.block.hash, height: v.block.height, vouts: v.block.vouts });
-      this.store.updateDeposit({ ...d, verdict: "clean", failure: null });
-    }
+    if (v.kind === "clean") this.store.recordCleanDeposit(d, { blockHash: v.block.hash, height: v.block.height });
     else if (v.kind === "failed") this.store.updateDeposit({ ...d, verdict: "failed", failure: JSON.stringify(v.finding) });
     else this.store.updateDeposit(d);
     return v;
@@ -134,12 +128,12 @@ export class DepositVerifier {
    * W9's result for a position, for W10: the stored verdict, verifying a
    * pending deposit first. `not-seen` when no deposit event of it was read.
    */
-  async verdictFor(ctx: CheckContext, txid: string, reads: RunReads): Promise<string> {
-    let d = this.store.deposit(txid);
+  async verdictFor(ctx: CheckContext, position: Outpoint, reads: RunReads): Promise<string> {
+    let d = this.store.deposit(position);
     if (d === null) return "not-seen";
     if (d.verdict === "pending") {
       await this.settle(ctx, d, reads);
-      d = this.store.deposit(txid)!;
+      d = this.store.deposit(position)!;
     }
     if (d.verdict === "failed") return `failed: ${(JSON.parse(d.failure!) as Finding).values.failure as string}`;
     return d.verdict;
@@ -173,19 +167,19 @@ export class DepositVerifier {
     if (output?.scriptPubKey !== position.scriptPubKey) {
       return fail(
         "wrong-script",
-        { height, blockHash, vout: d.vout, scriptPubKey: position.scriptPubKey, outputScriptPubKey: output?.scriptPubKey ?? null },
+        { height, blockHash, scriptPubKey: position.scriptPubKey, outputScriptPubKey: output?.scriptPubKey ?? null },
         txq.agreeing,
       );
     }
     if (output.valueSats !== position.btcSatoshis) {
       return fail(
         "wrong-amount",
-        { height, blockHash, vout: d.vout, positionSats: position.btcSatoshis.toString(), outputSats: output.valueSats.toString() },
+        { height, blockHash, positionSats: position.btcSatoshis.toString(), outputSats: output.valueSats.toString() },
         txq.agreeing,
       );
     }
 
-    const clean: Verification = { kind: "clean", block: { hash: blockHash, height, vouts: [d.vout] } };
+    const clean: Verification = { kind: "clean", block: { hash: blockHash, height } };
     const { minConfirmations } = await reads.lendConfig();
     const required = minConfirmations - 1;
     if (required < 1) return clean;
@@ -214,25 +208,12 @@ function failed(d: DepositRecord, failure: DepositFailure, severity: Severity, v
   return {
     kind: "failed",
     finding: {
-      key: `deposit:${d.txid}`,
+      key: `deposit:${outpointId(d)}`,
       severity,
-      summary: `Deposit ${d.txid} credited by writz-lend is not on Bitcoin as recorded: ${DESCRIPTIONS[failure]} (${exposure})`,
-      values: { txid: d.txid, failure, ...values },
+      summary: `Deposit ${outpointId(d)} credited by writz-lend is not on Bitcoin as recorded: ${DESCRIPTIONS[failure]} (${exposure})`,
+      values: { txid: d.txid, vout: d.vout, failure, ...values },
       sources,
     },
-  };
-}
-
-/** A second position from one Bitcoin transaction: the checks follow one position per transaction, so nothing watches it. */
-function untracked(d: UntrackedDeposit): Finding {
-  return {
-    key: `untracked-deposit:${d.txid}:${d.vout}`,
-    severity: "page",
-    summary:
-      `Deposit ${d.txid}:${d.vout} opened a second position from a Bitcoin transaction already followed at output ${d.trackedVout}: ` +
-      "the watchtower follows one position per transaction, so this one is not verified, not watched for a spend and not written off",
-    values: { txid: d.txid, vout: d.vout, trackedVout: d.trackedVout, eventId: d.eventId },
-    sources: [],
   };
 }
 
@@ -255,12 +236,12 @@ export function depositCheck(verifier: DepositVerifier, store: StateStore, confi
         const v = await verifier.settle(ctx, d, reads);
         if (v.kind === "unknown") {
           reasons.add(v.reason);
-          ctx.log.warn("deposit not verified", { check: "W9", txid: d.txid, reason: v.reason });
+          ctx.log.warn("deposit not verified", { check: "W9", txid: d.txid, vout: d.vout, reason: v.reason });
         }
       }
       const waiting = store.deposits("pending").length;
       if (waiting > 0) ctx.inconclusive(`${waiting} deposits not verified yet${reasons.size > 0 ? `: ${[...reasons].sort().join("; ")}` : ""}`);
-      return [...store.deposits("failed").map((d) => JSON.parse(d.failure!) as Finding), ...store.untrackedDeposits().map(untracked)];
+      return store.deposits("failed").map((d) => JSON.parse(d.failure!) as Finding);
     },
   };
 }

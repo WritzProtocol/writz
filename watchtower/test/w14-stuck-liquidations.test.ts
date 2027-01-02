@@ -191,9 +191,12 @@ describe("W14 stuck liquidations", () => {
   test("a liquidation whose event was never read is followed from W12's reads", async () => {
     const store = new StateStore(":memory:");
     store.recordDeposit({ txid: TXID, vout: VOUT, eventId: "ev", ledger: 1, closedAtMs: 0 });
-    store.setLoan({ txid: TXID, timelockHeight: TIMELOCK, finalStatus: null, liquidating: true });
+    // Another output of the same transaction, not being liquidated.
+    store.recordDeposit({ txid: TXID, vout: 2, eventId: "ev2", ledger: 2, closedAtMs: 0 });
+    store.setLoan({ txid: TXID, vout: 2, timelockHeight: TIMELOCK, finalStatus: null, liquidating: false });
+    store.setLoan({ txid: TXID, vout: VOUT, timelockHeight: TIMELOCK, finalStatus: null, liquidating: true });
     const { findings } = await run(stellarWith(), three(TIMELOCK - 100), { store, events: [] });
-    expect(findings).toMatchObject([{ severity: "critical" }]);
+    expect(findings).toMatchObject([{ key: `liquidation:${TXID}:${VOUT}`, severity: "critical" }]);
     // Recorded from its event too, it is still checked once.
     expect((await run(stellarWith(), three(TIMELOCK - 100), { store })).findings).toHaveLength(1);
   });
@@ -206,6 +209,17 @@ describe("W14 stuck liquidations", () => {
     expect(store.openLiquidations().map((l) => l.vout)).toEqual([VOUT, 2]);
     expect(findings.map((f) => f.key)).toEqual([`liquidation:${TXID}:${VOUT}`]);
     expect(inconclusive.join()).toContain("1 liquidations left unchecked");
+  });
+
+  test("settling one of two liquidations of one transaction leaves the other followed, recorded or read by W12", async () => {
+    const store = new StateStore(":memory:");
+    store.recordLiquidation({ txid: TXID, vout: VOUT, openedTip: OPENED, ledger: 1 });
+    store.setLoan({ txid: TXID, vout: 2, timelockHeight: TIMELOCK, finalStatus: null, liquidating: true });
+    expect(store.openLiquidations().map((l) => l.vout)).toEqual([VOUT, 2]);
+    store.recordLiquidation({ txid: TXID, vout: 2, openedTip: OPENED, ledger: 2 });
+    // Output 2's escrow cannot be read here, so it stays recorded.
+    await run(stellarWith({ status: "Settled" }), three(late), { store, events: [] });
+    expect(store.openLiquidations()).toEqual([{ txid: TXID, vout: 2, openedTip: OPENED }]);
   });
 
   test("a liquidation event without its fields is refused, so the cursor waits", async () => {

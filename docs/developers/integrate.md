@@ -35,7 +35,7 @@ Ideas that fit in a weekend: a Soroban contract that releases something (an NFT,
 | [`@writz/sdk`](https://github.com/WritzProtocol/writz/tree/main/packages/sdk) | npm | TypeScript in the browser, Node or Bun: testnet preset, relayer client with typed errors and `Retry-After`, `bitcoin-spv` and `writz-lend` clients | Published: [`npm install @writz/sdk`](https://www.npmjs.com/package/@writz/sdk) |
 | [`writz-spv-client`](https://github.com/WritzProtocol/writz/tree/main/contracts/contracts/writz-spv-client) | crates.io | Soroban contracts: `BitcoinSpvClient`, the result and error types, the on-chain output parser `find_output_value` | Published: [`cargo add writz-spv-client`](https://crates.io/crates/writz-spv-client) |
 
-Current versions: `@writz/sdk` 0.3.0 and `writz-spv-client` 0.2.0. Use `@writz/sdk` 0.3.0 or later: the preset of 0.2.0 has contract IDs superseded on 2026-12-30. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
+Current versions: `@writz/sdk` 0.3 and `writz-spv-client` 0.2. Use `@writz/sdk` 0.3.0 or later: the preset of 0.2.0 has contract IDs superseded on 2026-12-30. The snippets on this page also work without them, with only `@stellar/stellar-sdk` or `soroban-sdk`.
 
 ---
 
@@ -58,6 +58,19 @@ The source of truth for every ID, with deploy transactions and wasm hashes, is [
 The `bitcoin-spv` checkpoint is signet block **337,352**. Only blocks after it can be proven.
 
 The current `bitcoin-spv` and `writz-lend` were deployed on 2026-12-30. Both take their storage windows as deployment parameters and run testnet-length ones, so testnet rent stays low. Earlier IDs are recorded as superseded in `contracts/deployments/testnet.md`; do not use them. How the storage windows work: [Contract reference](/developers/contract-reference) and [Storage and TTL management](/how-it-works/stellar-side#storage-and-ttl-management).
+
+### When a contract is replaced
+
+Testnet contracts are replaced from time to time, and the old ID stops accepting new activity the same day:
+
+- **`bitcoin-spv`:** the relayer sends headers only to the live one. The old one stays at its last block, so it cannot prove any later payment.
+- **`writz-lend`:** the old pool is paused. Repayments and withdrawals still work; deposits, loans and new supply do not. The relayer no longer co-signs Bitcoin releases for positions in the old pool: the depositor uses the timelock exit.
+
+To keep your project working:
+
+1. On testnet, keep the IDs in one place that you can change without a new deployment of your contract, for example a setter that only your admin can call.
+2. Take them from the newest `@writz/sdk` or from [`testnet.json`](https://raw.githubusercontent.com/WritzProtocol/writz/main/contracts/deployments/testnet.json), and check in CI that yours still match.
+3. Tell us your repository, in an [issue](https://github.com/WritzProtocol/writz/issues) or on [Discord](https://discord.gg/zDa4xRN9Xe). We aim to open an issue there when a testnet contract you use is replaced.
 
 ---
 
@@ -221,7 +234,7 @@ spv-types = { git = "https://github.com/WritzProtocol/writz", rev = "dc5c50c67b6
 let sats: Option<u64> = spv_types::btc_parser::find_p2wsh_output(&raw_tx, &expected_spk);
 ```
 
-And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`).
+And record the outputs you accept: `verify_transaction` is a pure check and will verify the same transaction again for anyone, so replay protection is yours. Keep your own record, or call `consume_outpoint(your contract, txid, vout)` on `bitcoin-spv`, which records the output once in your contract's own namespace and refuses it the second time (`OutpointAlreadyConsumed`). It does not check that `vout` exists in the transaction, so an index taken from the caller would let the same payment in again: use one your contract fixes or has checked.
 
 The complete contract, with tests, is [`examples/spv-payment-check`](https://github.com/WritzProtocol/writz/tree/main/examples/spv-payment-check): it accepts a Bitcoin payment of at least N sats to a given scriptPubKey, once per txid. It was deployed to testnet and run against the real `bitcoin-spv` with the proof above; its README has the commands.
 
@@ -288,7 +301,7 @@ From the relayer (`GET /spv-proof/:txid`):
 | 502 | `upstream_error` | An unexpected answer from the Bitcoin indexer |
 | 503 | `upstream_unavailable` | The Bitcoin indexer and its fallback are both failing, or their answers for this proof describe different blocks. Wait `retryAfterSeconds` |
 
-Every 409, 429 and 503 carries `retryAfterSeconds` in the body and a `Retry-After` header. Honour it instead of retrying in a loop. Proofs for deeply confirmed transactions are cached, so asking again for the same txid is cheap.
+A 409 `light_client_behind`, a 429 and a 503 carry `retryAfterSeconds` in the body and a `Retry-After` header. Honour it instead of retrying in a loop. Proofs for deeply confirmed transactions are cached, so asking again for the same txid is cheap.
 
 From `bitcoin-spv` (simulation fails with `Error(Contract, #N)`):
 

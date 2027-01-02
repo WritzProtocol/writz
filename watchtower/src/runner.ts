@@ -99,10 +99,10 @@ export class Runner {
     const started = this.now();
     const self: Finding[] = [];
 
-    // Sources that were unreachable at startup are verified as soon as they answer.
-    const mismatches = await this.deps.bitcoin.verifyNetworks();
-    for (const m of mismatches) {
-      self.push({ key: `network:${m.label}`, severity: "critical", summary: `Source ${m.label} is on another Bitcoin network and never votes`, values: { reason: m.reason }, sources: [m.label] });
+    // Sources that were unreachable at startup are verified, and compared with the others, as soon as they answer.
+    for (const p of await this.deps.bitcoin.verifyNetworks()) {
+      const what = p.kind === "network" ? "is on another Bitcoin network" : "is a relayer source or another source under another name";
+      self.push({ key: `${p.kind}:${p.label}`, severity: "critical", summary: `Source ${p.label} ${what} and never votes`, values: { reason: p.reason }, sources: [p.label] });
     }
 
     let batch: EventBatch | null = null;

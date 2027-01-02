@@ -1,3 +1,4 @@
+import { AliasGuard, type HostProbe, PROBE_TIMEOUT_MS } from "./aliases.ts";
 import { QuorumReads } from "./bitcoin/reads.ts";
 import type { Config } from "./config.ts";
 import { checkIsolation } from "./isolation.ts";
@@ -19,6 +20,8 @@ export interface StartupDeps {
   stellar: StellarReader;
   lendProbe: LendProbe;
   horizon: HorizonReader;
+  /** Resolves and reads the certificate of each source's host, for the alias check. */
+  probe: HostProbe;
   log: Logger;
   fetch?: typeof fetch;
 }
@@ -34,6 +37,10 @@ export interface StartupDeps {
  *    answers with another network stops the service. A source that cannot be
  *    reached stays unverified, never votes, and is verified once it answers.
  *    A majority of the sources must be verified to start.
+ *    Before it may vote, a source that answers is compared by address and
+ *    certificate with the relayer sources and the other sources: one that is
+ *    the same service under another name stops the service. A host that cannot
+ *    be compared is logged and retried on every poll.
  * 3. The Stellar RPC serves the configured network, and both contract IDs
  *    answer as the contracts they claim to be.
  * 4. Horizon serves the same network, and the relayer account exists on it.
@@ -53,10 +60,16 @@ export async function startup(config: Config, deps: StartupDeps): Promise<Quorum
   }
 
   const sources = buildSources(config.sources, config.requestTimeoutMs, deps.fetch);
-  const reads = new QuorumReads(sources, config.network, config.requestTimeoutMs, deps.log);
-  const mismatches = await reads.verifyNetworks();
+  const aliases = new AliasGuard(config.sources, config.relayerSources, deps.probe, Math.min(config.requestTimeoutMs, PROBE_TIMEOUT_MS), deps.log);
+  const reads = new QuorumReads(sources, config.network, config.requestTimeoutMs, deps.log, aliases);
+  const problems = await reads.verifyNetworks();
+  const mismatches = problems.filter((p) => p.kind === "network");
   if (mismatches.length > 0) {
     throw new StartupError(`sources disagree on the Bitcoin network: ${mismatches.map((m) => m.reason).join("; ")}`);
+  }
+  const sameService = problems.filter((p) => p.kind === "alias");
+  if (sameService.length > 0) {
+    throw new StartupError(`each source must be a different provider, and none a provider the relayers use: ${sameService.map((p) => p.reason).join("; ")}`);
   }
   const verified = reads.verifiedCount();
   if (verified * 2 <= sources.length) {
