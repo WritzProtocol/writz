@@ -7,5 +7,5 @@ export type { WritzKeyPair, ProtocolSigner, ProtocolSignerOptions } from './keys
 export { buildP2wpkhPayment, estimateP2wpkhVsize, addressToOutputScript, InsufficientFundsError, P2WPKH_DUST_LIMIT_SAT } from './payment.js';
 export type { P2wpkhUtxo, P2wpkhPaymentParams, P2wpkhPayment } from './payment.js';
 export { bitcoinMessageHash, signBitcoinMessage, recoverBitcoinMessagePubkey, verifyBitcoinMessage } from './message.js';
-export { ladderAmounts, buildLadder, ladderSubmission, rungWitness, finalizeRung, LADDER_RUNGS_BP, LADDER_BASE_FEE_SATS, ANCHOR_SATS, P2A_SCRIPT, LADDER_TX_VERSION, LADDER_SEQUENCE, LADDER_LOCKTIME, LADDER_DUST_SATS, LadderAmountTooSmallError, InvalidLadderScriptError, LadderLengthError, LadderSighashError, LadderHighSError, LadderSignatureError } from './ladder.js';
+export { ladderAmounts, buildLadder, ladderSubmission, cosignRung, rungWitness, finalizeRung, LADDER_RUNGS_BP, LADDER_BASE_FEE_SATS, ANCHOR_SATS, P2A_SCRIPT, LADDER_TX_VERSION, LADDER_SEQUENCE, LADDER_LOCKTIME, LADDER_DUST_SATS, LadderAmountTooSmallError, InvalidLadderScriptError, LadderLengthError, LadderSighashError, LadderHighSError, LadderSignatureError } from './ladder.js';
 export type { LadderParams, LadderRung, RungAmounts } from './ladder.js';

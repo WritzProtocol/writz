@@ -14,6 +14,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import * as ecc from '@bitcoinerlab/secp256k1';
 import { deriveDepositAddress } from './address.js';
 import { SECP256K1_N_HALF } from './keys.js';
+import type { ProtocolSigner } from './keys.js';
 import { decompileRedeemScript } from './script.js';
 
 /** Share of the collateral each rung takes, in basis points. */
@@ -235,6 +236,31 @@ export function ladderSubmission(rungs: LadderRung[], userPubkey: Buffer): Buffe
     }
     throw new LadderSignatureError(`rung ${index}: the signature is not by the borrower's key over this rung`);
   });
+}
+
+/**
+ * The protocol's signature of one rung, as `publish_rung_cosignature` takes
+ * it: 65 bytes, `r || s || recovery_id`.
+ *
+ * The signature is checked before it is returned: it must recover to the
+ * signer's key, that key must be the protocol key of the vault script, and s
+ * must be low, which the signers in `keys.ts` already ensure.
+ */
+export async function cosignRung(rung: LadderRung, signer: ProtocolSigner): Promise<Buffer> {
+  const { witnessScript } = rung.psbt.data.inputs[0] ?? {};
+  if (!witnessScript) throw new Error('witnessScript must be set on the rung');
+  const [, protocolPubkey] = decompileRedeemScript(witnessScript);
+  if (!signer.publicKey.equals(protocolPubkey as Buffer)) {
+    throw new LadderSignatureError(`rung ${rung.index}: the signer is not the protocol key of the vault`);
+  }
+  const rs = Buffer.from(await signer.sign(rung.sighash));
+  if (rs.length !== 64) throw new LadderSignatureError(`rung ${rung.index}: expected a 64-byte signature`);
+  assertLowS(rs);
+  for (const recoveryId of [0, 1]) {
+    const sig65 = Buffer.concat([rs, Buffer.from([recoveryId])]);
+    if (recoversTo(rung.sighash, sig65, signer.publicKey)) return sig65;
+  }
+  throw new LadderSignatureError(`rung ${rung.index}: the signature is not by the protocol key over this rung`);
 }
 
 /**

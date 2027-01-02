@@ -247,6 +247,8 @@ export function startRepayWatcher(): RepayWatcherHandle {
   const { getBitcoinNetwork, handleRepayFull, isReleasePublished } =
     // eslint-disable-next-line @typescript-eslint/no-require-imports -- see top-of-file comment: deliberately deferred to avoid the CJS/ESM interop crash under ts-jest.
     require("./handler.js") as typeof import("./handler.js");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- opened only when the watcher runs, like the clients above.
+  const { spendGuard } = require("../protocol-spend-guard.js") as typeof import("../protocol-spend-guard.js");
 
   const server = new rpc.Server(config.stellarRpcUrl, {
     allowHttp: config.stellarRpcUrl.startsWith("http://"),
@@ -281,7 +283,7 @@ export function startRepayWatcher(): RepayWatcherHandle {
         await runReleaseSweep({
           store: releaseStore(),
           contractId: config.writzLendId,
-          publish: withPromptRetry((position) => handleRepayFull(position, { esplora, signer: signer!, relayerKeypair })),
+          publish: withPromptRetry((position) => handleRepayFull(position, { esplora, signer: signer!, relayerKeypair, guard: spendGuard() })),
           isPublished: isReleasePublished,
         });
       } catch (e) {
